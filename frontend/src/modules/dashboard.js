@@ -402,7 +402,7 @@ class DashboardManager {
 
 // THEME CHANGING TOGGLER
 class ThemeToggler {
-  #currentTheme = 'day';
+  #currentTheme = document.documentElement.getAttribute('data-theme') === 'night' ? 'night' : 'day';
 
   constructor() {
     this.#applyTheme(this.#currentTheme);

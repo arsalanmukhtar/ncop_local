@@ -5,6 +5,36 @@
     <meta charset="utf-8" />
     <title>NCOP Documentation</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {# Theme Studio: docs follow the dashboard theme (colours + heading font); the docs' own light/dark toggle still works. #}
+    <script>
+        (function () {
+            try {
+                var b = JSON.parse(localStorage.getItem("ncop_theme_boot") || "null");
+                if (!b || !b.docs) return;
+                var r = document.documentElement, safe = function (v) { return v && !/[{};<>]/.test(v); };
+                var mode = localStorage.getItem("ncop-docs-theme") || b.mode;
+                r.setAttribute("data-theme", mode === "light" ? "light" : "dark");
+                r.setAttribute("data-ncop-theme", String(b.id).replace(/[^\w-]/g, ""));
+                var sel = b.mode === "light" ? ':root[data-ncop-theme][data-theme="light"]'
+                                             : ':root[data-ncop-theme]:not([data-theme="light"])';
+                var css = sel + "{" + Object.keys(b.docs).filter(function (k) { return /^--[\w-]+$/.test(k) && safe(b.docs[k]); })
+                    .map(function (k) { return k + ":" + b.docs[k]; }).join(";") + "}";
+                if (b.font && safe(b.font.family) && /^https:\/\/fonts\.googleapis\.com\//.test(b.font.href)) {
+                    var l = document.createElement("link");
+                    l.rel = "stylesheet"; l.href = b.font.href; document.head.appendChild(l);
+                    css += sel + " :is(h1, h2, h3, h4){font-family:" + b.font.family + " !important;" +
+                        (b.font.upper ? "text-transform:uppercase;letter-spacing:.05em;" : "") + "}";
+                }
+                if (safe(b.topbar)) css += sel + " .topbar{background:" + b.topbar + "}";
+                // info callout and blue pill follow the theme accent (warning / danger / success keep their colours)
+                css += sel + " .callout--info{background:var(--accent-soft);border-color:color-mix(in srgb, var(--accent) 30%, transparent)}" +
+                       sel + " .callout--info .callout-icon{background:color-mix(in srgb, var(--accent) 14%, transparent)}" +
+                       sel + " .pill--blue{background:color-mix(in srgb, var(--accent) 15%, transparent);color:var(--accent)}";
+                var st = document.createElement("style");
+                st.id = "ncop-theme-docs"; st.textContent = css; document.head.appendChild(st);
+            } catch (e) { /* storage blocked: default docs palette */ }
+        })();
+    </script>
     <link rel="icon" href="{% static 'favicon.ico' %}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

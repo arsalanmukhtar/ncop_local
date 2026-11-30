@@ -386,7 +386,7 @@ export class SourceLayerControl {
    */
   addMapboxSource(sourceConfig) {
     try {
-      const { id, type, data, tiles, scheme, maxzoom, minzoom, tileSize } =
+      const { id, type, data, tiles, scheme, maxzoom, minzoom, tileSize, bounds } =
         sourceConfig;
 
       // Check if source already exists
@@ -403,6 +403,7 @@ export class SourceLayerControl {
         ...(maxzoom !== undefined && { maxzoom }),
         ...(minzoom !== undefined && { minzoom }),
         ...(tileSize && { tileSize }), // Now properly destructured
+        ...(bounds && { bounds }), // tile sources: skip tiles outside the data extent
       };
 
       // For raster sources, ensure we have proper defaults

@@ -528,6 +528,11 @@ window.pmd_pred_ext_low_temp  = generatePmdPredictionsLoader("ext_low_temp",  "p
 //   "steps"
 // );
 
+// Extent of the gcop:* boundary / facility layers on GeoServer 172.18.7.35 (from its WMS
+// capabilities, padded slightly; reaches 79.4°E because the boundaries include Jammu & Kashmir).
+// With it Mapbox skips tiles outside the data instead of asking GeoWebCache for them (which 404s).
+const GCOP_TILE_BOUNDS = [60.6, 23.6, 79.5, 37.3];
+
 export const ncop_menu_items = {
   gis_layers: {
     "Administrative Boundaries": {
@@ -540,6 +545,7 @@ export const ncop_menu_items = {
             id: "national_boundary-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:national_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -579,6 +585,7 @@ export const ncop_menu_items = {
             id: "provincial_boundary-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:provincial_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -617,6 +624,7 @@ export const ncop_menu_items = {
             id: "district_boundary-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:district_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -655,6 +663,7 @@ export const ncop_menu_items = {
             id: "tehsil_boundary-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:tehsil_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -697,6 +706,7 @@ export const ncop_menu_items = {
             id: "airports-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:airports@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -772,6 +782,7 @@ export const ncop_menu_items = {
             id: "schools-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:schools@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -812,6 +823,7 @@ export const ncop_menu_items = {
             id: "settlements-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:settlements@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],

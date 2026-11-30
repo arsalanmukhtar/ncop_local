@@ -1,0 +1,212 @@
+/* =============================================================================
+   Story panel + cinematic briefings, themed (Theme Studio)
+   -----------------------------------------------------------------------------
+   Everything here applies ONLY while a Theme Studio theme is active
+   (html[data-ncop-theme]); NCOP Day / Night keep their original look.
+
+   The five briefings (7-Day Outlook, Dynamic Weather, Air Quality, Flood,
+   Food Security) and their map pop-ups were built as dark cards with fixed
+   colours, injected by each story-*.js module with class prefixes pf / dwr /
+   aqw / nfw / fsw (pop-ups: dwrp / aqwp / nfwp / fswp). They share the same
+   structure, so the rules below target ROLES by class suffix (…-title,
+   …-caption, …-btn, …-progress-fill …) once, for all five.
+
+   Never re-coloured (they carry meaning): severity / IPC / AQI legend swatches,
+   warning badges and hazard chips, alert pills (.is-alert), "done" (green)
+   states, chart and stack segments, chapter tints of the scene dots.
+
+   Specificity: the modules use `#card .x` (1,1,0); `html[data-ncop-theme]
+   :is(#card…) [class*="-x"]` is (1,2,1), so no !important is needed except
+   where the markup carries inline style="" attributes (story picker, export).
+   ============================================================================= */
+
+/* ---------- Story panel shell (inline styles in navigation-panel.js) ---------- */
+html[data-ncop-theme] #story-modal {
+    background: var(--popup-bg) !important;
+    border-color: var(--popup-border) !important;
+    color: var(--text-primary) !important;
+    box-shadow: var(--popup-shadow) !important;
+}
+html[data-ncop-theme] #story-modal > div:first-child { border-bottom-color: var(--popup-divider) !important; }
+html[data-ncop-theme] #story-modal #storySelect {
+    background: var(--secondary-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--border-dark) !important;
+}
+html[data-ncop-theme] #story-modal #storyEditor { border-top-color: var(--popup-divider) !important; }
+
+/* Story picker cards ("Please pick a story") */
+html[data-ncop-theme] #story-modal .ncop-story-picker { border-color: var(--border-dark) !important; }
+html[data-ncop-theme] #story-modal .ncop-story-picker > div:first-child { color: var(--text-primary) !important; }
+html[data-ncop-theme] #story-modal .ncop-story-picker > div:nth-child(2) { color: var(--text-secondary) !important; }
+html[data-ncop-theme] #story-modal .ncop-story-brief {
+    background: var(--overlay-bg) !important;
+    border-top-color: var(--border-dark) !important;     /* left border keeps the story's own colour */
+    border-right-color: var(--border-dark) !important;
+    border-bottom-color: var(--border-dark) !important;
+    transition: background-color 0.15s ease, transform 0.15s ease;
+}
+html[data-ncop-theme] #story-modal .ncop-story-brief:hover { background: var(--hover-bg) !important; transform: translateY(-1px); }
+html[data-ncop-theme] #story-modal .ncop-story-brief:focus-visible { outline: 2px solid var(--ndma-blue); outline-offset: 2px; }
+html[data-ncop-theme] #story-modal .ncop-story-brief > span:first-child > span:first-child { color: var(--text-primary) !important; }
+html[data-ncop-theme] #story-modal .ncop-story-brief > span:not(:first-child) { color: var(--text-secondary) !important; }
+html[data-ncop-theme] #story-modal .ncop-story-brief b { color: var(--text-primary) !important; }
+
+/* "Export a briefing as a report" (inline styles in story-report-export.js) */
+html[data-ncop-theme] #story-modal .ncop-pick-rx-btn {
+    background: color-mix(in srgb, var(--ndma-blue) 13%, transparent) !important;
+    border-color: color-mix(in srgb, var(--ndma-blue) 38%, transparent) !important;
+    color: var(--text-primary) !important;
+}
+html[data-ncop-theme] #story-modal .ncop-pick-rx-menu > div[style*="border-left"] { background: var(--overlay-bg) !important; }
+html[data-ncop-theme] #story-modal .ncop-pick-rx-menu > div > span:first-child { color: var(--text-primary) !important; }
+html[data-ncop-theme] #story-modal .ncop-pick-rx-menu [data-rx-format] {
+    background: color-mix(in srgb, var(--text-primary) 10%, transparent) !important;
+    color: var(--text-primary) !important;
+}
+html[data-ncop-theme] #story-modal .ncop-pick-rx-menu [data-rx-format]:hover { background: color-mix(in srgb, var(--ndma-blue) 26%, transparent) !important; }
+html[data-ncop-theme] #story-modal .ncop-pick-rx-menu > div:last-child:not([style*="border-left"]) { color: var(--text-muted) !important; }
+
+/* Per-briefing export button and menu (shared .ncop-rx-* styles) */
+html[data-ncop-theme] .ncop-rx-btn {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+    color: var(--text-secondary);
+    border-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+html[data-ncop-theme] .ncop-rx-btn:hover { background: color-mix(in srgb, var(--ndma-blue) 26%, transparent); color: var(--text-primary); }
+html[data-ncop-theme] .ncop-rx-menu { background: var(--popup-bg); border-color: var(--popup-border); color: var(--popup-text); box-shadow: var(--popup-shadow); }
+html[data-ncop-theme] .ncop-rx-menu button { color: var(--popup-text); }
+html[data-ncop-theme] .ncop-rx-menu button:hover { background: var(--hover-bg); }
+html[data-ncop-theme] .ncop-rx-menu small,
+html[data-ncop-theme] .ncop-rx-row { color: var(--popup-text-muted); }
+html[data-ncop-theme] .ncop-rx-progress { background: var(--overlay-bg); border-color: var(--popup-border); color: var(--popup-text); }
+
+/* =============================================================================
+   Briefing cards — roles shared by all five
+   ============================================================================= */
+html[data-ncop-theme] :is(#ncop-provincial-forecast, #ncop-dynamic-weather-forecast, #ncop-air-quality-watch, #ncop-flood-watch, #ncop-food-security-watch) {
+    background: linear-gradient(135deg,
+        color-mix(in srgb, var(--ndma-blue) 15%, transparent),
+        color-mix(in srgb, var(--ncop-ts-accent2, var(--ndma-blue)) 5%, transparent));
+    border-color: color-mix(in srgb, var(--ndma-blue) 36%, transparent);
+    color: var(--text-primary);
+}
+
+/* Shared by cards (C) and their map pop-ups (P) */
+html[data-ncop-theme] :is(#ncop-provincial-forecast, #ncop-dynamic-weather-forecast, #ncop-air-quality-watch, #ncop-flood-watch, #ncop-food-security-watch,
+                          #ncop-dynamic-weather-popup, #ncop-air-quality-watch-popup, #ncop-flood-watch-popup, #ncop-food-security-watch-popup) {
+    /* headings */
+    & :is([class*="-chapter-title"], [class*="-prompt-title"], [class*="-big-value"], [class*="-why-head"], [class*="-frame-value"],
+          [class*="-hbar-value"], [class*="-heatwave-now-value"], [class*="-warning-title"], [class*="-news-title"], [class*="-pdf-title"],
+          [class*="-legend-title"], [class*="-summary-line"], :is([class$="-stat"], [class*="-stat "]) b, [class*="-chapter-section-head"]) {
+        color: var(--text-primary);
+    }
+    /* reading text */
+    & :is([class*="-caption"], [class*="-status"], [class*="-loader-text"], [class*="-prompt-desc"], [class*="-why-data"], [class*="-advice"],
+          [class*="-outlook-context"], [class*="-warning-msg"], [class*="-summary-secondary"], [class*="-chapter-section-body"], [class*="-label"]:not([class*="chip-label"])) {
+        color: var(--text-secondary);
+    }
+    /* quiet text */
+    & :is([class*="-counter"], [class*="-meta"], [class*="-hint"], [class*="-timer"], [class*="-loader-time"], [class*="-layer-loading"],
+          [class*="-axis-note"], [class*="-src"], [class*="-big-sub"], [class*="-step"], [class*="-hl-key"], [class*="-legend-note"],
+          [class*="-speed-label"], [class*="-news-meta"], [class*="-pdf-meta"], [class*="-outlook-text-dim"], [class*="-legend"] small,
+          :is([class$="-stat"], [class*="-stat "]) span, [class*="-legend-title"] small, th) {
+        color: var(--text-muted);
+    }
+    & mark { background: color-mix(in srgb, var(--ndma-blue) 26%, transparent); color: var(--text-primary); }
+
+    /* buttons: transport, icons, language, refresh, prompts */
+    & :is([class*="-btn"], [class*="-icon-btn"], [class*="-lang"]:not([class*="-lang-"]), [class*="-refresh"], [class*="-mute"], [class*="-close"]):not(.is-primary) {
+        background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+        color: var(--text-secondary);
+        border-color: color-mix(in srgb, var(--text-primary) 14%, transparent);
+    }
+    & :is([class*="-btn"], [class*="-icon-btn"], [class*="-lang"]:not([class*="-lang-"]), [class*="-refresh"], [class*="-mute"]):not(.is-primary):hover {
+        background: color-mix(in srgb, var(--ndma-blue) 28%, transparent);
+        color: var(--text-primary);
+    }
+    & :is([class*="-btn"], [class*="-lang"]:not([class*="-lang-"])).is-active,
+    & [class*="-btn--play"] {
+        background: color-mix(in srgb, var(--ndma-blue) 42%, transparent);
+        color: var(--text-primary);
+    }
+    & [class*="-btn"].is-primary { background: var(--ndma-blue); color: #fff; box-shadow: 0 4px 12px color-mix(in srgb, var(--ndma-blue) 35%, transparent); }
+    & [class*="-close"]:hover { background: rgba(220, 38, 38, 0.25); }          /* closing keeps its red hint */
+
+    /* pills and chips (alert / hazard ones keep their meaning colours) */
+    & :is([class*="-pill"], [class*="-fact"]:not([class*="-facts"]), [class*="-chip"]:not([class*="hazard-chip"]):not([class*="-chips"])):not(.is-alert) {
+        background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+        border-color: color-mix(in srgb, var(--text-primary) 13%, transparent);
+        color: var(--text-secondary);
+    }
+
+    /* boxes inside the card: legend, loader, prompts, stats, why-blocks */
+    & :is([class*="-legend"]:not([class*="-legend-"]), [class*="-why"]:not([class*="-why-"]), :is([class$="-stat"], [class*="-stat "]),
+          [class*="-prompt"]:not([class*="-prompt-"]), [class*="-loader"]:not([class*="-loader-"]):not(.is-done)) {
+        background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+        border-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
+    }
+
+    /* progress */
+    & :is([class*="-progress-track"], [class*="-loader-bar"], [class*="-hbar-track"]) { background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
+    & [class*="-progress-fill"],
+    & [class*="-loader"]:not(.is-done) [class*="-loader-bar"] i { background: linear-gradient(90deg, var(--ndma-blue), var(--ncop-ts-accent2, var(--ndma-blue))); }
+
+    /* live dot, spinners */
+    & [class*="-live"]:not([class*="-live-"]) { background: var(--ndma-blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ndma-blue) 30%, transparent); }
+    & [class*="-spinner"] { border-color: color-mix(in srgb, var(--ndma-blue) 25%, transparent); border-top-color: var(--ndma-blue); }
+
+    /* scene dots: neutral base, active one ringed in the accent (chapter tints kept) */
+    & button[class*="-dot"]:not([class*="-ch2"]):not([class*="-ch3"]):not([class*="-ch4"]):not([class*="-ch5"]):not(.is-active) {
+        background: color-mix(in srgb, var(--text-primary) 18%, transparent);
+    }
+    & button[class*="-dot"].is-active { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ndma-blue) 75%, transparent); }
+    & button[class*="-dot"]:not([class*="-ch"]).is-active { background: var(--ndma-blue); }
+
+    /* tables (pop-ups) */
+    & table th { border-bottom-color: color-mix(in srgb, var(--text-primary) 14%, transparent); }
+    & table td { border-bottom-color: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+}
+
+/* Card header title: the theme's accent text (was each story's own yellow / cyan / violet) */
+html[data-ncop-theme] :is(#ncop-provincial-forecast, #ncop-dynamic-weather-forecast, #ncop-air-quality-watch, #ncop-flood-watch, #ncop-food-security-watch)
+    :is([class$="-head"], [class*="-head "]) > [class*="-title"] {
+    color: var(--text-accent-blue);
+}
+
+/* =============================================================================
+   Map pop-ups opened by the briefings (…p-body, …p-head)
+   ============================================================================= */
+html[data-ncop-theme] :is(#ncop-dynamic-weather-popup, #ncop-air-quality-watch-popup, #ncop-flood-watch-popup, #ncop-food-security-watch-popup) {
+    background: var(--popup-bg);
+    color: var(--popup-text);
+    border-color: var(--popup-border);
+    box-shadow: var(--popup-shadow);
+
+    & [class$="p-head"], & [class*="p-head "] {
+        background: linear-gradient(90deg, color-mix(in srgb, var(--ndma-blue) 34%, transparent), color-mix(in srgb, var(--ncop-ts-accent2, var(--ndma-blue)) 10%, transparent));
+        border-bottom-color: var(--popup-divider);
+    }
+    & [class*="p-title"] { color: var(--popup-text); }
+    & [class*="p-body"] { color: var(--popup-text); }
+    & [class*="p-dot"] { background: var(--ndma-blue); }
+}
+
+/* =============================================================================
+   Details found in testing
+   ============================================================================= */
+/* legend item labels and small "kind" tags follow the theme */
+html[data-ncop-theme] :is(#ncop-provincial-forecast, #ncop-dynamic-weather-forecast, #ncop-air-quality-watch, #ncop-flood-watch, #ncop-food-security-watch,
+                          #ncop-dynamic-weather-popup, #ncop-air-quality-watch-popup, #ncop-flood-watch-popup, #ncop-food-security-watch-popup) {
+    & [class*="-legend-item"] { color: var(--text-secondary); }
+    & [class*="-legend-kind"] { background: color-mix(in srgb, var(--ndma-blue) 22%, transparent); color: var(--text-accent-blue); }
+}
+/* Light themes: alert pills keep their red meaning but need dark text to stay readable */
+html[data-ncop-theme][data-theme="night"] :is(#ncop-provincial-forecast, #ncop-dynamic-weather-forecast, #ncop-air-quality-watch, #ncop-flood-watch, #ncop-food-security-watch,
+                          #ncop-dynamic-weather-popup, #ncop-air-quality-watch-popup, #ncop-flood-watch-popup, #ncop-food-security-watch-popup) .is-alert {
+    background: rgba(220, 38, 38, 0.12);
+    border-color: rgba(220, 38, 38, 0.4);
+    color: #b91c1c;
+}
+/* the story picker keeps a calm, readable size in every theme (NCOP Night's 800-weight rule made it truncate) */
+html[data-ncop-theme] #story-modal #storySelect { font-size: 12.5px !important; font-weight: 600 !important; }

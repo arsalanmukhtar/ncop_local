@@ -9,11 +9,16 @@
 // Data: /api/hawanama/stations/<id>/history/ (hawanama_views.py).
 
 import Chart from "chart.js/auto";
+import { themedColor } from "./theme-studio.js";
 import { createStatsPanel, statsPanelLegend } from "./stats-panel.js";
 
 const API = `${window.location.origin}/api/hawanama`;
 const ATTRIBUTION = "Pakistan Air Quality Initiative (Hawanama), CC BY 4.0";
-const THEME = { text: "#e2e8f0", grid: "rgba(148,163,184,0.18)", line: "#a78bfa" };
+// text / grid follow a Theme Studio theme; NCOP Day / Night keep these exact values
+const THEME = {
+  get text() { return themedColor("--popup-text-muted", "#e2e8f0"); },
+  get grid() { return themedColor("--popup-divider", "rgba(148,163,184,0.18)"); },
+  line: "#a78bfa" };
 
 // US EPA PM2.5 (24 h) categories, 2024 revision — same bands as the popups.
 const EPA = [

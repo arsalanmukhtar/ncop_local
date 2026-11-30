@@ -7,6 +7,20 @@
     <title>NCOP</title>
     <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no" />
 
+    {# Theme Studio: paint the loading skeleton in the saved theme's colours (record written by theme-studio.js) #}
+    <script>
+        (function () {
+            try {
+                var b = JSON.parse(localStorage.getItem("ncop_theme_boot") || "null");
+                if (!b || !b.sk) return;
+                for (var k in b.sk) {
+                    var v = String(b.sk[k] || "");
+                    if (v && !/[{};<>]/.test(v)) document.documentElement.style.setProperty("--sk-" + k, v);
+                }
+            } catch (e) { /* storage blocked: default skeleton */ }
+        })();
+    </script>
+
     {# Expose per-request values BEFORE loading the Vite entry #}
     <script>
         window.MAPBOX_ACCESS_TOKEN = "{{ mapbox_token|escapejs }}";
@@ -98,7 +112,7 @@
             position: fixed;
             inset: 0;
             z-index: 99999;
-            background: linear-gradient(135deg, #eef2f7 0%, #e2e8f0 100%);
+            background: var(--sk-bg, linear-gradient(135deg, #eef2f7 0%, #e2e8f0 100%));
             transition: opacity 0.45s ease;
         }
 
@@ -110,10 +124,10 @@
         #app-skeleton .sk-block {
             position: absolute;
             border-radius: 14px;
-            background: linear-gradient(90deg,
+            background: var(--sk-block, linear-gradient(90deg,
                     rgba(226, 232, 240, 0.7) 0%,
                     rgba(248, 250, 252, 0.95) 50%,
-                    rgba(226, 232, 240, 0.7) 100%);
+                    rgba(226, 232, 240, 0.7) 100%));
             background-size: 200% 100%;
             animation: sk-shimmer 1.6s ease-in-out infinite;
             box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
@@ -152,6 +166,8 @@
             border-radius: 12px;
         }
 
+        html[style*="--sk-radius"] #app-skeleton .sk-block { border-radius: var(--sk-radius) !important; }
+
         #app-skeleton .sk-spinner {
             position: absolute;
             top: 50%;
@@ -159,8 +175,8 @@
             width: 56px;
             height: 56px;
             margin: -28px 0 0 -28px;
-            border: 4px solid rgba(99, 102, 241, 0.18);
-            border-top-color: #6366f1;
+            border: 4px solid var(--sk-track, rgba(99, 102, 241, 0.18));
+            border-top-color: var(--sk-spin, #6366f1);
             border-radius: 50%;
             animation: sk-spin 0.9s linear infinite;
         }
