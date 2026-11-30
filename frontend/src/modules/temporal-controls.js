@@ -717,6 +717,9 @@ function updateTempSlider(layers, textContent, layerKey, event = null) {
   if (pauseBtn) pauseBtn.style.display = "none";
   clearInterval(interval);
   isPlaying = false;
+  // Playback stops whenever a slider layer is switched or removed; clear the shared flag too,
+  // or panels that pause during animation (Layer Info) stay frozen on stale content.
+  window.isTemporalAnimating = false;
 
   if (
     tempSlider.style.display === "block" &&
@@ -1072,9 +1075,36 @@ document.addEventListener("DOMContentLoaded", function () {
 });
 
 // ===== ASYNC TEMPORAL SUPPORT =====
+// Shared sidebar loader (the rotating ring of `.ncop-item.is-loading`, the
+// same one toggle layers show) for every async slider layer: on from the
+// click until the first frame's picture/tiles have arrived, or 20 s at most.
+function _sliderItemLoading(layerKey) {
+  const item = document.querySelector(`.ncop-item-temporal[data-item-key="${layerKey}"]`);
+  item?.classList.add("is-loading");
+  let bailout = null;
+  let onData = null;
+  const done = () => {
+    item?.classList.remove("is-loading");
+    clearTimeout(bailout);
+    if (onData) getMap()?.off("sourcedata", onData);
+  };
+  bailout = setTimeout(done, 20000);
+  const waitFor = (sourceId) => {
+    const map = getMap();
+    if (!map || !sourceId) return done();
+    try {
+      if (map.getSource(sourceId) && map.isSourceLoaded(sourceId)) return done();
+    } catch (_) {}
+    onData = (e) => { if (e.sourceId === sourceId && e.isSourceLoaded) done(); };
+    map.on("sourcedata", onData);
+  };
+  return { done, waitFor };
+}
+
 async function updateTempSliderAsync(layersPromise, textContent, layerKey) {
+  const loading = _sliderItemLoading(layerKey);
   const map = getMap();
-  if (!map) return;
+  if (!map) return loading.done();
   // isStyleLoaded() is also false while ANY tiles are still loading (e.g.
   // mid-pan or during a camera flight), but "load" fires only once — so
   // only wait for it when the style itself has not loaded yet; otherwise
@@ -1136,6 +1166,7 @@ async function updateTempSliderAsync(layersPromise, textContent, layerKey) {
     );
     _tearDownPrevious();
     _resetSidebar();
+    loading.done();
     return;
   }
   if (!Array.isArray(layers) || layers.length === 0) {
@@ -1144,9 +1175,12 @@ async function updateTempSliderAsync(layersPromise, textContent, layerKey) {
     );
     _tearDownPrevious();
     _resetSidebar();
+    loading.done();
     return;
   }
   updateTempSlider(layers, textContent, layerKey);
+  const first = layers[layers.initialIndex || 0] || layers[0];
+  loading.waitFor(first?.source?.id || first?.sources?.[0]?.id);
 }
 
 // ===== EXPOSE GLOBALS =====

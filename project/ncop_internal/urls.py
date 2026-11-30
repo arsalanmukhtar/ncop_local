@@ -10,6 +10,7 @@ from .gefs_views import GefsFramesView, GefsPointView, GefsHealthView, GefsDistr
 from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
+from .ews_layers import EwsLayerFramesView, EwsLayerTileView
 from .hawanama_views import (
     HawanamaStationsView, HawanamaStationHistoryView, HawanamaStationsDailyView, HawanamaTileDatesView,
     HawanamaTileView, HawanamaPointView, HawanamaForecastView, HawanamaNowcastView, HawanamaFiresOutlookView,
@@ -96,6 +97,9 @@ urlpatterns = [
     # National Flood Watch early-warning document (flood_ews.py)
     path("api/flood/watch/", FloodEwsView.as_view(), name="flood-watch"),
     path("api/flood/watch/map/<slug:name>.png", FloodMapView.as_view(), name="flood-watch-map"),
+    # Early-warning data layers from Earth Engine (heat, fires, NO2, smoke, soil, drought, buildings)
+    path("api/ews-layers/<slug:key>/", EwsLayerFramesView.as_view(), name="ews-layer-frames"),
+    path("api/ews-layers/<slug:key>/tile/<int:z>/<int:x>/<int:y>", EwsLayerTileView.as_view(), name="ews-layer-tile"),
     # Food Security & Agriculture Watch story digest (foodsec_watch.py)
     path("api/foodsec/watch/", FoodSecurityWatchView.as_view(), name="foodsec-watch"),
     # Hawanama (Pakistan Air Quality Initiative) air-quality proxy — see

@@ -1,3 +1,5 @@
+import { EWS_COLORS, CAMS_LEGENDS, PTYPE_LEGEND, CLOUD_LEGEND, SNOW_LEGEND, STORM_LEGEND } from "./ews-data-layers.js";
+
 // Utility to generate standardized linear gradient legend bars.
 // Reference layout: gradient bar on top, value labels positioned below at matching percentages.
 function gradientLegendBar(colors, values) {
@@ -192,61 +194,12 @@ export const legends = {
     ["#007700", "#EECC00", "#FF0000", "#FF06FF", "#005599"],
     ["Rain", "Rain-Snow", "Freezing Rain", "Ice-Pellets", "Snow"]
   ),
-  ecmwf_temperature_850hPa: gradientLegendBar(
-    [
-      "#e133e1",
-      "#ae33ae",
-      "#7a337a",
-      "#473347",
-      "#330066",
-      "#590080",
-      "#8000ff",
-      "#0080ff",
-      "#00ccff",
-      "#00ffff",
-      "#00ff80",
-      "#80ff00",
-      "#daff00",
-      "#ffff80",
-      "#ffff00",
-      "#ffda00",
-      "#ffb000",
-      "#ff7300",
-      "#ff0000",
-      "#cc0000",
-      "#80002c",
-      "#cc3d6e",
-      "#ff00ff",
-      "#ff80ff",
-      "#ffbfff",
-    ],
-    [
-      "-52",
-      "-48",
-      "-44",
-      "-40",
-      "-36",
-      "-32",
-      "-28",
-      "-24",
-      "-20",
-      "-16",
-      "-12",
-      "-8",
-      "-4",
-      "0",
-      "4",
-      "8",
-      "12",
-      "16",
-      "20",
-      "24",
-      "28",
-      "32",
-      "36",
-      "40",
-      "44",
-    ]
+  // ECMWF 850 hPa temperature (ews_layers.build_t850): same classes and colours as the GEFS 2 m temperature.
+  ecmwf_temperature_850hPa: steppedLegendBar(
+    ["#471083", "#421c9c", "#3d29b4", "#383ac6", "#334fd3", "#2e64e0", "#2b7ce8", "#2896ea", "#25b1ee", "#42cce0", "#5ee2c9", "#56d996", "#58d467", "#8ce150", "#bdea3c", "#e1e63b", "#ffde39", "#ffc231", "#fea62a", "#f9802a", "#f25c2a", "#e23b2a", "#ce1e2a", "#ac132a", "#880a29", "#610621"],
+    [-27, -24, -21, -18, -15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45],
+    "°C",
+    3
   ),
   imerg_precipitation_rate_14_days: gradientLegendBar(
     [
@@ -1406,4 +1359,27 @@ export const legends = {
     ],
     ["-40", "-20", "-10", "0", "10", "20", "30", "40"]
   ),
+  // Early-warning data layers (ews-data-layers.js / ews_layers.py) — same colours as the backend.
+  heat_index_fc: steppedLegendBar(EWS_COLORS.heat, EWS_COLORS.heatBounds, "°C"),
+  viirs_fires: steppedLegendBar(EWS_COLORS.fire, EWS_COLORS.fireBounds, "MW"),
+  s5p_no2: gradientLegendBar(EWS_COLORS.no2, EWS_COLORS.no2Ticks),
+  s5p_aerosol: gradientLegendBar(EWS_COLORS.aerosol, EWS_COLORS.aerosolTicks),
 };
+
+// CAMS air-quality layers now come from Earth Engine (ews_layers.CAMS); their old
+// ecCharts legends are replaced by ones matching the new colours and units.
+for (const [key, l] of Object.entries(CAMS_LEGENDS)) {
+  legends[key] = l.stepped ? steppedLegendBar(l.stepped, l.bounds, l.unit) : gradientLegendBar(l.gradient, l.ticks);
+}
+// ECMWF daily precipitation uses the GEFS rain classes; precipitation type is categorical.
+legends.ecmwf_total_precip = legends.gefs_precip_35d;
+legends.ecmwf_precip_type = `<div class="ts-legend-stack"><div class="ts-legend-values" style="position:static;display:flex;flex-wrap:wrap;gap:4px 10px;">${
+  PTYPE_LEGEND.labels.map((l, i) => `<span style="position:static;transform:none;display:inline-flex;align-items:center;gap:4px;"><i style="width:10px;height:10px;border-radius:2px;background:${PTYPE_LEGEND.colors[i]};display:inline-block;"></i>${l}</span>`).join("")
+}</div></div>`;
+// Categorical chips, like precipitation type.
+const _chips = (colors, labels) => `<div class="ts-legend-stack"><div class="ts-legend-values" style="position:static;display:flex;flex-wrap:wrap;gap:4px 10px;">${
+  labels.map((l, i) => `<span style="position:static;transform:none;display:inline-flex;align-items:center;gap:4px;"><i style="width:10px;height:10px;border-radius:2px;background:${colors[i]};display:inline-block;"></i>${l}</span>`).join("")
+}</div></div>`;
+legends.ecmwf_cloud_cover = _chips(CLOUD_LEGEND.colors, CLOUD_LEGEND.labels);
+legends.ecmwf_snowfall = steppedLegendBar(SNOW_LEGEND.colors, SNOW_LEGEND.bounds, "mm");
+legends.ecmwf_cyclone = steppedLegendBar(STORM_LEGEND.colors, STORM_LEGEND.bounds, "km/h");

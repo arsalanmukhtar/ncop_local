@@ -274,3 +274,5 @@ project/media/foodsec/backtest.json
 # Flood Watch early-warning runtime stores (flood_store / flood_eo / flood_atlas / flood_ews),
 # rebuilt by `manage.py flood_watch_data --backfill --atlas`
 project/media/floodwatch/
+# Early-warning data layer frames rendered from Earth Engine (ews_layers.py); rebuilt on demand.
+project/media/ews_layers/

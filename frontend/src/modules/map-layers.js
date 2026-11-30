@@ -10,27 +10,11 @@ import { NWFC_WEATHER_ICON_URLS } from "./nwfc-weather-icons.js";
 import { hawanamaToggleItems, hawanamaTemporalItems, registerHawanamaTemporalLoaders } from "./hawanama-layers.js";
 import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from "./iwmi-flood-layers.js";
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
+import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
 
 import {
   generateDWDSatelliteLayers,
-  generateECMWFTempLayers,
-  generateECMWFCycloneLayers,
   generateECMWFLightningLayers,
-  generatePM25Layers,
-  generatePM10Layers,
-  generateNO2Layers,
-  generateSO2Layers,
-  generateO3Layers,
-  generateCOLayers,
-  generateDustLayers,
-  generateCH4300Layers,
-  generateSUAOD550Layers,
-  generateBBAOD550Layers,
-  generateCO2_850hPaLayers,
-  generateCO2SurfaceLayers,
-  generateHCHOSurfaceLayers,
-  generateSSAOD550Layers,
-  generateUVIndexDailyMaxLayers,
   generateGDPSRelHumLayers,
   generateGDPSSpecHumLayers,
   generateGDPSAccPreciLayers,
@@ -81,7 +65,9 @@ export const baseUrl = window.baseUrl;
 const images = import.meta.glob("@assets/images/layer_thumbnails/*.webp", { eager: true });
 // Use this function name with image name to load it e.g. getImage('airports.webp')
 function getImage(filename) {
-    const match = Object.entries(images).find(([path]) => path.includes(filename));
+    // Exact file name first ("no2.webp" must not pick "ews_s5p_no2.webp"); substring kept as a fallback.
+    const match = Object.entries(images).find(([path]) => path.endsWith(`/${filename}`))
+      || Object.entries(images).find(([path]) => path.includes(filename));
     return match ? match[1].default : null;
 }
 const legend_images = import.meta.glob("@assets/images/layer_legends/*.webp", { eager: true });
@@ -403,24 +389,7 @@ const level = "2 m above gnd";
 
 // Defining the layer of temporal data
 const dwd_layers = generateDWDSatelliteLayers();
-const ecmwf_temp_layers = generateECMWFTempLayers();
-const ecmwf_cyclone_layers = generateECMWFCycloneLayers();
 const ecmwf_layers = generateECMWFLightningLayers();
-const pm25_layers = generatePM25Layers();
-const pm10_layers = generatePM10Layers();
-const no2_layers = generateNO2Layers();
-const so2_layers = generateSO2Layers();
-const o3_layers = generateO3Layers();
-const co_layers = generateCOLayers();
-const dust_layers = generateDustLayers();
-const ch4300_layers = generateCH4300Layers();
-const suaod550_layers = generateSUAOD550Layers();
-const bbaod550_layers = generateBBAOD550Layers();
-const co2_850hpa_layers = generateCO2_850hPaLayers();
-const co2_surface_layers = generateCO2SurfaceLayers();
-const hcho_surface_layers = generateHCHOSurfaceLayers();
-const ssaod550_layers = generateSSAOD550Layers();
-const uvindex_layers = generateUVIndexDailyMaxLayers();
 const gdps_relhum_layers = generateGDPSRelHumLayers();
 const gdps_spechum_layers = generateGDPSSpecHumLayers();
 const gdps_accu_precip_layers = generateGDPSAccPreciLayers();
@@ -469,24 +438,10 @@ const convective_precip_weekly_layers = generateConvectivePrecipitationWeeklyLay
 
 // Export the layer array globally for the time slider
 window.dwd_satellite_infrared = dwd_layers;
-window.ecmwf_temperature_850hPa = ecmwf_temp_layers;
-window.ecmwf_cyclone = ecmwf_cyclone_layers;
+// CAMS air-quality items (particulate_matter_25 ... uv_index_daily_max) are also set there; CO2 has no open source.
+// window.ecmwf_temperature_850hPa is set by registerEwsTemporalLoaders() (ECMWF open data via Earth Engine):
+// the ecCharts WMS behind generateECMWFTempLayers() answers 403 since ECMWF disabled token=public.
 window.ecmwf_lightning = ecmwf_layers;
-window.particulate_matter_25 = pm25_layers;
-window.particulate_matter_10 = pm10_layers;
-window.nitrogen_dioxide_850hPa = no2_layers;
-window.sulphur_dioxide_850hPa = so2_layers;
-window.ozone = o3_layers;
-window.carbon_monoxide = co_layers;
-window.dust = dust_layers;
-window.methane_at_300hPa = ch4300_layers;
-window.sulphate_aod_550 = suaod550_layers;
-window.biomass_burning_aod_550 = bbaod550_layers;
-window.co2_850hpa = co2_850hpa_layers;
-window.co2_surface = co2_surface_layers;
-window.hcho_surface = hcho_surface_layers;
-window.sea_salt_aod_550 = ssaod550_layers;
-window.uv_index_daily_max = uvindex_layers;
 window.specific_humidity_2m_above_ground = gdps_spechum_layers;
 window.relative_humidity_2m_above_ground = gdps_relhum_layers;
 window.gdps_accumulated_precipitation = gdps_accu_precip_layers;
@@ -542,6 +497,10 @@ registerHawanamaTemporalLoaders();
 registerIwmiTemporalLoaders();
 // NOAA GEFS 35-day outlook (precipitation + 2 m temperature) — same lazy-builder convention.
 registerGefsTemporalLoaders();
+// Early-warning data layers from Earth Engine (heat, fires, NO2, smoke) — same lazy-builder convention.
+registerEwsTemporalLoaders();
+// Thumbnail name -> imported image, for the ews-data-layers.js item tables.
+const withThumbs = (items) => Object.fromEntries(Object.entries(items).map(([k, v]) => [k, { ...v, image: getImage(v.thumbnail) }]));
 // State-quantity layers — temperature, cloud cover, humidity.  Same loader,
 // different registry entries on the backend (element_keys map to the vendor's
 // TEM / TCC / RHU codes across WRFPRS + GDFS models).
@@ -1705,6 +1664,10 @@ export const ncop_menu_items = {
         },
       },
     },
+    // Google Open Buildings v3 via Earth Engine (ews-data-layers.js)
+    "Exposure — Buildings — new": {
+      static: withThumbs(ewsExposureItems),
+    },
   },
 
   // =======================================================================
@@ -1937,6 +1900,10 @@ export const ncop_menu_items = {
       }
       return { toggle };
     })(),
+    // Drought signals from Earth Engine: rain vs normal, vegetation condition, soil wetness (ews-data-layers.js)
+    "Drought & Soil Moisture — new": {
+      static: withThumbs(ewsDroughtItems),
+    },
   },
 
   weather: {
@@ -2175,8 +2142,8 @@ export const ncop_menu_items = {
           image: getImage("temperature_cams.webp"),
           type: "raster",
           theme: "slider",
-          title: "Temperature (°C)",
-          information:"The Temperature (850hPa) layer displays the temperature levels at 850 hPa pressure level. This layer is essential for understanding atmospheric conditions and their impact on weather patterns.",
+          title: "Temperature at 850 hPa (°C)",
+          information:"Air temperature at the 850 hPa level (about 1.5 km up) every 12 hours for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast (0.25°). Forecasters use it to track warm and cold air masses, heatwaves and cold waves, and fronts, without the daily heating of the ground. Over high mountains (Tibet, Karakoram) the 850 hPa level lies below the ground, so values there are extrapolated. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
         },
         ecmwf_lightning: {
           label: "Lightning Forecast",
@@ -2187,13 +2154,16 @@ export const ncop_menu_items = {
           information:"The Lightning Forecast layer provides predictions of lightning activity based on ECMWF data. This layer is crucial for anticipating severe weather events and ensuring safety during thunderstorms.",
         },
         ecmwf_cyclone: {
-          label: "Tropical Cyclone Strike Probability",
-          image: getImage("Tropical_Cyclone_strike_propability.webp"),
+          label: "Cyclone & Storm Winds",
+          image: getImage("ews_ecmwf_cyclone.webp"),
           type: "raster",
           theme: "slider",
-          title: "Probability %",
-          information:"The Tropical Cyclone Strike Probability layer provides predictions of tropical cyclone activity based on ECMWF data. This layer is crucial for anticipating severe weather events and ensuring safety during cyclonic conditions.",
+          title: "Daily maximum wind gust (km/h)",
+          information:"Where the ECMWF forecast puts damaging winds each day (UTC) for the next 10 days over South & Southeast Asia: the strongest 10 m gust of the day, shown from gale force (62 km/h) up, in cyclone wind classes: gale 62-88, storm 89-117, cyclone/hurricane force 118-149, severe 150-179, extreme 180+ km/h. Over the Arabian Sea and Bay of Bengal it marks where a cyclone's winds are expected; over mountains, strong gusts can also come from ordinary storms. This stands in for ECMWF's Tropical Cyclone Strike Probability chart, whose free source was switched off; ECMWF's open cyclone-track files need a decoder NCOP does not have yet. Check official warnings from PMD and RSMC New Delhi (and the GDACS cyclone layer). Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
         },
+        // Heat index, precipitation type and daily precipitation from the ECMWF open forecast via Earth Engine (ews-data-layers.js)
+        ...withThumbs(ewsHeatItems),
+        ...withThumbs(ewsEcmwfItems),
       },
     },
     "Meteoblue Forecast": {
@@ -3293,82 +3263,85 @@ export const ncop_menu_items = {
           image: getImage("pm_2.5.webp"),
           type: "raster",
           theme: "slider",
-          title: "PM2.5 (µg/m³)",
-          information: "The PM2.5 layer displays the concentration of particulate matter with a diameter of 2.5 micrometers or less. This layer is essential for understanding air quality and its impact on human health.",
+          title: "PM2.5 (µg/m³, daily mean)",
+          information: "Forecast fine particles (PM2.5) near the ground, the pollutant behind most smog health effects, for the next days over South & Southeast Asia. Colours follow the US EPA AQI bands for a 24-hour average: green under 9.1, yellow to 35.4, orange to 55.4, red to 125.4, purple to 225.4, maroon above (µg/m³). A model forecast, not station readings; compare with the WAQI stations and Hawanama layers. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         particulate_matter_10: {
           label: "Particulate Matter (10)",
           image: getImage("pm_10.webp"),
           type: "raster",
           theme: "slider",
-          title: "PM10 (µg/m³)",
-          information: "The PM10 layer displays the concentration of particulate matter with a diameter of 10 micrometers or less. This layer is essential for understanding air quality and its impact on human health.",
+          title: "PM10 (µg/m³, daily mean)",
+          information: "Forecast coarse particles (PM10: dust, smoke, road and construction dust) near the ground. Colours follow the US EPA AQI bands for a 24-hour average: green under 55, yellow to 154, orange to 254, red to 354, purple to 424, maroon above (µg/m³). Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         nitrogen_dioxide_850hPa: {
-          label: "Nitrogen Dioxide (850hPa)",
+          label: "Nitrogen Dioxide (total column)",
           image: getImage("no2.webp"),
           type: "raster",
           theme: "slider",
-          title: "Nitrogen Dioxide (ppbv)",
-          information: "The Nitrogen Dioxide layer displays the concentration of nitrogen dioxide at 850 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "NO₂ in the air column (mg/m²)",
+          information: "Forecast nitrogen dioxide in the whole air column (traffic, industry, power plants, brick kilns). The open CAMS copy has no 850 hPa level, so this shows the total column; amounts under 3 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         ozone: {
-          label: "Ozone",
+          label: "Ozone (total column)",
           image: getImage("O3.webp"),
           type: "raster",
           theme: "slider",
-          title: "Ozone (µg/m³)",
-          information: "The Ozone layer displays the concentration of ozone in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "Total ozone (Dobson units)",
+          information: "Forecast total ozone in the air column, mostly the stratospheric ozone layer that blocks UV, in Dobson units (DU). Low values mean more UV reaches the ground. It is not the ground-level ozone in smog. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sulphur_dioxide_850hPa: {
-          label: "Sulphur Dioxide (850hPa)",
+          label: "Sulphur Dioxide (total column)",
           image: getImage("SO2.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sulphur Dioxide (µg/m³)",
-          information: "The Sulphur Dioxide layer displays the concentration of sulphur dioxide at 850 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "SO₂ in the air column (mg/m²)",
+          information: "Forecast sulphur dioxide in the whole air column (coal and oil burning, industry, volcanoes). The open CAMS copy has no 850 hPa level, so this shows the total column; amounts under 2 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         carbon_monoxide: {
-          label: "Carbon Monoxide",
+          label: "Carbon Monoxide (total column)",
           image: getImage("CO.webp"),
           type: "raster",
           theme: "slider",
-          title: "Carbon Monoxide (ppbv)",
-          information: "The Carbon Monoxide layer displays the concentration of carbon monoxide in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "CO in the air column (g/m²)",
+          information: "Forecast carbon monoxide in the whole air column. CO comes from burning (crop fires, traffic, heating) and lasts weeks, so it shows how smoke plumes travel across the region. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         dust: {
           label: "Dust",
           image: getImage("cams_composition_duaod550.webp"),
           type: "raster",
           theme: "slider",
-          title: "Dust",
-          information: "The Dust layer displays the concentration of dust particles in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "Dust aerosol optical depth (550 nm)",
+          information: "Forecast desert dust in the air, as aerosol optical depth (how much the dust dims sunlight). Over 0.3 is a noticeable dust haze; over 1 a dust storm. Values under 0.05 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         methane_at_300hPa: {
-          label: "Methane at 300hPa",
+          label: "Methane (total column)",
           image: getImage("methane.webp"),
           type: "raster",
           theme: "slider",
-          title: "Methane (ppbv)",
-          information: "The Methane at 300hPa layer displays the concentration of methane at 300 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "CH₄ in the air column (g/m²)",
+          information: "Forecast methane in the whole air column. The open CAMS copy has no 300 hPa level, so this shows the total column. Over high mountains the column is shorter, so values there are lower. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sulphate_aod_550: {
           label: "Sulphate Aerosol (AOD 550nm)",
           image: getImage("cams_composition_suaod550.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sulphate AOD",
-          information: "The Sulphate Aerosol Optical Depth layer displays the concentration of sulphate aerosol particles at 550nm wavelength. These particles form from SO₂ emissions and play a significant role in air quality, visibility reduction, and climate by reflecting sunlight. Major sources include industrial emissions and volcanic activity.",
+          title: "Sulphate aerosol optical depth",
+          information: "Forecast sulphate particles (formed from SO₂ from coal, oil and industry) as aerosol optical depth. Values under 0.02 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         biomass_burning_aod_550: {
           label: "Biomass Burning Aerosol (AOD 550nm)",
           image: getImage("cams_composition_bbaod550_biomass.webp"),
           type: "raster",
           theme: "slider",
-          title: "Biomass Burning AOD",
-          information: "The Biomass Burning Aerosol Optical Depth layer displays the concentration of smoke particles from wildfires, agricultural burning, and forest fires at 550nm wavelength. These aerosols significantly impact air quality, visibility, and climate. This layer is crucial for monitoring fire seasons and smoke transport.",
+          title: "Smoke aerosol optical depth (organic + black carbon)",
+          information: "Forecast smoke from crop-residue burning, wildfires and wood burning, as the optical depth of organic matter plus black carbon aerosol. Use it with the VIIRS fires layer. Values under 0.02 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         co2_850hpa: {
+          // Hidden: its ecCharts source answers 403 (token disabled) and no open CO2 forecast exists in
+          // Earth Engine; the CAMS Atmosphere Data Store would need a registered key.
+          hidden: true,
           label: "Carbon Dioxide at 850hPa",
           image: getImage("cams_composition_co2_850hpa.webp"),
           type: "raster",
@@ -3377,6 +3350,9 @@ export const ncop_menu_items = {
           information: "The Carbon Dioxide at 850hPa layer displays the concentration of CO₂ at 850 hPa pressure level (approximately 1.5 km altitude). CO₂ is the primary greenhouse gas from fossil fuel combustion, deforestation, and industrial processes. This layer helps monitor atmospheric CO₂ distribution and transport patterns.",
         },
         co2_surface: {
+          // Hidden: its ecCharts source answers 403 (token disabled) and no open CO2 forecast exists in
+          // Earth Engine; the CAMS Atmosphere Data Store would need a registered key.
+          hidden: true,
           label: "Carbon Dioxide at Surface",
           image: getImage("cams_composition_co2_surface.webp"),
           type: "raster",
@@ -3385,28 +3361,28 @@ export const ncop_menu_items = {
           information: "The Carbon Dioxide at Surface layer displays ground-level CO₂ concentrations. This layer shows the spatial and temporal variations of atmospheric CO₂, which is crucial for understanding carbon sources and sinks, urban emissions, and the global carbon cycle. Surface measurements are key for climate change monitoring.",
         },
         hcho_surface: {
-          label: "Formaldehyde at Surface",
+          label: "Formaldehyde (total column)",
           image: getImage("cams_composition_co2_surface.webp"),
           type: "raster",
           theme: "slider",
-          title: "HCHO (ppbv)",
-          information: "The Formaldehyde at Surface layer displays ground-level HCHO concentrations. Formaldehyde is a volatile organic compound (VOC) produced by incomplete combustion, vegetation, and industrial sources. It contributes to ozone formation and is a respiratory irritant. This layer helps identify pollution sources and photochemical smog formation.",
+          title: "HCHO in the air column (mg/m²)",
+          information: "Forecast formaldehyde in the whole air column, a sign of fires and of chemistry that leads to ground-level ozone. Amounts under 1 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sea_salt_aod_550: {
           label: "Sea Salt Aerosol (AOD 550nm)",
           image: getImage("cams_composition_seasalt.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sea Salt AOD",
-          information: "The Sea Salt Aerosol Optical Depth layer displays the concentration of sea salt particles at 550nm wavelength. These natural aerosols are generated by wave breaking and sea spray, particularly in high wind conditions. Sea salt aerosols affect climate, cloud formation, and can contribute to reduced visibility in coastal areas.",
+          title: "Sea salt aerosol optical depth",
+          information: "Forecast sea-salt particles from wind over the sea, as aerosol optical depth; mainly along coasts and over the Arabian Sea and Bay of Bengal. Values under 0.01 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         uv_index_daily_max: {
           label: "UV Index (Daily Maximum)",
           image: getImage("cams_composition_uvindex_daily_max.webp"),
           type: "raster",
           theme: "slider",
-          title: "UV Index",
-          information: "The UV Index Daily Maximum layer displays the peak ultraviolet radiation level expected during the day. The UV Index ranges from 0 (low) to 11+ (extreme) and indicates the strength of solar UV radiation reaching the Earth's surface. This layer is essential for sun protection planning and skin cancer prevention. Values above 3 require sun protection measures.",
+          title: "UV index (daily maximum)",
+          information: "Forecast highest UV index of each day (sunburn risk), with the WHO colours: low under 3, moderate 3-5, high 6-7, very high 8-10, extreme 11+. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily maximum), each day from the newest CAMS run that covers it.",
         },
       },
       toggle: {
@@ -3577,6 +3553,10 @@ export const ncop_menu_items = {
         Object.entries(hawanamaTemporalItems).map(([k, v]) => [k, { ...v, image: getImage(v.thumbnail || "pm_2.5.webp") }])
       ),
       toggle: hawanamaToggleItems,
+    },
+    // Satellite smog sources via Earth Engine: VIIRS fires, Sentinel-5P NO2 and smoke/dust (ews-data-layers.js)
+    "Smog Sources from Satellite — new": {
+      temporal: withThumbs(ewsSmogItems),
     },
     "Meteoblue Air-Quality Forecast": {
       temporal: {

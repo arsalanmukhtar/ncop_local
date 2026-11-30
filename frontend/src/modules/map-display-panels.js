@@ -8,6 +8,9 @@ import outdoorsLogo from "@assets/images/basemap_images/outdoors.webp";
 import satelliteLogo from "@assets/images/basemap_images/satellite.webp";
 import lightLogo from "@assets/images/basemap_images/light.webp";
 import darkLogo from "@assets/images/basemap_images/dark.webp";
+import digitalTerrainLogo from "@assets/images/basemap_images/digital_terrain.webp";
+import moonlightLogo from "@assets/images/basemap_images/moonlight.webp";
+import neonGlowLogo from "@assets/images/basemap_images/neon_glow.webp";
 
 /**
  * Module-level basemap registry. Exported so `dashboard.js` can resolve the
@@ -28,6 +31,13 @@ export const BASEMAP_STYLES = [
     { id: "stadia/alidade_smooth", name: "Alidade Smooth", image: lightLogo, url: "https://tiles.stadiamaps.com/styles/alidade_smooth.json" },
     { id: "stadia/alidade_smooth_dark", name: "Alidade Smooth Dark", image: darkLogo, url: "https://tiles.stadiamaps.com/styles/alidade_smooth_dark.json" },
     { id: "outdoors-v12", name: "Outdoors", image: outdoorsLogo },
+    // Public Mapbox Studio styles (account "junaidazizkhan", also used by GCOP), loaded with
+    // NCOP's own Mapbox token. Owned by that account: if it unpublishes or deletes a style, the
+    // switcher's existing load-failure fallback returns the map to Streets.
+    { id: "studio/digital-terrain", name: "Digital Terrain", image: digitalTerrainLogo, url: "mapbox://styles/junaidazizkhan/cmw1nlsuo00kl01s8g0441q5l" },
+    { id: "studio/moonlight", name: "MoonLight", image: moonlightLogo, url: "mapbox://styles/junaidazizkhan/cmw1n3cf900ev01r165yp0hak" },
+    // Sets the globe projection with fog; a projection the user picked in NCOP still takes precedence.
+    { id: "studio/neon-glow", name: "Neon Glow", image: neonGlowLogo, url: "mapbox://styles/junaidazizkhan/cmw1mv79h00ic01qzh4pk6o6z" },
     { id: "satellite-v9", name: "Satellite", image: satelliteLogo },
     { id: "navigation-day-v1", name: "Day", image: lightLogo },
     { id: "navigation-night-v1", name: "Night", image: darkLogo },

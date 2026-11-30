@@ -796,6 +796,7 @@
                 <a href="#flash-flood-early-warning" class="sidebar-link">Flash-Flood Early Warning &mdash; HAND / AHP / Riverine</a>
                 <a href="#pmd-predictions" class="sidebar-link">PMD Forecast &mdash; WRFPRS / GDFS Rasters</a>
                 <a href="#gefs-outlook" class="sidebar-link">NOAA GEFS &mdash; 35-Day Outlook</a>
+                <a href="#ews-data-layers" class="sidebar-link">Early-Warning Data Layers (Earth Engine)</a>
                 <a href="#iwmi-flood" class="sidebar-link">IWMI Flood Forecasting &mdash; GloFAS &amp; Flood Hub</a>
                 <a href="#hawanama-air-quality" class="sidebar-link">Hawanama &mdash; Pakistan Air Quality</a>
                 <a href="#landslide-early-warning" class="sidebar-link">Landslide Early Warning</a>
@@ -1691,6 +1692,7 @@ sudo journalctl -u ncop-waitress.service -f
                             <tr><td>SkyTruth</td><td>JSON</td><td>Marine oil slick footprints (Slick+).</td></tr>
                             <tr><td>GeoGlows</td><td>JSON</td><td>River discharge forecasts &amp; historical statistics.</td></tr>
                             <tr><td>Google Earth Engine</td><td>XYZ tiles</td><td>Catalogued imagery, dynamic and temporal layers.</td></tr>
+                            <tr><td>Earth Engine early-warning datasets <em>(new)</em></td><td>XYZ tiles</td><td>ECMWF IFS open forecast (heat index), NOAA-20 VIIRS fires, Sentinel-5P NO&#8322; and aerosol index, SMAP L4, CHIRPS v3, MODIS NDVI, Google Open Buildings v3 &mdash; see <a href="#ews-data-layers">Early-Warning Data Layers</a>.</td></tr>
                             <tr><td>RainViewer</td><td>Tiles</td><td>Real-time radar &amp; satellite IR (currently hidden, pending tuning).</td></tr>
                             <tr><td>GDELT</td><td>JSON</td><td>Real-time news event extraction.</td></tr>
                             <tr><td>NOAA GEFS v12 (NOAA Open Data on Azure / AWS)</td><td>GRIB2 (byte ranges)</td><td>35-day daily precipitation &amp; 2&nbsp;m temperature outlook (ensemble mean); archived runs for verification.</td></tr>
@@ -2379,6 +2381,40 @@ PMD_MONITOR_USER  default PMD
 PMD_MONITOR_PASS  (rotate via .env / systemd Environment=)</code></pre>
                 <p>Rotate the password by setting <code>PMD_MONITOR_PASS</code> in the environment &mdash; no code change needed. The auth session invalidates on the next 401/403 and re-logs in inline.</p>
                 <p><strong>PROJ_LIB bootstrap</strong> &mdash; base.py sets <code>PROJ_LIB</code> / <code>GDAL_DATA</code> to the OSGeo wheel&rsquo;s bundled data dirs <em>only</em> if the current env-var is unset OR points at a non-existent path (fixes the Windows-dev case where a QGIS/OSGeo4W install has already set a stale path). No-op on Linux prod where the pip GDAL wheel doesn&rsquo;t ship data/ and system <code>libproj-dev</code> takes over.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="ews-data-layers">
+                <h2 class="section-title">Early-Warning Data Layers (Earth Engine) <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>Eight open datasets that NCOP did not show before, each a sidebar layer with its own thumbnail. They feed the heat, smog, drought and exposure parts of the early-warning plan. Backend <code>ews_layers.py</code>, frontend <code>ews-data-layers.js</code>.</p>
+                <table>
+                    <thead><tr><th>Layer (sidebar group)</th><th>Dataset</th><th>Shown as</th><th>Freshness</th></tr></thead>
+                    <tbody>
+                        <tr><td>Heat Index Forecast (Weather &rarr; ECMWF Weather Forecast Parameters)</td><td>ECMWF IFS open forecast, temperature + dew point, NOAA heat index</td><td>Time slider, next 7 days (afternoon peak, 06&ndash;12 UTC) over the whole of Pakistan: cool shades under 27&nbsp;&deg;C, NOAA heat-stress classes above; label gives Pakistan&rsquo;s hottest value</td><td>Runs 00Z/12Z</td></tr>
+                        <tr><td>Temperature (850hPa) (Weather &rarr; ECMWF Weather Forecast Parameters)</td><td>ECMWF IFS open forecast, <code>temperature_pl850</code></td><td>Time slider, every 12&nbsp;h for 10 days over South &amp; Southeast Asia (the GEFS window), GEFS temperature classes. Replaces the ecCharts WMS version: ECMWF disabled the shared <code>token=public</code> (403 &ldquo;Access token disabled&rdquo;, Nov 2026). ECMWF&rsquo;s own open GRIB files use CCSDS packing that NCOP&rsquo;s GDAL 3.4 cannot read, so Earth Engine&rsquo;s copy of the same runs is used.</td><td>Runs 00Z/12Z</td></tr>
+                        <tr><td>Real Time Air Quality Parameters (Air Quality, 13 layers: PM2.5, PM10, NO&#8322;, ozone, SO&#8322;, CO, dust, methane, sulphate, biomass-burning and sea-salt aerosol, HCHO, UV index)</td><td>CAMS global forecast (<code>ECMWF/CAMS/NRT</code>, ~44&nbsp;km, CC&nbsp;BY&nbsp;4.0) via Earth Engine. Replaces the ecCharts CAMS WMS (token disabled). ECMWF open data has no CAMS fields and the Atmosphere Data Store needs a registered key. NO&#8322;, SO&#8322;, methane, CO and HCHO are total columns (the open copy has no 850/300&nbsp;hPa levels); PM uses US EPA AQI bands, UV the WHO classes. The two CO&#8322; layers are hidden: no open CO&#8322; forecast exists.</td><td>Time slider, one frame per day (daily mean; UV daily maximum), South &amp; Southeast Asia; each 3-hourly step from the newest CAMS run that covers it; all 13 layers share one run lookup (kept 1&nbsp;h)</td><td>Earth Engine copy lags ECMWF by ~2 days, so about 3 days ahead</td></tr>
+                        <tr><td>Precipitation Type, Total Precipitation (daily), Snowfall (daily), Cloud Types (Weather &rarr; ECMWF Weather Forecast Parameters)</td><td>ECMWF IFS open forecast via Earth Engine: precipitation type every 6&nbsp;h for 5 days (categorical, never smoothed); daily precipitation for 10 days (GEFS rain classes). ECMWF publishes cloud cover and snowfall only as CCSDS-packed GRIB (NCOP&rsquo;s GDAL 3.4 cannot read it; Earth Engine&rsquo;s IFS copy lacks both), so: <strong>snowfall</strong> is estimated from ECMWF itself (each 6&nbsp;h precipitation &times; share falling as snow per ECMWF precipitation type: snow/wet snow 1, rain+snow 0.5) and <strong>cloud types</strong> (low / middle / high and their combinations, every 6&nbsp;h for 5 days) are diagnosed from the same run&rsquo;s relative humidity: low 925&ndash;850&nbsp;hPa &ge;&nbsp;90&nbsp;%, middle 700&ndash;500&nbsp;hPa &ge;&nbsp;80&nbsp;%, high 400&ndash;250&nbsp;hPa &ge;&nbsp;75&nbsp;%, skipping levels below the ground.</td><td>Time slider, South &amp; Southeast Asia; one ECMWF run lookup shared by all IFS layers (30&nbsp;min); 20&ndash;120&nbsp;KB per frame</td><td>ECMWF 00Z/12Z, GFS 00/06/12/18Z</td></tr>
+                        <tr><td>Cyclone &amp; Storm Winds (Weather &rarr; ECMWF Weather Forecast Parameters; replaces Tropical Cyclone Strike Probability)</td><td>ECMWF IFS open forecast via Earth Engine: daily maximum 10&nbsp;m gust (the band is named per step: since last post-processing / last 3&nbsp;h / last 6&nbsp;h), shown from gale force in cyclone wind classes 62 / 89 / 118 / 150 / 180&nbsp;km/h. ECMWF&rsquo;s open cyclone tracks (<code>oper</code>/<code>enfo</code> <code>type=tf</code>, BUFR, 16&nbsp;KB / 0.9&nbsp;MB a run) would allow a true strike probability (share of 51 members passing within 120&nbsp;km), but need a BUFR decoder (not installed).</td><td>Time slider, 10 days, South &amp; Southeast Asia, ~5&nbsp;KB a frame</td><td>ECMWF 00Z/12Z</td></tr>
+                        <tr><td>Active Fires (Air Quality &rarr; Smog Sources)</td><td>NOAA-20 VIIRS 375&nbsp;m (<code>NASA/LANCE/NOAA20_VIIRS/C2</code>)</td><td>Time slider, last 10 days, coloured by fire radiative power</td><td>About 1 day</td></tr>
+                        <tr><td>NO&#8322; from Satellite (Smog Sources)</td><td>Sentinel-5P TROPOMI NRTI NO&#8322; (cloud &gt; 30% removed)</td><td>Time slider, last 10 days</td><td>Same day</td></tr>
+                        <tr><td>Smoke &amp; Dust Index (Smog Sources)</td><td>Sentinel-5P TROPOMI NRTI absorbing aerosol index</td><td>Time slider, last 10 days</td><td>Same day</td></tr>
+                        <tr><td>Rain vs Normal (Agriculture &rarr; Drought &amp; Soil Moisture)</td><td>CHIRPS v3 pentads, 90-day total vs 2001&ndash;2020</td><td>On/off, latest</td><td>About 1 month late</td></tr>
+                        <tr><td>Vegetation Condition (Drought &amp; Soil Moisture)</td><td>MODIS NDVI 1&nbsp;km (MOD13A2), VCI vs 2001&ndash;2020</td><td>On/off, latest 16 days</td><td>16 days</td></tr>
+                        <tr><td>Soil Wetness (Drought &amp; Soil Moisture)</td><td>SMAP L4 v8 root-zone wetness</td><td>On/off, latest day</td><td>2&ndash;3 days</td></tr>
+                        <tr><td>Building Footprints (GIS &rarr; Exposure &mdash; Buildings)</td><td>Google Open Buildings v3, confidence &ge; 0.75 (CC&nbsp;BY&nbsp;4.0)</td><td>On/off, from zoom 12</td><td>Static</td></tr>
+                    </tbody>
+                </table>
+                <h3 class="subsection-title">How it stays light</h3>
+                <ul>
+                    <li>Nothing runs until a layer is switched on; no timer is needed.</li>
+                    <li><strong>Slider layers</strong> are rendered by Earth Engine once per day (or per forecast run) as one web-mercator PNG each, saved in <code>media/ews_layers/&lt;key&gt;/</code> as 64-colour palette PNGs (6&ndash;80&nbsp;KB each) and served as plain media files (nginx in production, so Django never touches them). Finished observation days are never fetched again; files that leave the window are deleted. Playing the slider makes no live Earth Engine tile requests (asking Earth Engine for 7&ndash;10 days of tiles at once returned 503 errors).</li>
+                    <li><strong>On/off layers</strong> are drawn tile by tile by Earth Engine; the server only hands out the tile address (<code>getMapId</code>) and keeps it 2 hours.</li>
+                    <li>A per-layer lock means two users never build the same layer at once; frames are fetched 4 at a time.</li>
+                    <li>If Earth Engine fails, the last good copy is served and marked &ldquo;last good copy&rdquo;; with no copy the API answers 503 and the layer stays empty rather than wrong.</li>
+                    <li>On/off layers use <code>/api/ews-layers/&lt;key&gt;/tile/{z}/{x}/{y}</code>, which redirects the browser to the Earth Engine tile; slider layers list their frames at <code>/api/ews-layers/&lt;key&gt;/</code>.</li>
+                    <li>Only layers whose days really follow on from each other use the time slider; slow-changing ones are a single &ldquo;latest&rdquo; map.</li>
+                </ul>
+                <p><strong>Thumbnails:</strong> <code>python manage.py ews_layer_thumbs</code> draws each layer&rsquo;s real tiles over Pakistan into <code>layer_thumbnails/ews_&lt;key&gt;.webp</code>; run it once after adding a layer. <strong>Not approved thresholds:</strong> the heat classes are NOAA&rsquo;s reference classes, not PMD or health-department thresholds.</p>
             </section>
 
             <!-- ============================================================ -->
