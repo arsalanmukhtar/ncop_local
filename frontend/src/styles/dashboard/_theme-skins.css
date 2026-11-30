@@ -1,0 +1,311 @@
+/* =============================================================================
+   Theme skins — sidebar, news ticker and location search (Theme Studio)
+   -----------------------------------------------------------------------------
+   Only active while a Theme Studio theme is selected (html[data-ncop-theme]);
+   NCOP Day / Night are untouched. `!important` is needed because NCOP Night's
+   rules (which the two light themes run on) use it; selectors here are one
+   step more specific, so they win only inside a theme.
+
+   1) a shared base: readable text, theme accent for every active / selected
+      state (was always NDMA blue + green), a real search field with focus ring;
+   2) one signature per theme so each looks distinct.
+   Layer thumbnails, legends and news source badges keep their own colours.
+   ============================================================================= */
+
+/* ============================== 1. Shared base ============================== */
+html[data-ncop-theme] {
+    /* ---- sidebar ---- */
+    & .sidebar-header { border-bottom-color: var(--border-dark) !important; }
+    & :is(.sidebar-title, .accordion-title, .ncop-subcategory-header > span:first-child, .ncop-item-label) {
+        color: var(--text-primary) !important;
+        text-shadow: none !important;
+        font-weight: 600 !important;
+    }
+    & .search-input-wrapper {
+        position: relative;
+        background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+        border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+        border-radius: calc(var(--ncop-ts-radius, 12px) * 0.6);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    & .search-input-wrapper:focus-within {
+        border-color: var(--ndma-blue);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--ndma-blue) 20%, transparent);
+    }
+    & .sidebar-search-container .search-input { color: var(--text-primary) !important; font-weight: 500 !important; caret-color: var(--ndma-blue); }
+    & .search-icon { color: var(--text-accent-blue) !important; }
+    & .accordion-header {
+        background: color-mix(in srgb, var(--text-primary) 5%, transparent) !important;
+        border-color: color-mix(in srgb, var(--text-primary) 10%, transparent) !important;
+        transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    & .accordion-header:hover { background: color-mix(in srgb, var(--ndma-blue) 14%, transparent) !important; }
+    & .accordion-header.active {
+        background: linear-gradient(90deg, color-mix(in srgb, var(--ndma-blue) 32%, transparent), color-mix(in srgb, var(--ncop-ts-accent2, var(--ndma-blue)) 8%, transparent)) !important;
+        border-color: color-mix(in srgb, var(--ndma-blue) 55%, transparent) !important;
+    }
+    & .accordion-header :is(.accordion-icon, .accordion-chevron) { color: var(--text-secondary) !important; }
+    & .ncop-subcategory-header { background: color-mix(in srgb, var(--text-primary) 4%, transparent) !important; }
+    & .ncop-subcategory-header:hover {
+        background: color-mix(in srgb, var(--ndma-blue) 16%, transparent) !important;
+        border-color: color-mix(in srgb, var(--ndma-blue) 40%, transparent) !important;
+    }
+    & .ncop-subcategory-header.expanded {
+        background: color-mix(in srgb, var(--ndma-blue) 10%, transparent) !important;
+        border-color: color-mix(in srgb, var(--ndma-blue) 50%, transparent) !important;
+    }
+    & .ncop-item-image.selected img {
+        border-color: var(--ndma-blue) !important;
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--ndma-blue) 25%, transparent), 0 0 10px color-mix(in srgb, var(--ndma-blue) 35%, transparent) !important;
+    }
+    & .ncop-toggle input:checked + .ncop-toggle-slider { background-color: var(--ndma-blue) !important; border-color: var(--ndma-blue) !important; }
+    & .ncop-dropdown {
+        background: color-mix(in srgb, var(--text-primary) 7%, transparent) !important;
+        border-color: color-mix(in srgb, var(--text-primary) 14%, transparent) !important;
+        color: var(--text-primary) !important;
+    }
+    & .ncop-dropdown option { background: var(--popup-bg-solid); color: var(--popup-text); }
+
+    /* ---- news ticker ---- */
+    & .news-header {
+        background: linear-gradient(135deg, color-mix(in srgb, var(--ndma-blue) 18%, transparent), color-mix(in srgb, var(--ncop-ts-accent2, var(--ndma-blue)) 5%, transparent)) !important;
+        border-right-color: color-mix(in srgb, var(--ndma-blue) 26%, transparent) !important;
+    }
+    & .news-title { color: var(--text-accent-blue) !important; text-shadow: none !important; font-weight: 700 !important; letter-spacing: 0.02em; }
+    & .news-time { color: var(--text-secondary) !important; font-variant-numeric: tabular-nums; font-weight: 600 !important; }
+    & .news-info hr { border: 0; border-top: 1px solid color-mix(in srgb, var(--ndma-blue) 40%, transparent); }
+    & .news-modal .toggle-btn {
+        background: color-mix(in srgb, var(--text-primary) 6%, transparent) !important;
+        border-color: color-mix(in srgb, var(--text-primary) 14%, transparent) !important;
+    }
+    & .news-modal .toggle-btn:hover { background: color-mix(in srgb, var(--ndma-blue) 22%, transparent) !important; }
+    & .news-modal .toggle-btn.active {
+        background: var(--ndma-blue) !important;
+        border-color: var(--ndma-blue) !important;
+        box-shadow: 0 0 10px color-mix(in srgb, var(--ndma-blue) 40%, transparent) !important;
+    }
+    & .news-box {
+        background: color-mix(in srgb, var(--text-primary) 5%, transparent) !important;
+        border-color: color-mix(in srgb, var(--text-primary) 10%, transparent) !important;
+    }
+    & .news-box:hover { border-color: color-mix(in srgb, var(--ndma-blue) 45%, transparent) !important; }
+    & .news-box.active, & .news-box.selected {
+        border-color: var(--ndma-blue) !important;
+        box-shadow: 0 0 14px color-mix(in srgb, var(--ndma-blue) 35%, transparent) !important;
+    }
+
+    /* ---- location search (#geocoderPanel) ---- */
+    & #geocoderPanel.geocoder-panel {
+        background: var(--popup-bg) !important;
+        border-color: var(--border-light) !important;
+        border-radius: var(--ncop-ts-radius, 10px) !important;
+        box-shadow: var(--popup-shadow) !important;
+    }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { fill: var(--text-accent-blue) !important; }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--input { color: var(--popup-text) !important; caret-color: var(--ndma-blue); }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder { color: var(--popup-text-muted) !important; }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+        border-bottom-color: var(--ndma-blue) !important;
+        box-shadow: inset 0 -1px 0 var(--ndma-blue) !important;
+    }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--icon-close { fill: var(--popup-text-muted) !important; }
+    & #geocoderPanel .suggestions > li > a:hover,
+    & #geocoderPanel .suggestions > li.active > a {
+        background: color-mix(in srgb, var(--ndma-blue) 16%, transparent) !important;
+        box-shadow: inset 3px 0 0 var(--ndma-blue) !important;
+    }
+    & #geocoderPanel .suggestions > li .mapboxgl-ctrl-geocoder--suggestion-title { color: var(--popup-text) !important; }
+    & #geocoderPanel .suggestions > li .mapboxgl-ctrl-geocoder--suggestion-address { color: var(--popup-text-muted) !important; }
+}
+
+/* ============================== 2. Signatures ============================== */
+
+/* ---- Indus Command: sonar beacons — lit left edge on active rows, sonar grid in the news header ---- */
+html[data-ncop-theme="indus"] {
+    & .accordion-header.active { box-shadow: inset 3px 0 0 var(--ndma-blue), 0 0 12px color-mix(in srgb, var(--ndma-blue) 22%, transparent) !important; }
+    & .ncop-subcategory-header.expanded { box-shadow: inset 2px 0 0 var(--ncop-ts-accent2) !important; }
+    & .news-header {
+        background-image: repeating-linear-gradient(90deg, transparent 0 22px, rgba(70, 178, 255, 0.07) 22px 23px),
+            linear-gradient(135deg, rgba(70, 178, 255, 0.2), rgba(45, 212, 191, 0.05)) !important;
+    }
+    & .news-box:hover { box-shadow: inset 0 2px 0 var(--ndma-blue) !important; }
+    & #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus { box-shadow: inset 0 -2px 0 var(--ndma-blue), 0 6px 14px -8px var(--ndma-blue) !important; }
+}
+
+/* ---- Monsoon Glass: water — pill fields, rain line on cards, wave-lit header ---- */
+html[data-ncop-theme="monsoon"] {
+    & .search-input-wrapper { border-radius: 999px; }
+    & .accordion-header { border-radius: 12px !important; }
+    & .accordion-header.active { background: linear-gradient(180deg, rgba(34, 184, 204, 0.32), rgba(125, 211, 168, 0.1)) !important; }
+    & .news-header { background: radial-gradient(120% 140% at 0% 100%, rgba(34, 184, 204, 0.32), transparent 60%), rgba(6, 26, 31, 0.4) !important; }
+    & .news-box { border-top: 2px solid color-mix(in srgb, var(--ndma-blue) 55%, transparent) !important; border-radius: 12px !important; }
+    & #geocoderPanel.geocoder-panel { border-radius: 18px !important; }
+}
+
+/* ---- Karakoram Ice: frost — crisp highlights, icy borders ---- */
+html[data-ncop-theme="karakoram"] {
+    & :is(.accordion-header, .ncop-subcategory-header, .news-box, .search-input-wrapper) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16) !important; }
+    & .accordion-header.active {
+        background: linear-gradient(180deg, rgba(227, 242, 255, 0.24), rgba(124, 196, 245, 0.1)) !important;
+        border-color: rgba(227, 242, 255, 0.55) !important;
+    }
+    & .news-header { background: linear-gradient(180deg, rgba(227, 242, 255, 0.14), rgba(124, 196, 245, 0.04)) !important; }
+    & .search-input-wrapper:focus-within { border-color: #e3f2ff; box-shadow: 0 0 0 3px rgba(227, 242, 255, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+}
+
+/* ---- Graphite: hairlines only — no fills, a 2 px white bar marks what's open ---- */
+html[data-ncop-theme="graphite"] {
+    & :is(.accordion-header, .ncop-subcategory-header) {
+        background: transparent !important;
+        border-color: transparent !important;
+        border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+        border-radius: 0 !important;
+    }
+    & :is(.accordion-header, .ncop-subcategory-header):hover { background: rgba(255, 255, 255, 0.04) !important; }
+    & .accordion-header.active { background: rgba(255, 255, 255, 0.05) !important; box-shadow: inset 2px 0 0 #fafafa !important; }
+    & .ncop-subcategory-header.expanded { background: transparent !important; box-shadow: inset 2px 0 0 #a1a1aa !important; }
+    & .search-input-wrapper { background: transparent; border-width: 0 0 1px; border-radius: 0; }
+    & .search-input-wrapper:focus-within { box-shadow: none; border-bottom-color: #fafafa; }
+    & .news-header { background: transparent !important; }
+    & .news-title { color: #fafafa !important; }
+    & .news-box { background: transparent !important; border-color: rgba(255, 255, 255, 0.09) !important; }
+}
+
+/* ---- Control Room: solid console — flat fills, capitalised labels, status-bar header ---- */
+html[data-ncop-theme="control"] {
+    & .accordion-title { text-transform: uppercase; letter-spacing: 0.06em; font-size: 11.5px !important; }
+    & .accordion-header { background: #34393e !important; border-color: rgba(255, 255, 255, 0.1) !important; border-radius: 3px !important; }
+    & .accordion-header.active { background: #3d4a58 !important; box-shadow: inset 4px 0 0 var(--ndma-blue) !important; border-color: rgba(127, 167, 209, 0.45) !important; }
+    & .ncop-subcategory-header { border-radius: 2px !important; }
+    & .news-header { background: #2b2f33 !important; box-shadow: inset 0 3px 0 var(--ndma-blue) !important; }
+    & .news-title { text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px !important; }
+    & .news-box { background: #34393e !important; border-radius: 3px !important; }
+    & .search-input-wrapper { background: #24282c; border-radius: 3px; }
+}
+
+/* ---- Aurora Nocturne: gradient edges — violet-to-cyan borders on what's active ---- */
+html[data-ncop-theme="aurora"] {
+    & :is(.accordion-header.active, .news-box.active, .news-box.selected) {
+        border-color: transparent !important;
+        background: linear-gradient(90deg, rgba(40, 40, 92, 0.85), rgba(22, 30, 70, 0.85)) padding-box,
+                    linear-gradient(90deg, #8b9cff, #4fd1ff) border-box !important;
+    }
+    & .search-input-wrapper:focus-within {
+        border-color: transparent;
+        background: linear-gradient(rgba(16, 16, 44, 0.9), rgba(16, 16, 44, 0.9)) padding-box, linear-gradient(90deg, #8b9cff, #4fd1ff) border-box;
+    }
+    & .news-header { background: linear-gradient(120deg, rgba(139, 156, 255, 0.28), rgba(79, 209, 255, 0.14) 60%, transparent) !important; }
+    & .news-title { background: linear-gradient(90deg, #b3bdff, #7fe0ff); -webkit-background-clip: text; background-clip: text; color: transparent !important; }
+}
+
+/* ---- Margalla Day: elevated cards with a green margin stripe ---- */
+html[data-ncop-theme="margalla"] {
+    & :is(.accordion-header, .news-box) {
+        background: #ffffff !important;
+        box-shadow: 0 1px 2px rgba(16, 32, 26, 0.06), 0 3px 10px rgba(16, 32, 26, 0.05) !important;
+    }
+    & .accordion-header.active { background: linear-gradient(90deg, rgba(11, 122, 62, 0.12), #ffffff) !important; box-shadow: inset 3px 0 0 #0b7a3e, 0 3px 10px rgba(16, 32, 26, 0.06) !important; }
+    & .news-box { box-shadow: inset 3px 0 0 rgba(11, 122, 62, 0.55), 0 2px 8px rgba(16, 32, 26, 0.06) !important; }
+    & .news-header { background: linear-gradient(135deg, rgba(11, 122, 62, 0.1), rgba(255, 255, 255, 0.4)) !important; }
+    & .search-input-wrapper { background: #ffffff; border-radius: 999px; box-shadow: 0 1px 3px rgba(16, 32, 26, 0.08); }
+}
+
+/* ---- Briefing Paper: print — ruled lines, underlines instead of fills ---- */
+html[data-ncop-theme="paper"] {
+    & :is(.accordion-header, .ncop-subcategory-header) {
+        background: transparent !important;
+        border-color: transparent !important;
+        border-bottom: 1px solid rgba(28, 35, 51, 0.16) !important;
+        border-radius: 0 !important;
+    }
+    & .accordion-header.active { background: transparent !important; box-shadow: inset 0 -2px 0 #1f3a68 !important; }
+    & .ncop-subcategory-header.expanded { box-shadow: inset 0 -1px 0 #1f3a68 !important; }
+    & .news-header { background: #f0f0eb !important; border-right: 3px double rgba(28, 35, 51, 0.3) !important; }
+    & .news-title { font-family: "Source Serif 4", Georgia, serif !important; font-size: 15px !important; color: #1c2333 !important; }
+    & .news-box { background: #ffffff !important; border-radius: 2px !important; border-color: rgba(28, 35, 51, 0.14) !important; }
+    & .search-input-wrapper { background: transparent; border-width: 0 0 1px; border-radius: 0; }
+    & .search-input-wrapper:focus-within { box-shadow: none; border-bottom: 2px solid #1f3a68; }
+}
+
+/* ---- Forest Canopy: organic — soft round rows, moss light, leaf bar ---- */
+html[data-ncop-theme="forest"] {
+    & :is(.accordion-header, .ncop-subcategory-header) { border-radius: 14px !important; }
+    & .accordion-header.active {
+        background: linear-gradient(135deg, rgba(92, 207, 154, 0.3), rgba(167, 191, 167, 0.08)) !important;
+        box-shadow: inset 4px 0 0 #5ccf9a !important;
+    }
+    & .news-header { background: radial-gradient(130% 150% at 100% 0%, rgba(92, 207, 154, 0.24), transparent 55%), rgba(14, 35, 28, 0.35) !important; }
+    & .news-box { border-radius: 14px !important; background: linear-gradient(160deg, rgba(92, 207, 154, 0.08), rgba(231, 226, 211, 0.03)) !important; }
+    & .search-input-wrapper { border-radius: 999px; }
+    & .search-input-wrapper:focus-within { box-shadow: 0 0 0 3px rgba(92, 207, 154, 0.22), 0 0 14px rgba(92, 207, 154, 0.18); }
+}
+
+/* ---- Tactical Ops: brackets — square rows, corner brackets on what's active, monospace capitals ---- */
+html[data-ncop-theme="military"] {
+    --tac-br: linear-gradient(#c8b98a, #c8b98a);
+    & :is(.accordion-header, .ncop-subcategory-header, .news-box, .search-input-wrapper) { border-radius: 1px !important; }
+    & :is(.accordion-title, .news-title) { font-family: "Share Tech Mono", ui-monospace, monospace !important; text-transform: uppercase; letter-spacing: 0.08em; }
+    & .accordion-header.active, & .news-box.active, & .news-box.selected, & .search-input-wrapper:focus-within {
+        background:
+            var(--tac-br) top left / 10px 2px no-repeat, var(--tac-br) top left / 2px 10px no-repeat,
+            var(--tac-br) top right / 10px 2px no-repeat, var(--tac-br) top right / 2px 10px no-repeat,
+            var(--tac-br) bottom left / 10px 2px no-repeat, var(--tac-br) bottom left / 2px 10px no-repeat,
+            var(--tac-br) bottom right / 10px 2px no-repeat, var(--tac-br) bottom right / 2px 10px no-repeat,
+            rgba(200, 185, 138, 0.14) !important;
+        border-color: rgba(200, 185, 138, 0.25) !important;
+        box-shadow: none !important;
+    }
+    & .news-time { font-family: "Share Tech Mono", ui-monospace, monospace !important; letter-spacing: 0.05em; color: #c8b98a !important; }
+    & .news-header { background: rgba(200, 185, 138, 0.08) !important; }
+    & .news-box { box-shadow: inset 2px 0 0 rgba(200, 185, 138, 0.6) !important; }
+}
+
+/* ---- Neon Grid: neon — glowing cyan edges, magenta hover, capitalised headings ---- */
+html[data-ncop-theme="cyber"] {
+    & .accordion-title { text-transform: uppercase; letter-spacing: 0.06em; }
+    & .accordion-header:hover { background: rgba(255, 43, 214, 0.12) !important; border-color: rgba(255, 43, 214, 0.4) !important; }
+    & .accordion-header.active {
+        background: linear-gradient(90deg, rgba(0, 229, 255, 0.2), rgba(255, 43, 214, 0.1)) !important;
+        border-color: #00e5ff !important;
+        box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.3), 0 0 14px rgba(0, 229, 255, 0.3) !important;
+    }
+    & .news-header { background: rgba(10, 6, 18, 0.6) !important; box-shadow: inset -1px 0 0 #00e5ff, inset 0 -1px 0 rgba(255, 43, 214, 0.6) !important; }
+    & .news-title { text-shadow: 0 0 8px rgba(0, 229, 255, 0.6) !important; text-transform: uppercase; letter-spacing: 0.08em; }
+    & .news-box { box-shadow: inset 0 2px 0 rgba(255, 43, 214, 0.7) !important; }
+    & .news-box:hover { box-shadow: inset 0 2px 0 #00e5ff, 0 0 12px rgba(0, 229, 255, 0.25) !important; }
+    & .search-input-wrapper:focus-within { box-shadow: 0 0 0 1px #00e5ff, 0 0 14px rgba(0, 229, 255, 0.35); }
+    & .sidebar-search-container .search-input, & #geocoderPanel .mapboxgl-ctrl-geocoder--input { caret-color: #ff2bd6; }
+}
+
+/* ---- Retro Terminal: terminal — inverted selection, dashed frames, a ">" prompt ---- */
+html[data-ncop-theme="retro"] {
+    & .accordion-header.active { background: #d9c58f !important; border-color: #d9c58f !important; }
+    & .accordion-header.active :is(.accordion-title, .accordion-icon, .accordion-chevron, i, svg) { color: #14110b !important; }
+    & :is(.accordion-header, .ncop-subcategory-header):hover { outline: 1px dashed rgba(217, 197, 143, 0.55); outline-offset: -2px; }
+    & .ncop-subcategory-header.expanded { border-style: dashed !important; }
+    & .news-box { border-style: dashed !important; border-radius: 4px !important; }
+    & .news-time { font-family: "VT323", ui-monospace, monospace !important; font-size: 19px !important; color: #f0e6c8 !important; letter-spacing: 0.04em; }
+    & .news-title { font-family: "VT323", ui-monospace, monospace !important; font-size: 18px !important; }
+    & .search-input-wrapper::before {
+        content: ">";
+        position: absolute;
+        left: -12px;
+        top: 50%;
+        transform: translateY(-50%);
+        font-family: "VT323", ui-monospace, monospace;
+        font-size: 16px;
+        color: #d9c58f;
+        pointer-events: none;
+    }
+    & .search-input-wrapper { margin-left: 12px; border-radius: 3px; }
+    & .sidebar-search-container .search-input, & #geocoderPanel .mapboxgl-ctrl-geocoder--input { caret-color: #f0e6c8; }
+}
+
+/* The news source toggles also carry ids that an earlier light-theme rule targets;
+   match them by id here too so the active one is always filled with the accent. */
+html[data-ncop-theme] :is(#toggle-social-btn, #fetch-regular-btn).active {
+    background: var(--ndma-blue) !important;
+    border-color: var(--ndma-blue) !important;
+    color: #fff !important;
+    box-shadow: 0 0 10px color-mix(in srgb, var(--ndma-blue) 40%, transparent) !important;
+}
