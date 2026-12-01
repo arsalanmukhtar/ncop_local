@@ -92,9 +92,29 @@ function _cleanCorruptedDataUrl(url) {
       const cleaned = _cleanCorruptedDataUrl(resource);
       if (cleaned) return originalFetch(cleaned, init);
     }
+    // GeoServer GeoWebCache vector tiles: GeoServer answers an EMPTY tile (no feature inside,
+    // e.g. sea / across the border but within the layer's extent) with 400 "Problem communicating
+    // with GeoServer" or 404, which Mapbox reports as a "Map error" per tile. Hand Mapbox an empty
+    // tile instead — exactly what that answer means. Tiles with data are untouched.
+    if (_isGwcVectorTile(resource)) {
+      return originalFetch(resource, init).then((r) =>
+        r.status === 400 || r.status === 404
+          ? new Response(null, { status: 204, statusText: "No Content (empty GeoServer tile)" })
+          : r);
+    }
     return originalFetch(resource, init);
   };
 })();
+
+/** True for GeoServer GeoWebCache TMS vector-tile requests (…/geoserver/gwc/service/tms/…pbf). */
+function _isGwcVectorTile(resource) {
+  try {
+    const url = typeof resource === "string" ? resource : resource instanceof URL ? resource.href : resource instanceof Request ? resource.url : "";
+    return url.indexOf("/geoserver/gwc/service/tms/") !== -1 && /\.pbf(\?|$)/.test(url);
+  } catch (_) {
+    return false;
+  }
+}
 
 (function installXhrPatch() {
   if (typeof XMLHttpRequest === "undefined") return;

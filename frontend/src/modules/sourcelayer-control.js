@@ -7,6 +7,7 @@ import {
   registerEonetIcons,
   registerUsgsEarthquakeIcons,
 } from "./map-icons.js";
+import { ensureWndIcons } from "./wnd-hazards.js";
 
 /**
  * SourceLayerControl Class
@@ -386,8 +387,8 @@ export class SourceLayerControl {
    */
   addMapboxSource(sourceConfig) {
     try {
-      const { id, type, data, tiles, scheme, maxzoom, minzoom, tileSize, bounds } =
-        sourceConfig;
+      const { id, type, data, tiles, scheme, maxzoom, minzoom, tileSize, bounds,
+        cluster, clusterRadius, clusterMaxZoom, clusterProperties } = sourceConfig;
 
       // Check if source already exists
       if (this.map.getSource(id)) {
@@ -404,6 +405,11 @@ export class SourceLayerControl {
         ...(minzoom !== undefined && { minzoom }),
         ...(tileSize && { tileSize }), // Now properly destructured
         ...(bounds && { bounds }), // tile sources: skip tiles outside the data extent
+        // GeoJSON clustering (e.g. World Natural Disasters hazards)
+        ...(cluster && { cluster: true }),
+        ...(clusterRadius !== undefined && { clusterRadius }),
+        ...(clusterMaxZoom !== undefined && { clusterMaxZoom }),
+        ...(clusterProperties && { clusterProperties }),
       };
 
       // For raster sources, ensure we have proper defaults
@@ -479,6 +485,8 @@ export class SourceLayerControl {
           typeof sourceId === "string" && sourceId.startsWith("eonet_");
         const isUsgsEarthquakeLayer =
           typeof sourceId === "string" && sourceId.startsWith("usgs_");
+        // World Natural Disasters markers are canvas images: register them before the layer draws
+        if (typeof sourceId === "string" && sourceId.startsWith("wnd_")) ensureWndIcons(this.map);
 
         if (this.map.getLayer(layerId)) {
           addedLayers.push(layerId);

@@ -11,6 +11,7 @@ import { hawanamaToggleItems, hawanamaTemporalItems, registerHawanamaTemporalLoa
 import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from "./iwmi-flood-layers.js";
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
 import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
+import { WND_TYPES, createWndSource, createWndLayers, wndLegend } from "./wnd-hazards.js";
 
 import {
   generateDWDSatelliteLayers,
@@ -74,6 +75,28 @@ const legend_images = import.meta.glob("@assets/images/layer_legends/*.webp", { 
 function getLegendImage(filename) {
   const match = Object.entries(legend_images).find(([path]) => path.includes(filename));
   return match ? match[1].default : null;
+}
+
+// World Natural Disasters (Live) — "All hazards" plus one item per hazard type the API publishes.
+// Markers, clustering, legend and popups live in wnd-hazards.js; data comes through the backend
+// proxy /get-wnd-hazards/ (latest events, 3-day margin, Asia / SE Asia / Middle East / nearby Europe).
+function wndMenuItems() {
+  const about = "Live hazard events from World Natural Disasters (worldnaturaldisasters.com), which gathers USGS and EMSC earthquakes, GDACS (EC/UN) alerts, NASA EONET and FIRMS, NOAA/NWS, the WMO Alert Hub (national weather services), MeteoAlarm and ReliefWeb (UN OCHA). Shows the latest events with a margin of the last 3 days, for Asia, South-East Asia, the Middle East and the parts of Europe next to Asia, plus nearby seas. Refreshed every 5 minutes. Icon and colour = what happened; ring colour = how serious (Extreme, Severe, Moderate, Minor). Close together, events group into numbered bubbles coloured by their most serious event; click one to zoom in. Click an event for its source agency, time, severity, ShakeMap shaking for earthquakes, and changes. Positions are approximate and severity for USGS, EMSC, FIRMS, EONET and ReliefWeb events is assigned by the site, not the agency. Not an official warning system: follow PMD and NDMA advisories.";
+  const list = [["all", "All hazards — Asia & neighbours"], ...WND_TYPES.map(([k, name]) => [k, name])];
+  return Object.fromEntries(list.map(([type, name]) => {
+    const key = `wnd_${type.replace(/-/g, "_")}`;
+    return [key, {
+      label: name,
+      image: getImage(`${key}.webp`),
+      type: "geojson",
+      theme: null,
+      source: createWndSource(key, type),
+      layers: createWndLayers(key),
+      popup: true,
+      dynamicLegend: wndLegend(type),
+      information: type === "all" ? about : `${name} events only. ${about}`,
+    }];
+  }));
 }
 
 function createEonetLayers(sourceId, pointColor, polygonColor, iconId) {
@@ -528,10 +551,19 @@ window.pmd_pred_ext_low_temp  = generatePmdPredictionsLoader("ext_low_temp",  "p
 //   "steps"
 // );
 
-// Extent of the gcop:* boundary / facility layers on GeoServer 172.18.7.35 (from its WMS
-// capabilities, padded slightly; reaches 79.4°E because the boundaries include Jammu & Kashmir).
-// With it Mapbox skips tiles outside the data instead of asking GeoWebCache for them (which 404s).
-const GCOP_TILE_BOUNDS = [60.6, 23.6, 79.5, 37.3];
+// Exact extent of each gcop:* layer on GeoServer 172.18.7.35, as its WMS capabilities report it
+// (boundaries reach 79.4°E because they include Jammu & Kashmir). Mapbox then only requests tiles
+// that GeoWebCache actually holds: a tile even slightly outside a layer's own extent is refused
+// (404 / 400), so the extents must not be padded or shared between layers.
+const GCOP_TILE_BOUNDS = {
+  national_boundary:   [60.8717, 23.8109, 79.3074, 37.0911],
+  provincial_boundary: [60.8717, 23.8109, 79.3074, 37.0911],
+  district_boundary:   [60.7795, 23.7445, 79.3996, 37.1575],
+  tehsil_boundary:     [60.7795, 23.7445, 79.3996, 37.1575],
+  airports:            [61.7408, 24.8185, 74.7508, 35.9415],
+  schools:             [63.2859, 24.0268, 76.8127, 36.8943],
+  settlements:         [61.3647, 23.7538, 77.3408, 37.1461],
+};
 
 export const ncop_menu_items = {
   gis_layers: {
@@ -545,7 +577,7 @@ export const ncop_menu_items = {
             id: "national_boundary-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.national_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:national_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -585,7 +617,7 @@ export const ncop_menu_items = {
             id: "provincial_boundary-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.provincial_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:provincial_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -624,7 +656,7 @@ export const ncop_menu_items = {
             id: "district_boundary-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.district_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:district_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -663,7 +695,7 @@ export const ncop_menu_items = {
             id: "tehsil_boundary-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.tehsil_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:tehsil_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -706,7 +738,7 @@ export const ncop_menu_items = {
             id: "airports-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.airports, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:airports@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -782,7 +814,7 @@ export const ncop_menu_items = {
             id: "schools-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.schools, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:schools@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -823,7 +855,7 @@ export const ncop_menu_items = {
             id: "settlements-source",
             type: "vector",
             scheme: "tms",
-            bounds: GCOP_TILE_BOUNDS, // only request tiles that hold data (GeoWebCache 404s outside)
+            bounds: GCOP_TILE_BOUNDS.settlements, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:settlements@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -3797,6 +3829,9 @@ export const ncop_menu_items = {
     // ========================================================================
     "Hazard Alerts": {
       nested: {
+        "World Natural Disasters (Live)": {
+          static: wndMenuItems(),
+        },
         // 🆕 NEW: GDACS Alerts sub-accordion with static layers
         "GDACS Alerts": {
           static: {

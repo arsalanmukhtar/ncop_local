@@ -13,6 +13,7 @@ import { setupFfdStatsPopupEventHandlers } from "./ffd-stats-modal.js";
 import { buildHawanamaPopup, setupHawanamaPopupEventHandlers } from "./hawanama-popups.js";
 import { buildIwmiPopup, setupIwmiPopupEventHandlers } from "./iwmi-flood-popups.js";
 import { showWaqiStatsModal } from "./waqi-stats-modal.js";
+import { buildWndPopupContent, hydrateWndPopup, handleWndClusterClick } from "./wnd-hazards.js";
 
 const ndmaLogoSrc = new URL(
   "../assets/images/bg_images/ndma-logo.png",
@@ -4061,6 +4062,18 @@ export default class LayerAttributePopup {
         }
       } catch {}
 
+      // More than one LayerAttributePopup instance listens on the same map (dashboard.js,
+      // sourcelayer-control.js and the window-level one). Each used to open its own copy of
+      // the popup on every click — invisible while the copies were identical and stacked, but
+      // two boxes as soon as one of them differs (e.g. content loaded after opening). The first
+      // instance that has something to show claims the click; the others close their own box.
+      // An instance that found nothing never claims, so layers only one instance knows about
+      // (dynamically registered ones) still open.
+      if (e.__ncopPopupOwner && e.__ncopPopupOwner !== this) {
+        return this.hide();
+      }
+      e.__ncopPopupOwner = this;
+
       const layerId = eligible.layer?.id;
       const sourceId = eligible.source;
 
@@ -4161,6 +4174,20 @@ export default class LayerAttributePopup {
         this.#attachMoveListeners();
         setupFfdPopupEventHandlers();
         setupFfdStatsPopupEventHandlers();
+        return;
+      }
+
+      // World Natural Disasters: a cluster click zooms in; an event opens a detailed popup
+      if (sourceId?.startsWith("wnd_")) {
+        if (handleWndClusterClick(this.map, eligible)) return;
+        const properties = { ...(eligible.properties || {}) };
+        const { primary, drawer, drawerTitle } = buildWndPopupContent(properties);
+        this.#renderSplit(primary, drawer, drawerTitle);
+
+        this.#show();
+        this.#updatePosition();
+        this.#attachMoveListeners();
+        hydrateWndPopup(properties.slug);
         return;
       }
 

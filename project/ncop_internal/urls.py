@@ -11,6 +11,7 @@ from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
+from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
 from .hawanama_views import (
     HawanamaStationsView, HawanamaStationHistoryView, HawanamaStationsDailyView, HawanamaTileDatesView,
     HawanamaTileView, HawanamaPointView, HawanamaForecastView, HawanamaNowcastView, HawanamaFiresOutlookView,
@@ -133,6 +134,10 @@ urlpatterns = [
     path("get-gdacs-event-details/<str:event_type>/<int:event_id>/",GdacsEventDetailsApi.as_view(),name="gdacs-event-details",),
     path("get-gdacs-event-details/<str:event_type>/<int:event_id>/<int:episode_id>/",GdacsEventDetailsApi.as_view(),name="gdacs-event-details-ep",),
     path("get-nasa-eonet-events/<str:category_slug>/", NasaEonetEventsGeojsonApi.as_view(), name="nasa-eonet-events"),
+    # World Natural Disasters — live regional hazards (Hazard Alerts)
+    path("get-wnd-hazards/", WndHazardEventsView.as_view(), name="wnd-hazards"),
+    path("get-wnd-hazards/types/", WndHazardTypesView.as_view(), name="wnd-hazard-types"),
+    path("get-wnd-hazards/event/<slug:slug>/", WndHazardEventDetailView.as_view(), name="wnd-hazard-event"),
     path("get-usgs-earthquake-alerts/", UsgsEarthquakeAlertsGeojsonApi.as_view(), name="usgs-earthquake-alerts"),
     path("get-usgs-earthquake-detail/<str:event_id>/", UsgsEarthquakeDetailApi.as_view(), name="usgs-earthquake-detail"),
     path("get-usgs-shakemap-content/", UsgsShakemapContentProxyApi.as_view(), name="usgs-shakemap-content"),
