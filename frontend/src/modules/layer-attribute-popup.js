@@ -7,6 +7,7 @@
 // - SPECIAL HANDLING: ffd_data layer with interactive flood data charts
 // - FIXED: Map style loading race condition and instant popup display
 
+import { roadPopupProperties } from "./road-layers.js";
 import { ncop_menu_items } from "./map-layers.js";
 import Chart from "chart.js/auto";
 import { setupFfdStatsPopupEventHandlers } from "./ffd-stats-modal.js";
@@ -1774,7 +1775,8 @@ function buildNwfcPopupContent(props) {
 
   const weatherText = props.weather ?? props.wx ?? "";
   const emoji = nwfcWeatherEmoji(weatherText);
-  const subtitleBits = ["NWFC Observation"];
+  // While PMD NWFC is unreachable NCOP serves measured METAR stations (+ IMERG rain): say so.
+  const subtitleBits = [props.obs_source ? "METAR station (fallback)" : "NWFC Observation"];
   if (props.code) subtitleBits.push(`Code ${escapeHtml(String(props.code))}`);
 
   const primary = `
@@ -1826,7 +1828,10 @@ function buildNwfcPopupContent(props) {
     </div>
   `;
 
-  return { popupId, primary, drawer, drawerTitle: "Station Metrics" };
+  const sourceNote = props.obs_source
+    ? `<p class="ncop-popup__info-row" style="font-size:10.5px;opacity:.75;margin-top:6px">PMD NWFC is unreachable, so this station shows ${escapeHtml(props.obs_source)}${props.obs_time ? ` at ${escapeHtml(String(props.obs_time))}` : ""}; 24 h max/min from the same reports${props.rain_24h_source ? `; 24 h rain from ${escapeHtml(props.rain_24h_source)}` : ""}.</p>`
+    : "";
+  return { popupId, primary, drawer: drawer + sourceNote, drawerTitle: "Station Metrics" };
 }
 
 function createNwfcChart(canvas, props) {
@@ -4365,6 +4370,20 @@ export default class LayerAttributePopup {
           if (btn) btn._props = properties;
         });
         return;
+      }
+
+      // Road layers (road-layers.js): plain-language class / surface / bridge fields
+      // instead of raw OpenMapTiles or GCOP column names.
+      {
+        const roadProps = roadPopupProperties(sourceId, eligible.properties || {});
+        if (roadProps) {
+          const title = this.labelsByLayer.get(layerId) || this.labelsBySource.get(sourceId) || "Road";
+          this.#setContent({ title, properties: roadProps });
+          this.#show();
+          this.#updatePosition();
+          this.#attachMoveListeners();
+          return;
+        }
       }
 
       // GDACS SUPPORT

@@ -11,7 +11,9 @@ from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
+from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView
 from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
+from .pmd_nwfc import NwfcObservationsView
 from .hawanama_views import (
     HawanamaStationsView, HawanamaStationHistoryView, HawanamaStationsDailyView, HawanamaTileDatesView,
     HawanamaTileView, HawanamaPointView, HawanamaForecastView, HawanamaNowcastView, HawanamaFiresOutlookView,
@@ -99,6 +101,9 @@ urlpatterns = [
     path("api/flood/watch/", FloodEwsView.as_view(), name="flood-watch"),
     path("api/flood/watch/map/<slug:name>.png", FloodMapView.as_view(), name="flood-watch-map"),
     # Early-warning data layers from Earth Engine (heat, fires, NO2, smoke, soil, drought, buildings)
+    path("api/district-reports/<slug:key>/", DistrictReportView.as_view(), name="district-report"),
+    path("api/district-reports/<slug:key>/snapshot/<int:index>.png", DistrictReportSnapshotView.as_view(), name="district-report-snapshot"),
+    path("api/district-reports/<slug:key>/map/<slug:name>.png", DistrictReportMapView.as_view(), name="district-report-map"),
     path("api/ews-layers/<slug:key>/", EwsLayerFramesView.as_view(), name="ews-layer-frames"),
     path("api/ews-layers/<slug:key>/tile/<int:z>/<int:x>/<int:y>", EwsLayerTileView.as_view(), name="ews-layer-tile"),
     # Food Security & Agriculture Watch story digest (foodsec_watch.py)
@@ -135,6 +140,8 @@ urlpatterns = [
     path("get-gdacs-event-details/<str:event_type>/<int:event_id>/<int:episode_id>/",GdacsEventDetailsApi.as_view(),name="gdacs-event-details-ep",),
     path("get-nasa-eonet-events/<str:category_slug>/", NasaEonetEventsGeojsonApi.as_view(), name="nasa-eonet-events"),
     # World Natural Disasters — live regional hazards (Hazard Alerts)
+    # PMD NWFC station observations scraped by NCOP itself (needs PMD to allow this server through Cloudflare)
+    path("api/pmd/nwfc/observations/", NwfcObservationsView.as_view(), name="pmd-nwfc-observations"),
     path("get-wnd-hazards/", WndHazardEventsView.as_view(), name="wnd-hazards"),
     path("get-wnd-hazards/types/", WndHazardTypesView.as_view(), name="wnd-hazard-types"),
     path("get-wnd-hazards/event/<slug:slug>/", WndHazardEventDetailView.as_view(), name="wnd-hazard-event"),

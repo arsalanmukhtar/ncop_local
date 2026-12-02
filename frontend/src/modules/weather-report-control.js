@@ -10,6 +10,7 @@ import {
 } from "./gcop-api-cache.js";
 import { pmdWarningsFilter } from "./pmd-warnings-filter.js";
 import { isGefsDistrictLayer, renderGefsDistrictReport } from "./gefs-district-report.js";
+import { isDistrictReportLayer, renderDistrictHazardReport } from "./district-hazard-report.js";
 import { exportGefsOutlook } from "./gefs-outlook-export.js";
 
 // =========================================================================
@@ -1055,6 +1056,26 @@ export class WeatherReportControl {
       return;
     }
     this.#gefsMode = false;
+
+    // ECMWF IFS forecast layers and Hawanama PM2.5: district values and
+    // exposure come pre-computed from /api/district-reports/ (same idea as
+    // GEFS above), so no map sampling. The report has its own CSV export.
+    if (isDistrictReportLayer(layerKey)) {
+      this.#titleEl.textContent = "Weather Report";
+      this.#clearThreshold();
+      this.#setExportEnabled(false);
+      this.#lastReport = null;
+      this.#lastFingerprint = "";
+      renderDistrictHazardReport({
+        container: this.#contentEl,
+        footerEl: this.#footerEl,
+        subtitleEl: this.#subtitleEl,
+        state,
+        districtVisible: this.#anyLayerVisible(DISTRICT_LAYER_IDS),
+        rerender: () => this.#scheduleRender(),
+      });
+      return;
+    }
 
     const tempMeta = layerKey ? LAYER_KIND_MAP[layerKey] : null;
     const activeStations = this.#activeStationKeys();

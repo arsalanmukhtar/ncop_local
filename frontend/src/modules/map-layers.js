@@ -8,6 +8,7 @@ import {
 } from "./map-icons.js";
 import { NWFC_WEATHER_ICON_URLS } from "./nwfc-weather-icons.js";
 import { hawanamaToggleItems, hawanamaTemporalItems, registerHawanamaTemporalLoaders } from "./hawanama-layers.js";
+import { roadToggleItems } from "./road-layers.js";
 import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from "./iwmi-flood-layers.js";
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
 import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
@@ -888,6 +889,8 @@ export const ncop_menu_items = {
           information:
             "The Settlements layer displays the locations of settlements within the country. This layer is essential for urban planning and resource allocation, providing critical information for residential services and facilities.",
         },
+        // Road network: GCOP's NHA motorway / highway tables + the weekly OpenStreetMap network (road-layers.js)
+        ...roadToggleItems,
         // evacuation_points: {
         //     label: "Evacuation Points",
         //     type: "geojson",

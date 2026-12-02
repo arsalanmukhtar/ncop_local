@@ -2431,3 +2431,43 @@
 /* Pinned GEFS table header must be opaque while rows scroll beneath it. */
 .weather-report-panel .wrp-gefs-table thead th { background: #1c2632; box-shadow: 0 1px 0 var(--border-dark); }
 [data-theme="night"] .weather-report-panel .wrp-gefs-table thead th { background: #c4c4c4; }
+
+/* District reports for ECMWF IFS and Hawanama layers (district-hazard-report.js).
+   Reuses the GEFS layout above; only the exposure block and level pill are new.
+   Level / data colours come from the data (never themed); chrome uses theme tokens. */
+.weather-report-panel .wrp-dr .wrp-gefs-chip { min-width: 46px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weather-report-panel .wrp-dr .wrp-gefs-chip small { font-weight: 500; opacity: 0.85; }
+.weather-report-panel .wrp-dr-level {
+    display: inline-flex; align-items: center; gap: 4px; max-width: 100%; font-size: 11px; line-height: 1.2;
+    color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.weather-report-panel .wrp-dr-level i { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--lvl); box-shadow: 0 0 0 1px var(--border-dark); }
+.weather-report-panel .wrp-dr-level small { color: var(--text-secondary); }
+.weather-report-panel .wrp-dr-range { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.weather-report-panel .wrp-dr-exp {
+    display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; border-radius: 6px;
+    border: 1px solid var(--border-dark); background: var(--overlay-bg);
+}
+.weather-report-panel .wrp-dr-exp__head { font-size: 11.5px; font-weight: 600; color: var(--text-primary); }
+.weather-report-panel .wrp-dr-exp__head small { font-weight: 400; color: var(--text-secondary); }
+.weather-report-panel .wrp-dr-bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; border: 1px solid var(--border-dark); }
+.weather-report-panel .wrp-dr-bar i { display: block; height: 100%; min-width: 1px; }
+.weather-report-panel .wrp-dr-legend { display: flex; flex-wrap: wrap; gap: 3px 10px; font-size: 10.5px; color: var(--text-secondary); }
+.weather-report-panel .wrp-dr-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.weather-report-panel .wrp-dr-legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+.weather-report-panel .wrp-dr-assets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.weather-report-panel .wrp-dr-asset {
+    display: flex; flex-direction: column; padding: 4px 5px; border-radius: 4px; border: 1px solid var(--border-dark);
+    font-size: 10.5px; color: var(--text-secondary); min-width: 0;
+}
+.weather-report-panel .wrp-dr-asset span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.weather-report-panel .wrp-dr-asset b { font-size: 13px; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.weather-report-panel .wrp-dr-asset.is-hit { border-color: #e0a100; }
+.weather-report-panel .wrp-dr-check { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+@media (max-width: 520px) { .weather-report-panel .wrp-dr-assets { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.weather-report-panel .wrp-dr-roads { margin: 0; padding: 0 0 0 14px; font-size: 11px; color: var(--text-primary); display: flex; flex-direction: column; gap: 2px; }
+.weather-report-panel .wrp-dr-roads small { color: var(--text-secondary); }
+.weather-report-panel .wrp-dr-roads .wrp-dr-level { display: inline-flex; vertical-align: middle; }
+.weather-report-panel .wrp-dr-plain p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text-primary); }
+.weather-report-panel .wrp-dr-plain .wrp-dr-plain__what { color: var(--text-secondary); font-size: 11.5px; }
+.weather-report-panel .wrp-dr-plain .wrp-dr-plain__more { font-size: 11px; color: var(--text-secondary); }

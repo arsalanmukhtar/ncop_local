@@ -387,7 +387,7 @@ export class SourceLayerControl {
    */
   addMapboxSource(sourceConfig) {
     try {
-      const { id, type, data, tiles, scheme, maxzoom, minzoom, tileSize, bounds,
+      const { id, type, data, tiles, url, attribution, scheme, maxzoom, minzoom, tileSize, bounds,
         cluster, clusterRadius, clusterMaxZoom, clusterProperties } = sourceConfig;
 
       // Check if source already exists
@@ -400,6 +400,8 @@ export class SourceLayerControl {
         type: type,
         ...(data && { data }), // For GeoJSON sources
         ...(tiles && { tiles }), // For vector/raster tile sources
+        ...(!tiles && url && { url }), // TileJSON-described tile sources (e.g. OpenFreeMap roads)
+        ...(attribution && { attribution }),
         ...(scheme && { scheme }), // For vector tile sources (e.g., 'tms')
         ...(maxzoom !== undefined && { maxzoom }),
         ...(minzoom !== undefined && { minzoom }),
@@ -503,6 +505,8 @@ export class SourceLayerControl {
           ...(layerConfig.paint && { paint: layerConfig.paint }),
           ...(layerConfig.layout && { layout: layerConfig.layout }),
           ...(layerConfig.filter && { filter: layerConfig.filter }),
+          ...(layerConfig.minzoom !== undefined && { minzoom: layerConfig.minzoom }),
+          ...(layerConfig.maxzoom !== undefined && { maxzoom: layerConfig.maxzoom }),
         };
 
         // Handle symbol layers with icon-image

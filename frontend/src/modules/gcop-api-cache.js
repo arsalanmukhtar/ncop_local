@@ -72,10 +72,21 @@ async function _fetchWithRetry(url) {
   throw lastErr || new Error(`GCOP fetch ${url}: exhausted retries`);
 }
 
+// When a URL has failed every retry, remember that for a few minutes so repeated callers
+// get the last good copy (or a quick failure) instead of re-requesting a down upstream.
+const _FAIL_PAUSE_MS = 5 * 60 * 1000;
+const _failedUntil = new Map();   // url -> ms epoch
+const _lastGood = new Map();      // url -> last successful payload (this page session)
+
 export async function fetchGcopCached(url, ttlSeconds = 300) {
   const now = Date.now();
   const cached = _cache.get(url);
   if (cached && cached.expiresAt > now) return cached.data;
+
+  if ((_failedUntil.get(url) || 0) > now) {
+    if (_lastGood.has(url)) return _lastGood.get(url);
+    throw new Error(`GCOP fetch ${url}: upstream unavailable (paused after recent failure)`);
+  }
 
   const inflight = _pending.get(url);
   if (inflight) return inflight;
@@ -85,7 +96,13 @@ export async function fetchGcopCached(url, ttlSeconds = 300) {
       const resp = await _fetchWithRetry(url);
       const data = await resp.json();
       _cache.set(url, { data, expiresAt: Date.now() + ttlSeconds * 1000 });
+      _lastGood.set(url, data);
+      _failedUntil.delete(url);
       return data;
+    } catch (err) {
+      _failedUntil.set(url, Date.now() + _FAIL_PAUSE_MS);
+      if (_lastGood.has(url)) return _lastGood.get(url);
+      throw err;
     } finally {
       _pending.delete(url);
     }
@@ -202,7 +219,11 @@ export function getPmdPublicForecast() {
 
 /** §4.1 — NWFC station observations (second-opinion vs §3.1). */
 export function getNwfcObservations() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/observations/`, 300);
+  // NCOP's own scraper first (works once PMD lets this server through weather.gov.pk's
+  // Cloudflare check); GCOP's copy as the fallback.
+  return fetchGcopCached(`${window.location.origin}/api/pmd/nwfc/observations/`, 300)
+    .then((d) => (d && Array.isArray(d.features) && d.features.length ? d : Promise.reject(new Error("empty"))))
+    .catch(() => fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/observations/`, 300));
 }
 
 /** §4.2 — Daily city forecast (NWFC).  Server caches 6h. */
