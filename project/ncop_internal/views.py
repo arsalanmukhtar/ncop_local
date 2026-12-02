@@ -10065,10 +10065,47 @@ class NwfcRainfallReportAPIView(APIView):
             cache.set(self.STALE_KEY, payload, self.STALE_TTL)
             return JsonResponse(payload)
         except Exception as e:
+            # 1) The last official NWFC report (up to STALE_TTL old) beats any estimate.
             stale = cache.get(self.STALE_KEY)
             if stale is not None:
                 return JsonResponse({**stale, "_stale": True, "_error": str(e)[:200]})
+            # 2) NWFC unreachable and nothing cached (weather.gov.pk blocks this server behind a
+            #    Cloudflare challenge): NASA GPM IMERG satellite rainfall averaged over every
+            #    district, in the same shape (rain_obs.py), flagged `fallback` with its `source`.
+            fb = self._imerg_fallback()
+            if fb is not None:
+                return JsonResponse({**fb, "_error": str(e)[:200]})
             return JsonResponse(
                 {"error": f"rainfall report unavailable: {str(e)[:200]}"},
                 status=502,
             )
+
+    FALLBACK_KEY = "nwfc_rainfall_report_imerg"
+    FALLBACK_TTL = 60 * 60          # 1 h: IMERG late-run data advance every 30 min, about a day behind
+    FALLBACK_FAIL_KEY = "nwfc_rainfall_report_imerg_failed"
+
+    def _imerg_fallback(self):
+        hit = cache.get(self.FALLBACK_KEY)
+        if hit is not None:
+            return hit
+        if cache.get(self.FALLBACK_FAIL_KEY):
+            return None                 # failed recently: do not hammer Earth Engine
+        try:
+            from . import rain_obs
+            daily_payloads = rain_obs.imerg_daily_payloads(self.REPORT_WINDOW_DAYS)
+            payload = dict(daily_payloads[0])
+            payload["reports"] = [{"date": p["date"], "source_url": None, "period_utc": p.get("period_utc")}
+                                  for p in daily_payloads]
+            payload["window_hours"] = 24 * len(daily_payloads)
+            merged = _merge_rainfall_reports(daily_payloads)
+            payload["districts_multiday"] = merged["districts"]
+            payload["provinces_multiday"] = merged["provinces"]
+            payload["total_mm_multiday"] = merged["total_mm"]
+            payload["fallback"] = True
+            payload["source"] = rain_obs.SOURCE
+            cache.set(self.FALLBACK_KEY, payload, self.FALLBACK_TTL)
+            return payload
+        except Exception:
+            logger.warning("NWFC rainfall report: IMERG fallback failed", exc_info=True)
+            cache.set(self.FALLBACK_FAIL_KEY, True, 10 * 60)
+            return None

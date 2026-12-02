@@ -2387,3 +2387,135 @@ def _susceptibility_at(lon, lat, terrain, hi=None):
         av_class[gate] = np.where(score < breaks[0], 1, np.where(score < breaks[1], 2, 3))
     av_src[rest] = 2
     return {"ls_class": ls_class, "ls_src": ls_src, "rockfall": rockfall, "fs": fs, "av_class": av_class, "av_src": av_src}
+
+
+# ============================================================ fallback weekly outlook (PMD NWFC unreachable)
+# PMD's NWFC weekly outlook comes through GCOP, which cannot reach weather.gov.pk (Cloudflare). This
+# writes the same shape ({days: [{date, outlook}], issue_date}) from the live ECMWF district values
+# above: one short paragraph per day naming provinces, districts and hazards in the words PMD uses
+# (rain, heavy rain, snowfall, gusty winds, hot weather), so the Provincial Forecast story and the
+# PMD Overview keep working. It is labelled as an ECMWF forecast, never as PMD's outlook.
+OUTLOOK_PROVINCES = {"KHYBER PAKHTUNKHWA": "Khyber Pakhtunkhwa", "GILGIT BALTISTAN": "Gilgit-Baltistan", "PUNJAB": "Punjab",
+                     "SINDH": "Sindh", "BALOCHISTAN": "Balochistan", "AZAD KASHMIR": "Azad Jammu and Kashmir",
+                     "FEDERAL CAPITAL": "Islamabad"}
+OUTLOOK_KEYS = ("ecmwf_total_precip", "ecmwf_snowfall", "heat_index_fc", "ecmwf_cyclone")
+
+
+def _outlook_docs(wait_s=120):
+    """The ECMWF report docs the outlook needs (building them if necessary)."""
+    t0 = time.time()
+    while True:
+        docs = {k: (_cache.get(k) or (None, None))[1] for k in OUTLOOK_KEYS}
+        missing = [k for k, d in docs.items() if d is None]
+        if not missing or time.time() - t0 > wait_s:
+            return docs
+        for k in missing:
+            report(k)                                    # starts the build in the background
+        time.sleep(3)
+
+
+def _join(names, n=4):
+    names = list(names)[:n]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def ecmwf_outlook(days=7):
+    docs = _outlook_docs()
+    R = raster()
+    prov_of = [OUTLOOK_PROVINCES.get((m.get("province") or "").strip().upper().replace("_", " ")) for m in R["meta"]]
+    names = [m["name"] for m in R["meta"]]
+    by_date = {}
+
+    def frames(doc):
+        return [] if not doc else [(f["date"], doc["records"][i]) for i, f in enumerate(doc["frames"])]
+
+    def grouped(idx):
+        g = {}
+        for i in idx:
+            if prov_of[i]:
+                g.setdefault(prov_of[i], []).append(i)
+        return g
+
+    def phrase(g, key):
+        return "; ".join(f"{p} ({_join(sorted((names[i] for i in ids), key=lambda nm: -key(nm))) })" for p, ids in g.items())
+
+    # ECMWF total precipitation counts snow as water: rain alone = total minus snowfall (same days, same
+    # districts), so snowy districts are not also reported as rainy, and heavy-rain lines use rain only.
+    snow_by_date = {date: rec["mean"] for date, rec in frames(docs["ecmwf_snowfall"])}
+    for date, rec in frames(docs["ecmwf_total_precip"]):
+        snow = snow_by_date.get(date) or [0] * len(rec["mean"])
+        rain = [None if v is None else max(0.0, v - (snow[i] or 0)) for i, v in enumerate(rec["mean"])]
+        wet = [i for i, v in enumerate(rain) if v is not None and v >= 2]
+        heavy = [i for i in wet if rain[i] >= 25]
+        vheavy = [i for i in wet if rain[i] >= 50]
+        parts = by_date.setdefault(date, [])
+        if wet:
+            order = {names[i]: rain[i] for i in wet}
+            parts.append(f"Rain is expected in {phrase(grouped(sorted(wet, key=lambda i: -rain[i])[:12]), order.get)}.")
+        if heavy:
+            parts.append(f"Heavy rain (25 mm or more on average) is likely in {_join([names[i] for i in sorted(heavy, key=lambda i: -rain[i])])}.")
+        if vheavy:
+            parts.append(f"Very heavy rain (50 mm or more) in {_join([names[i] for i in vheavy])} may cause flash flooding in streams and nullahs.")
+    for date, rec in frames(docs["ecmwf_snowfall"]):
+        mean, lvl = rec["mean"], rec.get("level") or []
+        snowy = [i for i, v in enumerate(mean) if v is not None and v >= 1]
+        heavy = [i for i in snowy if lvl and lvl[i] >= 3]
+        parts = by_date.setdefault(date, [])
+        if snowy:
+            order = {names[i]: mean[i] for i in snowy}
+            parts.append(f"Snowfall is expected over the hills of {phrase(grouped(sorted(snowy, key=lambda i: -mean[i])[:12]), order.get)}.")
+        if heavy:
+            parts.append(f"Heavy snowfall (10 cm or more) is likely in {_join([names[i] for i in sorted(heavy, key=lambda i: -mean[i])])}; high passes may close.")
+    for date, rec in frames(docs["ecmwf_cyclone"]):
+        mx, lvl = rec["max"], rec.get("level") or []
+        windy = [i for i, v in enumerate(lvl) if v >= 1]
+        if windy:
+            by_date.setdefault(date, []).append(
+                f"Strong gusty winds (62 km/h or more) are expected in {_join([names[i] for i in sorted(windy, key=lambda i: -(mx[i] or 0))])}.")
+    for date, rec in frames(docs["heat_index_fc"]):
+        mx, lvl = rec["max"], rec.get("level") or []
+        hot = [i for i, v in enumerate(lvl) if v >= 2]
+        if hot:
+            word = "Heatwave conditions" if any(lvl[i] >= 3 for i in hot) else "Hot weather"
+            by_date.setdefault(date, []).append(
+                f"{word} (feels like 32 °C or more in the afternoon) in {_join([names[i] for i in sorted(hot, key=lambda i: -(mx[i] or 0))])}.")
+    today = datetime.now(timezone(timedelta(hours=5))).date()
+    out = []
+    for date in sorted(by_date):
+        d = datetime.fromisoformat(date).date()
+        if d < today or len(out) >= days:
+            continue
+        text = " ".join(by_date[date]) or "Mainly dry weather is expected in most parts of the country."
+        if by_date[date]:
+            text += " Mainly dry weather elsewhere."
+        out.append({"date": f"{d.day} {d:%B}, {d.year} {d:%A}", "outlook": text})
+    # days with nothing in any layer still get a line, so the week has no gaps
+    run = (docs.get("ecmwf_total_precip") or {}).get("run") or ""
+    try:
+        run_txt = datetime.fromisoformat(run).strftime("%d %b %Y %H UTC")
+    except ValueError:
+        run_txt = run
+    return {"days": out, "issue_date": f"ECMWF forecast run {run_txt} (PMD outlook unavailable)",
+            "source": "Written by NCOP from the ECMWF IFS open forecast (district averages) — PMD's NWFC weekly outlook could not be reached",
+            "fallback": True}
+
+
+_OUTLOOK = {"at": 0.0, "doc": None}
+
+
+class EcmwfOutlookView(View):
+    """GET /api/pmd/nwfc/weekly-outlook/ - PMD-shaped weekly outlook written from the ECMWF forecast
+    (the fallback used when GCOP cannot reach PMD's NWFC)."""
+
+    def get(self, request):
+        if _OUTLOOK["doc"] is None or time.time() - _OUTLOOK["at"] > CACHE_S:
+            try:
+                _OUTLOOK["doc"] = ecmwf_outlook()
+                _OUTLOOK["at"] = time.time()
+            except Exception as e:
+                log.warning("ECMWF outlook failed", exc_info=True)
+                if _OUTLOOK["doc"] is None:
+                    return JsonResponse({"error": "outlook unavailable", "detail": str(e)[:200]}, status=503)
+        r = JsonResponse(_OUTLOOK["doc"])
+        r["Cache-Control"] = "private, max-age=600"
+        return r

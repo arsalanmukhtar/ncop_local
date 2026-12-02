@@ -51,3 +51,53 @@ class FetchTests(SimpleTestCase):
             self.assertEqual(n._extra_headers(), {"X-PMD-Access": "abc"})
         with mock.patch.dict(n.os.environ, {"NWFC_REQUEST_HEADERS": "not json"}):
             self.assertEqual(n._extra_headers(), {})
+
+
+class RainfallReportFallbackTests(SimpleTestCase):
+    """Order when PMD's rainfall report cannot be fetched: last official copy, then IMERG, then 502."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from django.test import RequestFactory
+        from .views import NwfcRainfallReportAPIView as V
+        self.V, self.cache, self.rf = V, cache, RequestFactory()
+        for k in (V.CACHE_KEY, V.STALE_KEY, V.FALLBACK_KEY, V.FALLBACK_FAIL_KEY):
+            cache.delete(k)
+        self.addCleanup(lambda: [cache.delete(k) for k in (V.CACHE_KEY, V.STALE_KEY, V.FALLBACK_KEY, V.FALLBACK_FAIL_KEY)])
+        p = mock.patch.object(V, "_fetch_recent_daily_payloads", side_effect=RuntimeError("blocked"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def day(self, date, mm):
+        return {"date": date, "source_url": None, "generated_at": 0, "total_mm": mm, "trace_stations": [], "nil_provinces": [],
+                "top_stations": [{"name": "Ziarat", "mm": mm, "trace": False}], "wind": [], "water_level": {"normal": None, "observations": []},
+                "provinces": {"Balochistan": {"stations": [{"name": "Ziarat", "mm": mm, "trace": False}], "summary_mm": mm, "nil": False}},
+                "period_utc": "x", "fallback": True, "source": "IMERG"}
+
+    def get(self):
+        import json
+        r = self.V.as_view()(self.rf.get("/api/pmd/nwfc/rainfall-report/"))
+        return r.status_code, json.loads(r.content)
+
+    def test_last_official_copy_wins(self):
+        self.cache.set(self.V.STALE_KEY, {"date": "01-12-2026", "total_mm": 3}, 60)
+        with mock.patch("ncop_internal.rain_obs.imerg_daily_payloads") as imerg:
+            code, d = self.get()
+        self.assertEqual(code, 200)
+        self.assertTrue(d["_stale"])
+        imerg.assert_not_called()
+
+    def test_imerg_when_nothing_official(self):
+        with mock.patch("ncop_internal.rain_obs.imerg_daily_payloads", return_value=[self.day("01-12-2026", 2.0), self.day("30-11-2026", 1.5)]):
+            code, d = self.get()
+        self.assertEqual(code, 200)
+        self.assertTrue(d["fallback"])
+        self.assertEqual(d["window_hours"], 48)
+        self.assertEqual(d["districts_multiday"][0], {"name": "Ziarat", "province": "Balochistan", "mm_total": 3.5})
+
+    def test_502_when_everything_fails(self):
+        with mock.patch("ncop_internal.rain_obs.imerg_daily_payloads", side_effect=RuntimeError("ee down")):
+            code, d = self.get()
+            self.assertEqual(code, 502)
+            code2, _ = self.get()                     # recent failure: Earth Engine not asked again
+        self.assertEqual(code2, 502)

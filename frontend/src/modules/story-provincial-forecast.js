@@ -4159,6 +4159,14 @@ async function _fetchAndBuild(card) {
     _story.isStale   = false;
     _story.issueDate = data?.issue_date || "";
     card.classList.remove("is-stale");
+    // Say which outlook is playing: PMD's own, or NCOP's written from the ECMWF forecast.
+    const srcEl = card.querySelector(".pf-source");
+    if (srcEl) {
+      srcEl.textContent = data.fallback
+        ? "Source: ECMWF forecast, written by NCOP — PMD's outlook could not be reached"
+        : "Source: PMD NWFC · weather.gov.pk";
+      srcEl.title = data.fallback ? (data.source || "") : "";
+    }
 
     const focusCount = _story.playable.filter((x) => x.type === "focus").length;
     console.log(`[story] loaded and cached — ${chapters.length} days, ${_story.playable.length} scenes (${focusCount} warnings), ${_story.warningsFC.features.length} PMD warning features`);

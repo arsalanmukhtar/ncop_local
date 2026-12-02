@@ -2305,7 +2305,13 @@ export class WeatherReportControl {
   }
 
   #pmdErrorBody(reason) {
-    return `<p class="wrp-pmd-empty">Unavailable · ${escapeHtml(String(reason || "no response"))}</p>`;
+    // Plain words for the user; the technical reason stays in the tooltip for support.
+    const raw = String(reason?.message || reason || "no response");
+    const upstream = /HTTP 50[234]|paused after recent failure|Failed to fetch|NetworkError/i.test(raw);
+    const text = upstream
+      ? "PMD's service could not be reached right now (PMD's website is blocking automated access). NCOP will try again automatically."
+      : `Unavailable · ${raw}`;
+    return `<p class="wrp-pmd-empty" title="${escapeHtml(raw)}">${escapeHtml(text)}</p>`;
   }
 
   #pmdEmptyBody(text) {

@@ -11,7 +11,7 @@ from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
-from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView
+from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView, EcmwfOutlookView
 from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
 from .pmd_nwfc import NwfcObservationsView
 from .hawanama_views import (
@@ -142,6 +142,7 @@ urlpatterns = [
     # World Natural Disasters — live regional hazards (Hazard Alerts)
     # PMD NWFC station observations scraped by NCOP itself (needs PMD to allow this server through Cloudflare)
     path("api/pmd/nwfc/observations/", NwfcObservationsView.as_view(), name="pmd-nwfc-observations"),
+    path("api/pmd/nwfc/weekly-outlook/", EcmwfOutlookView.as_view(), name="pmd-nwfc-weekly-outlook-fallback"),
     path("get-wnd-hazards/", WndHazardEventsView.as_view(), name="wnd-hazards"),
     path("get-wnd-hazards/types/", WndHazardTypesView.as_view(), name="wnd-hazard-types"),
     path("get-wnd-hazards/event/<slug:slug>/", WndHazardEventDetailView.as_view(), name="wnd-hazard-event"),

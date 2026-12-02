@@ -158,3 +158,40 @@ class AreaHazardTests(SimpleTestCase):
         # 36 mm in 3 days: high on high snow-slide ground, nothing off snow-slide ground, possible on low ground
         self.assertEqual(out["_area_worst"].tolist(), [[2, 0, 1]])
         self.assertTrue(out["_has_snowcover"])
+
+
+class OutlookFallbackTests(SimpleTestCase):
+    """The PMD-shaped outlook written from ECMWF: rain is total minus snow; wording the story recognises."""
+
+    def setUp(self):
+        R = _fake_raster()
+        R["meta"][0].update(name="Swat", province="Khyber Pakhtunkhwa")
+        R["meta"][1].update(name="Astore", province="Gilgit Baltistan")
+        p1 = mock.patch.dict(dr._R, {"data": R})
+        today = dr.datetime.now(dr.timezone(dr.timedelta(hours=5))).date().isoformat()
+        fr = [{"date": today, "key": today}]
+        docs = {
+            # Swat: 40 mm total, no snow -> heavy rain. Astore: 15 mm total, all snow -> snowfall only, no rain.
+            "ecmwf_total_precip": {"frames": fr, "records": [{"mean": [40.0, 15.0], "max": [45, 16], "level": [2, 1]}], "run": "2026-12-02T00:00:00+00:00"},
+            "ecmwf_snowfall": {"frames": fr, "records": [{"mean": [0.0, 15.0], "max": [0, 16], "level": [0, 3]}]},
+            "heat_index_fc": {"frames": fr, "records": [{"mean": [10, 0], "max": [12, 0], "level": [0, 0]}]},
+            "ecmwf_cyclone": {"frames": fr, "records": [{"mean": [30, 70], "max": [40, 75], "level": [0, 1]}]},
+        }
+        p2 = mock.patch.object(dr, "_outlook_docs", return_value=docs)
+        for p_ in (p1, p2):
+            p_.start()
+            self.addCleanup(p_.stop)
+
+    def test_text(self):
+        o = dr.ecmwf_outlook()
+        self.assertTrue(o["fallback"])
+        self.assertIn("PMD outlook unavailable", o["issue_date"])
+        day = o["days"][0]
+        self.assertRegex(day["date"], r"^\d{1,2} \w+, \d{4} \w+day$")          # "2 December, 2026 Wednesday"
+        t = day["outlook"]
+        self.assertIn("Rain is expected in Khyber Pakhtunkhwa (Swat)", t)
+        self.assertIn("Heavy rain (25 mm or more on average) is likely in Swat", t)
+        self.assertNotIn("Astore)", t.split("Snowfall")[0])                     # snow is not reported as rain
+        self.assertIn("Snowfall is expected over the hills of Gilgit-Baltistan (Astore)", t)
+        self.assertIn("Heavy snowfall (10 cm or more) is likely in Astore", t)
+        self.assertIn("Strong gusty winds (62 km/h or more) are expected in Astore", t)

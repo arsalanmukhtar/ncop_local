@@ -238,7 +238,11 @@ export function getNwfcReports() {
 
 /** §4.4 — Multi-day narrative weather outlook (prose per day). */
 export function getNwfcWeeklyOutlook() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/weekly-outlook/`, 3600);
+  // PMD's own outlook via GCOP first; if GCOP cannot reach PMD (502), NCOP's outlook written from
+  // the live ECMWF forecast, same shape, flagged `fallback` (district_reports.EcmwfOutlookView).
+  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/weekly-outlook/`, 3600)
+    .then((d) => (d && Array.isArray(d.days) && d.days.length ? d : Promise.reject(new Error("empty outlook"))))
+    .catch(() => fetchGcopCached(`${window.location.origin}/api/pmd/nwfc/weekly-outlook/`, 1800));
 }
 
 /**
