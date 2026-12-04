@@ -1,4 +1,5 @@
-import { EWS_COLORS, CAMS_LEGENDS, PTYPE_LEGEND, CLOUD_LEGEND, SNOW_LEGEND, STORM_LEGEND } from "./ews-data-layers.js";
+import { EWS_COLORS, CAMS_LEGENDS, PTYPE_LEGEND, CLOUD_LEGEND, SNOW_LEGEND, STORM_LEGEND,
+  ACC_LEGEND, CAPE_LEGEND, RUNOFF_LEGEND, SOIL_LEGEND, COLD_LEGEND, TEMP_LEGEND } from "./ews-data-layers.js";
 
 // Utility to generate standardized linear gradient legend bars.
 // Reference layout: gradient bar on top, value labels positioned below at matching percentages.
@@ -1383,3 +1384,10 @@ const _chips = (colors, labels) => `<div class="ts-legend-stack"><div class="ts-
 legends.ecmwf_cloud_cover = _chips(CLOUD_LEGEND.colors, CLOUD_LEGEND.labels);
 legends.ecmwf_snowfall = steppedLegendBar(SNOW_LEGEND.colors, SNOW_LEGEND.bounds, "mm");
 legends.ecmwf_cyclone = steppedLegendBar(STORM_LEGEND.colors, STORM_LEGEND.bounds, "km/h");
+legends.ecmwf_accum_precip = steppedLegendBar(ACC_LEGEND.colors, ACC_LEGEND.bounds, "mm", 2);
+legends.ecmwf_cape = steppedLegendBar(CAPE_LEGEND.colors, CAPE_LEGEND.bounds, "J/kg");
+legends.ecmwf_runoff = steppedLegendBar(RUNOFF_LEGEND.colors, RUNOFF_LEGEND.bounds, "mm");
+legends.ecmwf_soil_moisture = steppedLegendBar(SOIL_LEGEND.colors, SOIL_LEGEND.bounds, "m³/m³");
+// Cold runs downwards, so the bar is drawn from the mildest class on the left.
+legends.ecmwf_min_temp = steppedLegendBar(COLD_LEGEND.colors, COLD_LEGEND.bounds, "°C");
+legends.ecmwf_temp_2m = steppedLegendBar(TEMP_LEGEND.colors, TEMP_LEGEND.bounds, "°C", 2);

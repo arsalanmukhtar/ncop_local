@@ -22,12 +22,13 @@ const API = `${window.location.origin}/api/ews-layers`;
 const CACHE_MS = 15 * 60 * 1000;
 const OPACITY = 0.85;
 // Short source name for the slider's date line; the full credit is in the layer's information text.
-const SHORT_SOURCE = { heat_index_fc: "ECMWF IFS", ecmwf_temperature_850hPa: "ECMWF IFS", ecmwf_precip_type: "ECMWF IFS", ecmwf_total_precip: "ECMWF IFS", ecmwf_cloud_cover: "ECMWF IFS", ecmwf_snowfall: "ECMWF IFS", ecmwf_cyclone: "ECMWF IFS", viirs_fires: "NOAA-20 VIIRS", s5p_no2: "Sentinel-5P", s5p_aerosol: "Sentinel-5P" };
+const SHORT_SOURCE = { heat_index_fc: "ECMWF IFS", ecmwf_temperature_850hPa: "ECMWF IFS", ecmwf_precip_type: "ECMWF IFS", ecmwf_total_precip: "ECMWF IFS", ecmwf_cloud_cover: "ECMWF IFS", ecmwf_snowfall: "ECMWF IFS", ecmwf_cyclone: "ECMWF IFS", ecmwf_accum_precip: "ECMWF IFS", ecmwf_cape: "ECMWF IFS", ecmwf_runoff: "ECMWF IFS", ecmwf_soil_moisture: "ECMWF IFS", ecmwf_min_temp: "ECMWF IFS", ecmwf_temp_2m: "ECMWF IFS", viirs_fires: "NOAA-20 VIIRS", s5p_no2: "Sentinel-5P", s5p_aerosol: "Sentinel-5P" };
 // CAMS air-quality layers (backend ews_layers.CAMS): original sidebar entries, frames from here.
 export const CAMS_KEYS = ["particulate_matter_25", "particulate_matter_10", "nitrogen_dioxide_850hPa", "ozone", "sulphur_dioxide_850hPa", "carbon_monoxide", "dust", "methane_at_300hPa", "sulphate_aod_550", "biomass_burning_aod_550", "hcho_surface", "sea_salt_aod_550", "uv_index_daily_max"];
 for (const k of CAMS_KEYS) SHORT_SOURCE[k] = "CAMS";
 // Forecasts open on their first frame; observations on the most recent full day.
-const FORECASTS = new Set(["heat_index_fc", "ecmwf_temperature_850hPa", "ecmwf_precip_type", "ecmwf_total_precip", "ecmwf_cloud_cover", "ecmwf_snowfall", "ecmwf_cyclone", ...CAMS_KEYS]);
+const FORECASTS = new Set(["heat_index_fc", "ecmwf_temperature_850hPa", "ecmwf_precip_type", "ecmwf_total_precip", "ecmwf_cloud_cover", "ecmwf_snowfall", "ecmwf_cyclone",
+  "ecmwf_accum_precip", "ecmwf_cape", "ecmwf_runoff", "ecmwf_soil_moisture", "ecmwf_min_temp", "ecmwf_temp_2m", ...CAMS_KEYS]);
 // These colour every pixel, so roads and labels need to show through a little more.
 const FULL_COVER = new Set(["heat_index_fc", "ecmwf_temperature_850hPa", "particulate_matter_25", "particulate_matter_10",
   "ozone", "carbon_monoxide", "methane_at_300hPa", "uv_index_daily_max"]);
@@ -115,7 +116,9 @@ function makeLoader(key) {
 }
 
 export function registerEwsTemporalLoaders() {
-  for (const key of ["heat_index_fc", "ecmwf_precip_type", "ecmwf_total_precip", "ecmwf_cloud_cover", "ecmwf_snowfall", "ecmwf_cyclone", "viirs_fires", "s5p_no2", "s5p_aerosol"]) window[key] = makeLoader(key);
+  for (const key of ["heat_index_fc", "ecmwf_precip_type", "ecmwf_total_precip", "ecmwf_cloud_cover", "ecmwf_snowfall", "ecmwf_cyclone",
+    "ecmwf_accum_precip", "ecmwf_cape", "ecmwf_runoff", "ecmwf_soil_moisture", "ecmwf_min_temp", "ecmwf_temp_2m",
+    "viirs_fires", "s5p_no2", "s5p_aerosol"]) window[key] = makeLoader(key);
   // ECMWF 850 hPa temperature keeps its original sidebar entry; only its frames now come from here.
   window.ecmwf_temperature_850hPa = makeLoader("ecmwf_temperature_850hPa");
   for (const key of CAMS_KEYS) window[key] = makeLoader(key);
@@ -143,6 +146,16 @@ export const CLOUD_LEGEND = { colors: ["#a3a3a3", "#6fa8dc", "#4f6d8a", "#d9c8f2
   labels: ["Low", "Middle", "Low + middle", "High", "Low + high", "Middle + high", "All three (deep)"] };
 export const SNOW_LEGEND = { colors: ["#deebf7", "#9ecae1", "#6baed6", "#3182bd", "#08519c", "#54278f", "#3f007d"], bounds: [1, 2, 5, 10, 20, 40] };
 export const STORM_LEGEND = { colors: ["#fdd49e", "#fc8d59", "#d7301f", "#990000", "#4a0018"], bounds: [89, 118, 150, 180] };
+// Five further ECMWF IFS parameters (ews_layers.py). Bounds here are the boundaries BETWEEN
+// colours, so each list is one shorter than its colours — the same shape as the legends above.
+export const ACC_LEGEND = { colors: ["#e0f3db", "#ccebc5", "#a8ddb5", "#7bccc4", "#4eb3d3", "#2b8cbe", "#0868ac", "#084081", "#6a51a3", "#9e3ab5", "#d13c9a", "#e7298a", "#67000d"],
+  bounds: [5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500] };
+export const CAPE_LEGEND = { colors: ["#ffeda0", "#feb24c", "#f03b20", "#7a0177"], bounds: [1000, 2500, 4000] };
+export const RUNOFF_LEGEND = { colors: ["#f7fcf0", "#bae4bc", "#7bccc4", "#43a2ca", "#0868ac", "#084081"], bounds: [5, 10, 25, 50, 100] };
+export const SOIL_LEGEND = { colors: ["#8c510a", "#d8b365", "#f6e8c3", "#80cdc1", "#01665e"], bounds: [0.15, 0.25, 0.35, 0.45] };
+export const COLD_LEGEND = { colors: ["#c6dbef", "#6baed6", "#3182bd", "#08519c", "#54278f"], bounds: [0, -5, -10, -15] };
+export const TEMP_LEGEND = { colors: ["#3b0f70", "#54278f", "#3182bd", "#6baed6", "#c6dbef", "#ffffcc", "#fee391", "#fec44f", "#fe9929", "#ec7014", "#cc4c02", "#8c2d04", "#4d1500"],
+  bounds: [-15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40] };
 export const ewsEcmwfItems = {
   ecmwf_precip_type: {
     label: "Precipitation Type",
@@ -179,6 +192,60 @@ export const ewsEcmwfItems = {
     title: "Snowfall, water equivalent (mm/day)",
     information:
       "Snow expected each day (UTC) for the next 10 days, as melted water (1 mm of water is roughly 1 cm of fresh snow). ECMWF's own snowfall field is only in a compressed file format NCOP cannot read without an extra library, so it is estimated from the same ECMWF IFS forecast: each 6-hour precipitation total counts as snow where ECMWF's precipitation type is snow or wet snow, and half where it is rain mixed with snow. Under 0.5 mm is blank. Useful for passes, roads and avalanche-prone valleys in Gilgit-Baltistan, Chitral and Kashmir. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_accum_precip: {
+    label: "Accumulated Precipitation (total so far)",
+    thumbnail: "ews_ecmwf_accum_precip.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Precipitation accumulated since the forecast run (mm)",
+    information:
+      "The running total of rain and snow (as water) from the start of the forecast up to the end of each day, for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast (0.25°). Where the daily layer answers \"how much on Tuesday\", this answers \"how much altogether by Tuesday\" — the number that matters for soaked ground, filling reservoirs and river response, because it is the whole event and not one day of it. Classes run from 1 mm to over 500 mm. Each frame is the model's own accumulation, so no rounding builds up across days. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_cape: {
+    label: "Thunderstorm Fuel (CAPE)",
+    thumbnail: "ews_ecmwf_cape.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Most-unstable CAPE (J/kg)",
+    information:
+      "How much energy is available to a developing thunderstorm, every 6 hours for the next 5 days over South & Southeast Asia, from the ECMWF IFS open forecast. CAPE is the fuel, NOT a forecast of a storm: a storm also needs something to set it off, and needs wind shear to organise and last. High CAPE with no rain forecast usually means nothing happens; high CAPE WITH rain forecast is the combination to watch, and that is how the Decision Board uses it. Classes follow the severe-storm literature: marginal 300–1,000, moderate 1,000–2,500, strong 2,500–4,000, extreme over 4,000 J/kg (Rasmussen & Blanchard 1998; Craven & Brooks 2004). Below 300 J/kg is blank. Shown every 6 hours rather than as a daily figure because instability peaks in the afternoon and collapses overnight. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_runoff: {
+    label: "Surface Runoff (daily)",
+    thumbnail: "ews_ecmwf_runoff.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Surface runoff (mm/day)",
+    information:
+      "Water the ground cannot absorb, each day (UTC) for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast. This is the part of the rain and snowmelt that runs off the surface and reaches streams, drains and low ground — so it separates rain that soaks away from rain that becomes a flood. It comes from the forecast model's land-surface scheme (H-TESSEL, Balsamo et al. 2009); it is water arriving, NOT a river-flow forecast. Routed river flow is a different question, and NCOP answers it with GloFAS and the Flood Forecasting Division's barrage readings in the Flood Watch. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_soil_moisture: {
+    label: "Soil Wetness (top 7 cm, forecast)",
+    thumbnail: "ews_ecmwf_soil_moisture.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Volumetric soil moisture, 0–7 cm (m³/m³)",
+    information:
+      "How wet the top 7 cm of soil is forecast to be at midday UTC on each of the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast. It matters twice over: wet ground turns the next rainfall into runoff instead of absorbing it, and a slope that is already saturated fails under rain it would otherwise shrug off (Brocca et al. 2010; Bogaard & Greco 2016). Brown is dry, blue-green is wet. This is the forecast of the coming days; NCOP's \"Soil Wetness (root zone)\" layer from NASA SMAP is the deeper, measured present, and the two answer different questions. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_temp_2m: {
+    label: "Air Temperature (daily average)",
+    thumbnail: "ews_ecmwf_temp_2m.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Average 2 m air temperature over the day (°C)",
+    information:
+      "The average air temperature 2 m above the ground over each day (UTC) for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast. This is the field the Decision Board reads for two things: its Cold levels, and how much lying snow is above the freezing level. It is a real surface field everywhere, which the 850 hPa layer is not — over the Karakoram the 850 hPa level lies below the ground, and on 3 December 2026 it read +8.8 °C over Hunza while this layer read −14.4 °C. The daily average (rather than the afternoon peak) is used because that is what the degree-day method for snowmelt takes (Braithwaite 1995; Hock 2003). Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
+  },
+  ecmwf_min_temp: {
+    label: "Frost & Cold (daily minimum)",
+    thumbnail: "ews_ecmwf_min_temp.webp",
+    type: "raster",
+    theme: "slider",
+    title: "Lowest 2 m temperature of the day (°C)",
+    information:
+      "The coldest the air is forecast to get each day (UTC) for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast. NCOP already forecasts the hot side with the Heat Index; this is the cold side, which in Pakistan damages standing crops and kills people without heating. Shown from +4 °C downwards, because sheltered ground and hollows can already be at freezing while a thermometer in a screen reads +4 °C (Snyder & de Melo-Abreu, FAO 2005). Above +4 °C is blank. This is the free air temperature, not a frost forecast for a particular field: local shelter, slope and ground cover change it by several degrees. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
   },
 };
 

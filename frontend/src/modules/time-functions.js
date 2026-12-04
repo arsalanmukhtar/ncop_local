@@ -39,6 +39,13 @@ function getCurrentUtcDateCompact(offsetDays = 0) {
 }
 
 function extractLatestMeteoblueTimeValue(payload) {
+  // Daily products (e.g. LHASA2) answer {"categories": [{"value": "2026-11-14TZ"}], "expires": "..."}:
+  // ISO dates the digit scan below never matched, so the layer silently asked for the fallback day
+  // (empty tiles). Use the last category first.
+  const cats = payload && Array.isArray(payload.categories) ? payload.categories : null;
+  const iso = cats && cats.length ? String(cats[cats.length - 1]?.value || "").match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+  if (iso) return `${iso[1]}${iso[2]}${iso[3]}`;
+
   const candidates = [];
 
   (function walk(node) {

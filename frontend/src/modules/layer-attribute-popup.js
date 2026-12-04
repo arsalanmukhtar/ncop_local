@@ -15,6 +15,7 @@ import { buildHawanamaPopup, setupHawanamaPopupEventHandlers } from "./hawanama-
 import { buildIwmiPopup, setupIwmiPopupEventHandlers } from "./iwmi-flood-popups.js";
 import { showWaqiStatsModal } from "./waqi-stats-modal.js";
 import { buildWndPopupContent, hydrateWndPopup, handleWndClusterClick } from "./wnd-hazards.js";
+import { buildGlofPopupContent, hydrateGlofPopup } from "./pmd-glof-popup.js";
 
 const ndmaLogoSrc = new URL(
   "../assets/images/bg_images/ndma-logo.png",
@@ -845,7 +846,7 @@ function buildPmdCityForecastPopupContent(props) {
     <div class="ncop-popup__header">
       <div class="ncop-popup__title-block">
         <div class="ncop-popup__title">${escapeHtml(String(city))}</div>
-        <div class="ncop-popup__subtitle">${escapeHtml(String(props.weather ?? "PMD Monitor · City Forecast"))}</div>
+        <div class="ncop-popup__subtitle">${escapeHtml(String(props.weather ?? "City forecast"))} · ECMWF forecast</div>
       </div>
       <div class="ncop-popup__header-aside">
         <span class="ncop-popup__badge ncop-popup__badge--status-active">
@@ -4332,6 +4333,28 @@ export default class LayerAttributePopup {
             createNwfcChart(canvas, properties);
           }
         });
+        return;
+      }
+
+      // PMD glacier-lake / GLOF stations, live from PMD's Parameters API. The generic
+      // table cannot show these: a station's readings are an array of objects, and the
+      // operator needs the readings, their age and the trend behind them.
+      if (
+        layerId?.includes("pmd_glof_obs") ||
+        layerId?.includes("pmd_glof_params") ||
+        sourceId === "pmd_glof_obs-source" ||
+        sourceId === "pmd_glof_params-source"
+      ) {
+        const properties = { ...(eligible.properties || {}) };
+        const { popupId, primary, drawer, drawerTitle, element } =
+          buildGlofPopupContent(properties);
+        this.#renderSplit(primary, drawer, drawerTitle);
+
+        this.#show();
+        this.#updatePosition();
+        this.#attachMoveListeners();
+
+        requestAnimationFrame(() => hydrateGlofPopup(popupId, properties, element));
         return;
       }
 

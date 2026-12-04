@@ -37,6 +37,11 @@ DOC_FILES = [
 ]
 GRAPH_REPORT_FILE = "graphify-out/GRAPH_REPORT.md"
 MAP_LAYERS_FILE = "frontend/src/modules/map-layers.js"
+# Earth Engine sidebar layers (heat index, the ECMWF parameters, fires, NO2, aerosol, drought,
+# exposure) are defined here and spread into map-layers.js at runtime with `...withThumbs(...)`.
+# The static parser above therefore never saw a single one of them, so the assistant had no
+# description for any ews_ layer. They are collected separately below.
+EWS_LAYERS_FILE = "frontend/src/modules/ews-data-layers.js"
 DOCS_PAGE_URL = "/docs/"  # rendered in-process via Django's test Client — see _collect_docs_page
 
 
@@ -193,6 +198,7 @@ class Command(BaseCommand):
         docs_page_count = self._collect_docs_page(ids, documents, metadatas)
         graph_count = self._collect_graph_report(ids, documents, metadatas)
         layer_count = self._collect_layer_catalog(ids, documents, metadatas)
+        layer_count += self._collect_ews_layers(ids, documents, metadatas)
         control_count = self._collect_controls(ids, documents, metadatas)
 
         if not ids:
@@ -291,6 +297,51 @@ class Command(BaseCommand):
                 if heading:
                     meta["section_heading"] = heading
                 metadatas.append(meta)
+                count += 1
+        return count
+
+    def _collect_ews_layers(self, ids, documents, metadatas):
+        """Earth Engine sidebar layers, which live in ews-data-layers.js as flat `key: {...}` maps
+        inside `export const ews<Name>Items = {...}` and are spread into map-layers.js at runtime.
+        Parsed with a small brace walk rather than a regex over the whole file, so a description
+        containing braces or nested quotes cannot swallow the next layer."""
+        path = settings.REPO_ROOT / EWS_LAYERS_FILE
+        if not path.exists():
+            self.stderr.write(self.style.WARNING(f"Skipping missing ews layer source: {EWS_LAYERS_FILE}"))
+            return 0
+        src = path.read_text(encoding="utf-8")
+        count = 0
+        for m in re.finditer(r"export const (ews\w+Items) = \{", src):
+            group, start = m.group(1), m.end()
+            depth, i = 1, start
+            while i < len(src) and depth:
+                depth += (src[i] == "{") - (src[i] == "}")
+                i += 1
+            block = src[start:i - 1]
+            for im in re.finditer(r"^  (\w+): \{$", block, re.M):
+                key, s0 = im.group(1), im.end()
+                d, j = 1, s0
+                while j < len(block) and d:
+                    d += (block[j] == "{") - (block[j] == "}")
+                    j += 1
+                item = block[s0:j - 1]
+                # The value may sit on the next line, and may contain escaped quotes.
+                def field(name, _item=item):
+                    hit = re.search(name + r':\s*"((?:[^"\\]|\\.)*)"', _item)
+                    return hit.group(1) if hit else ""
+                label, info, title = field("label"), field("information"), field("title")
+                if not label:
+                    continue
+                text = f"Layer: {label}."
+                if title:
+                    text += f" Shows: {title}."
+                if info:
+                    text += " " + info.replace('\\"', '"')
+                text += f" (sidebar group: {group}, key: {key})"
+                ids.append(f"layer:ews:{key}")
+                documents.append(text)
+                metadatas.append({"source_type": "layer_catalog", "source_file": "ews-data-layers.js",
+                                  "item_key": key, "category_key": "ews", "subcategory_key": group})
                 count += 1
         return count
 

@@ -68,7 +68,18 @@ ASSETS = {
     "rail_stations": (GEOSERVER_INFRA, "infrastructure_global:railway_stations", "", "Railway stations"),
     "seaports": (GEOSERVER_INFRA, "infrastructure_global:seaports", "", "Seaports"),
 }
-EXPOSURE_KEYS = ["population", *ASSETS]
+# Classes built from open rasters / OpenStreetMap instead of GeoServer. key -> (unit, label, source)
+GHSL_BUILT = "JRC/GHSL/P2023A/GHS_BUILT_S/2020"
+EXTRA = {
+    "built_up_km2": ("km2", "Built-up land", f"JRC GHSL built-up surface 2020 (100 m) via Google Earth Engine ({GHSL_BUILT})"),
+    "roads_km": ("km", "All roads (OpenStreetMap)", "OpenStreetMap roads for Pakistan (Geofabrik extract), refreshed by manage.py build_osm_roads"),
+    "roads_unpaved_km": ("km", "Roads known to be unpaved",
+                         "OpenStreetMap roads tagged with an unpaved surface, plus tracks with no surface tag. "
+                         "A floor, not a share: only about 10% of Pakistan's OSM roads carry a surface tag"),
+    "bridges": ("", "Road bridges", "OpenStreetMap road bridges (bridge tag) for Pakistan"),
+}
+EXPOSURE_KEYS = ["population", *ASSETS, *EXTRA]
+EXPOSURE_VERSION = 2                 # bumped whenever an exposure class is added
 POP_SOURCE = "CIESIN GPW v4.11 UN WPP-adjusted population density, 2020 (~1 km) x pixel area, via Google Earth Engine"
 
 
@@ -269,28 +280,40 @@ def _lines_km(base, type_name, step_km=0.25):
     return u.astype(np.int32), np.bincount(inv, weights=km[ok]).astype(np.float32)
 
 
-def _population():
-    """People per district pixel -> sparse (pixels, counts).
+def _fine_grid(build, max_pixels=256, strips=1):
+    """`build(ee)` -> one image, read onto the 0.025° district grid as an area-weighted mean
+    of the source cells.
 
-    GPW population DENSITY (people/km²) is averaged onto the 0.025° grid (area-weighted mean
-    of the ~1 km cells), then multiplied by each pixel's true area at its latitude. This keeps
-    the national total exact without relying on a summing resampler.
-    """
+    `max_pixels` must cover how many source cells fall in one 0.025° cell (~2.8 km): 8 for GPW's
+    1 km, ~784 for GHSL's 100 m. `strips` splits the read into that many horizontal bands, one
+    request each: Earth Engine refuses to reproject a fine image over the whole country at once
+    ("Reprojection output too large"), and a band keeps that extent inside its limit."""
     from . import ews_layers
     ee = ews_layers._ee()
     R = raster()
     h, w = R["shape"]
-    img = (ee.ImageCollection("CIESIN/GPWv411/GPW_UNWPP-Adjusted_Population_Density")
-           .filter(ee.Filter.calendarRange(2020, 2020, "year")).first().select(0))
     tr = [_FINE, 0, _WIN["west"], 0, -_FINE, _WIN["north"]]
-    dens = img.unmask(0).reduceResolution(ee.Reducer.mean(), maxPixels=256).reproject(crs="EPSG:4326", crsTransform=tr)
-    arr = ee.data.computePixels({
-        "expression": dens, "fileFormat": "NUMPY_NDARRAY",
-        "grid": {"dimensions": {"width": w, "height": h},
-                 "affineTransform": {"scaleX": _FINE, "shearX": 0, "translateX": _WIN["west"],
-                                     "shearY": 0, "scaleY": -_FINE, "translateY": _WIN["north"]},
-                 "crsCode": "EPSG:4326"}})
-    arr = np.asarray(arr[arr.dtype.names[0]] if arr.dtype.names else arr, np.float64).reshape(h, w)
+    mean = build(ee).unmask(0).reduceResolution(ee.Reducer.mean(), maxPixels=max_pixels).reproject(crs="EPSG:4326", crsTransform=tr)
+    out = np.empty((h, w), np.float64)
+    edges = np.linspace(0, h, max(1, strips) + 1).round().astype(int)
+    for top, bottom in zip(edges[:-1], edges[1:]):
+        if bottom <= top:
+            continue
+        arr = ee.data.computePixels({
+            "expression": mean, "fileFormat": "NUMPY_NDARRAY",
+            "grid": {"dimensions": {"width": w, "height": int(bottom - top)},
+                     "affineTransform": {"scaleX": _FINE, "shearX": 0, "translateX": _WIN["west"],
+                                         "shearY": 0, "scaleY": -_FINE, "translateY": _WIN["north"] - top * _FINE},
+                     "crsCode": "EPSG:4326"}})
+        band = np.asarray(arr[arr.dtype.names[0]] if arr.dtype.names else arr, np.float64)
+        out[top:bottom] = band.reshape(int(bottom - top), w)
+    return out
+
+
+def _per_km2_to_totals(arr):
+    """A per-km² grid -> sparse (district pixels, total in that pixel). Multiplying by each
+    pixel's true area at its latitude keeps the national total exact without a summing resampler."""
+    R = raster()
     pix_flat = np.flatnonzero(R["pos"] >= 0)
     p = R["pos"][pix_flat]
     lat = R["lat"][p].astype(np.float64)
@@ -301,11 +324,27 @@ def _population():
     return p[keep].astype(np.int32), v[keep].astype(np.float32)
 
 
+def _population():
+    """People per district pixel, from GPW population density (people/km²)."""
+    return _per_km2_to_totals(_fine_grid(
+        lambda ee: ee.ImageCollection("CIESIN/GPWv411/GPW_UNWPP-Adjusted_Population_Density")
+        .filter(ee.Filter.calendarRange(2020, 2020, "year")).first().select(0)))
+
+
+def _built_up_km2():
+    """Built-up land (km²) per district pixel. GHSL gives built-up m² inside each 100 m cell, so the
+    area-weighted mean share of a district pixel times the pixel's own area is its built-up area."""
+    return _per_km2_to_totals(_fine_grid(lambda ee: ee.Image(GHSL_BUILT).select("built_surface").divide(1e4),
+                                        max_pixels=1024, strips=12))
+
+
 def _build_exposure(path):
     t0 = time.time()
-    parts = {"population": _population()}
+    parts = {"population": _population(), "built_up_km2": _built_up_km2()}
     for key, (base, name, unit, _) in ASSETS.items():
         parts[key] = _lines_km(base, name) if unit == "km" else _points(base, name)
+    from . import osm_roads
+    parts.update(osm_roads.exposure())              # whatever manage.py build_osm_roads last wrote
     tmp = f"{path}.tmp{uuid.uuid4().hex[:6]}.npz"
     np.savez_compressed(tmp, **{f"{k}_pix": v[0] for k, v in parts.items()}, **{f"{k}_w": v[1] for k, v in parts.items()},
                         built_at=np.array([time.time()]))
@@ -314,7 +353,7 @@ def _build_exposure(path):
 
 
 def _exposure_path():
-    return os.path.join(_root(), f"_district_exposure_v{VERSION}.npz")
+    return os.path.join(_root(), f"_district_exposure_v{EXPOSURE_VERSION}.npz")
 
 
 def exposure(block=False):
@@ -394,7 +433,9 @@ def frame_record(v, spec):
     mean, mx, cover = district_mean_max(v)
     rec = {"mean": _r1(mean), "max": _r1(mx)}
     if spec.get("bounds"):
-        level = _level_of(v, spec["bounds"])
+        # "cold": the ladder runs downwards (colder is worse), so levels are read off the negated
+        # field against negated bounds. The reported values stay the real temperatures.
+        level = _level_of(-v if spec.get("cold") else v, spec["bounds"])
         L = len(spec["bounds"]) + 1
         share = district_level_share(level, L)
         # District level: the highest level covering at least AREA_SHARE of the district.
@@ -436,7 +477,8 @@ def exposure_info():
     E = exposure()
     return {"ready": bool(E), "building": _E["building"], "error": _E["error"],
             "classes": {"population": {"label": "People", "unit": "", "source": POP_SOURCE},
-                        **{k: {"label": v[3], "unit": v[2], "source": f"NCOP GeoServer {v[1]}"} for k, v in ASSETS.items()}}}
+                        **{k: {"label": v[3], "unit": v[2], "source": f"NCOP GeoServer {v[1]}"} for k, v in ASSETS.items()},
+                        **{k: {"label": v[1], "unit": v[0], "source": v[2]} for k, v in EXTRA.items()}}}
 
 
 # ============================================================ ECMWF IFS layers
@@ -453,6 +495,42 @@ STORM = {"unit": "km/h", "bounds": [62, 89, 118, 150], "labels": ["Below gale", 
          "colors": ["#f3f4f6", "#fdd49e", "#fc8d59", "#d7301f", "#990000"], "exposure_from": 2, "value": "max",
          "what": "Strongest 10 m wind gust of the day"}
 T850 = {"unit": "°C", "bounds": None, "value": "mean", "what": "Air temperature at 850 hPa (about 1.5 km up)"}
+# Daily MEAN 2 m temperature. One report, two jobs, and both need the mean rather than a peak:
+#   cold      - levels count downwards (the "cold" flag below), so a colder day is a higher level
+#   snowmelt  - the degree-day method, which is what glaciology uses to turn temperature into melt,
+#               takes the daily MEAN temperature (Braithwaite 1995, J. Glaciol. 41, 153; Hock 2003,
+#               J. Hydrol. 282, 104). It is also the field the 850 hPa layer could never give over
+#               the mountains, where 850 hPa sits below the ground (see situation.py).
+# Bounds are on the NEGATED field (see the "cold" flag in frame_record), so they read as:
+# level 1 at a daily mean of 5 degC or below, 2 at 0 or below, 3 at -5 or below, 4 at -10 or below.
+# A daily MEAN of 5 degC is already a cold day for Pakistan - Lahore's December mean is about 12 -
+# while 0 and below means standing water freezes all day. The 10% area rule still applies, so a
+# plains district is not flagged for a few cold pixels on its northern hills.
+TEMP2M = {"unit": "°C", "bounds": [-5, 0, 5, 10], "cold": True, "value": "mean",
+          "labels": ["Mild", "Cold", "Very cold", "Severe cold", "Extreme cold"],
+          "colors": ["#f3f4f6", "#c6dbef", "#6baed6", "#3182bd", "#08519c"], "exposure_from": 2,
+          "what": "Average air temperature 2 m above the ground, over the day"}
+# Most-unstable CAPE, J/kg: the fuel a thunderstorm could draw on. Bands from the severe-storm
+# sounding literature (Rasmussen & Blanchard 1998; Craven & Brooks 2004; Riemann-Campe 2009).
+# On its own it forecasts NOTHING - the Decision Board only raises a storm where CAPE AND rain
+# appear together, and never above Warning, because NCOP does not carry the wind shear that
+# separates an ordinary thunderstorm from an organised, damaging one.
+CAPE = {"unit": "J/kg", "bounds": [300, 1000, 2500, 4000], "value": "max", "exposure_from": None,
+        "labels": ["Stable", "Marginal", "Moderate", "Strong", "Extreme"],
+        "colors": ["#f3f4f6", "#ffeda0", "#feb24c", "#f03b20", "#7a0177"],
+        "what": "Energy available to a thunderstorm (most-unstable CAPE)"}
+# Surface runoff, mm/day: rain and melt the ground cannot take in, which is what reaches streams
+# and low-lying ground. From the IFS land-surface scheme (H-TESSEL, Balsamo et al. 2009). It is
+# water ARRIVING, not routed river flow - GloFAS and FFD answer that, and NCOP already carries both.
+RUNOFF = {"unit": "mm", "bounds": [5, 10, 25, 50], "value": "mean", "exposure_from": 2,
+          "labels": ["Little or none", "Some", "Moderate", "High", "Very high"],
+          "colors": ["#f7fcf0", "#bae4bc", "#7bccc4", "#0868ac", "#084081"],
+          "what": "Rain and melt running off the surface in the day"}
+# Volumetric soil moisture, top 7 cm, m3/m3. Not a hazard on its own: it is the state the ground
+# is in when the next rain lands, which decides how much runs off and whether a slope is primed
+# to fail (Brocca et al. 2010; Bogaard & Greco 2016; Ponziani et al. 2012). No bounds, so no level.
+SOIL = {"unit": "m³/m³", "bounds": None, "value": "mean",
+        "what": "How wet the top 7 cm of soil is (0 dry, about 0.5 saturated)"}
 # ECMWF precipitation-type codes -> category 1..7 (ews_layers.PTYPE order) and severity level.
 PTYPE_CODES = [1, 3, 5, 6, 7, 8, 12]
 PTYPE_NAMES = ["Rain", "Freezing rain", "Snow", "Wet snow", "Rain and snow", "Ice pellets", "Freezing drizzle"]
@@ -465,7 +543,9 @@ CLOUD = {"unit": "", "bounds": [1, 7], "labels": ["Clear", "Cloudy", "Deep rain 
          "exposure_from": None, "value": "share", "categories": CLOUD_NAMES, "what": "Cloud layers by height"}
 
 ECMWF = {"heat_index_fc": HEAT, "ecmwf_temperature_850hPa": T850, "ecmwf_total_precip": RAIN, "ecmwf_snowfall": SNOW,
-         "ecmwf_cyclone": STORM, "ecmwf_precip_type": PTYPE, "ecmwf_cloud_cover": CLOUD}
+         "ecmwf_cyclone": STORM, "ecmwf_precip_type": PTYPE, "ecmwf_cloud_cover": CLOUD,
+         "ecmwf_temp_2m": TEMP2M, "ecmwf_cape": CAPE, "ecmwf_runoff": RUNOFF,
+         "ecmwf_soil_moisture": SOIL}
 # 0.25° cells centred on multiples of 0.25 over the district window (ECMWF's own grid points).
 _EC = {"west": 60.25, "north": 37.75, "res": 0.25, "cols": 73, "rows": 59}
 
@@ -499,6 +579,21 @@ def _ecmwf_images(ee, key, frames, run_dt):
             img = step(h).select("temperature_pl850")
         elif key == "ecmwf_total_precip":
             img = acc(b).subtract(acc(a)).multiply(1000).max(0)
+        elif key == "ecmwf_cape":
+            # Peak instability of the day: averaging would erase it, since CAPE builds through the
+            # afternoon and collapses overnight.
+            img = col.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a), ee.Filter.lte("forecast_hours", b))).select(
+                "most_unstable_convective_available_potential_energy_sfc").max()
+        elif key == "ecmwf_runoff":
+            ro = lambda h: ee.Image(0) if h == 0 else step(h).select("runoff_sfc")
+            img = ro(b).subtract(ro(a)).multiply(1000).max(0)     # accumulated field, metres -> mm
+        elif key == "ecmwf_soil_moisture":
+            img = step(a + 12).select("volumetric_soil_moisture_sol1")   # midday, not a daily mean
+        elif key == "ecmwf_temp_2m":
+            # Mean of the day's instantaneous 2 m temperatures (3-hourly to 144 h, then 6-hourly),
+            # which is the degree-day method's input. Already deg C in this collection.
+            img = col.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a),
+                                           ee.Filter.lte("forecast_hours", b))).select("temperature_2m_sfc").mean()
         elif key == "ecmwf_snowfall":
             total = ee.Image(0)
             for k in range(4):
@@ -725,6 +820,40 @@ _building = set()
 _locks = {k: threading.Lock() for k in LAYERS}
 
 
+def _reusable(key):
+    """The cached doc when recomputing it would only produce the same numbers again.
+
+    An ECMWF district report is a function of one IFS run, and a run changes twice a day - but the
+    cache goes stale every CACHE_S (30 min), so without this check each report was recomputed about
+    24 times per run, every time reducing the same images over all 163 districts. That is the
+    single largest avoidable Earth Engine cost in the board. Reusing is only safe when nothing else
+    that feeds the report has changed since, so the exposure and road-point conditions that
+    report() tests for staleness are re-tested here rather than assumed."""
+    hit = _cache.get(key)
+    if not hit or key not in ECMWF:
+        return None
+    doc = hit[1]
+    if doc.get("exposure_ready") is False and _E["data"]:
+        return None                                          # exposure arrived: the report can say more now
+    if key in ROAD_SPECS and "road_spec" not in doc and _RP["data"] is not None:
+        return None                                          # road points arrived
+    if key == "heat_index_fc":
+        return None                                          # its window follows the clock, not just the run
+    try:
+        from . import ews_layers as ews
+        layer = ews.get(key) or {}
+        if layer.get("source") != doc.get("source"):
+            return None                                      # a newer run is published
+        # The same run drops days as they pass, so the run string alone is not enough: a report
+        # built yesterday still carries yesterday's frame. Compare what the frames actually are.
+        stamp = lambda fr: [(f.get("date"), f.get("time")) for f in (fr or [])]
+        if stamp(layer.get("frames")) != stamp(doc.get("frames")):
+            return None
+    except Exception:
+        return None
+    return doc
+
+
 def _build(key):
     with _locks[key]:
         try:
@@ -733,6 +862,12 @@ def _build(key):
             if key in ROAD_SPECS:
                 road_points()                                # starts the one-time road sampling if needed
             t0 = time.time()
+            same = _reusable(key)
+            if same is not None:
+                _cache[key] = (time.time(), same)            # same run, same numbers: just reset the clock
+                _failed.pop(key, None)
+                log.debug("district report %s reused (run unchanged)", key)
+                return
             doc = LAYERS[key](key)
             doc["exposure_ready"] = bool(_E["data"])
             doc["built_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -866,6 +1001,10 @@ SNAP_TITLES = {
     "ecmwf_cyclone": ("Strongest wind gust in the day", "km/h"),
     "ecmwf_precip_type": ("What is falling from the sky", ""),
     "ecmwf_cloud_cover": ("Which cloud layers are in the sky", ""),
+    "ecmwf_temp_2m": ("Average air temperature over the day", "°C"),
+    "ecmwf_cape": ("Energy available to a thunderstorm", "J/kg"),
+    "ecmwf_runoff": ("Rain and melt running off the surface", "mm"),
+    "ecmwf_soil_moisture": ("How wet the top of the soil is", "m³/m³"),
 }
 
 
@@ -1355,6 +1494,8 @@ def extra_map_png(key, name):
 # Snow cover: MODIS/061/MOD10A2 8-day maximum snow extent (the newest), refreshed daily, plus the
 #   forecast's total new snow.
 AREA_RES = 0.015
+SNOW_ELEV_BIN_M = 500          # snow-cover area is reported in 500 m height bands ...
+SNOW_ELEV_BINS = 17            # ... from 0-500 m up to 8,000 m+ (K2 is 8,611 m)
 AREA_LAYERS = {"ecmwf_total_precip", "ecmwf_snowfall", "ecmwf_precip_type"}
 _AREA = {"t": None, "cls": None, "vill": None}
 _area_lock = threading.Lock()
@@ -1560,7 +1701,8 @@ def area_hazard(key, grids):
             ratio = np.maximum.reduce([v / T[24], d2 / T[48], d3 / T[72]])
             exceeded = ratio >= 1
             adv = np.where(exceeded & (ls == 3), 2, np.where(exceeded | ((v >= LS_RAIN_GATE_MM) & (ls == 3)), 1, 0)).astype(np.int8)
-            per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum()))})
+            per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum())),
+                              "by_district": _by_district(adv, cls["district"], inside, cell_km2, R["n"])})
             better = adv > worst
             worst = np.where(better, adv, worst)
             day = np.where(better, fi, day)
@@ -1575,7 +1717,8 @@ def area_hazard(key, grids):
                 cum3 = v + (vals[fi - 1] if fi >= 1 else 0) + (vals[fi - 2] if fi >= 2 else 0)
                 adv = np.where((avc >= 2) & (cum3 >= AV_CRITICAL_MM), 2,
                                np.where((avc > 0) & (((avc >= 2) & (cum3 >= AV_POOR_MM)) | (cum3 >= AV_CRITICAL_MM)), 1, 0)).astype(np.int8)
-                per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum()))})
+                per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum())),
+                                  "by_district": _by_district(adv, cls["district"], inside, cell_km2, R["n"])})
                 better = adv > worst
                 worst = np.where(better, adv, worst)
                 day = np.where(better, fi, day)
@@ -1584,10 +1727,35 @@ def area_hazard(key, grids):
             try:
                 frac, mdate = snow_cover_modis()
                 out["_area_snow_now"] = frac
+                # Share of each district that still holds snow: the situation-awareness melt rule
+                # needs it per district, and both arrays are already here, so it is two bincounts.
+                dd, ok = cls["district"], inside & (cls["district"] >= 0)
+                area_d = np.bincount(dd[ok], weights=cell_km2[ok], minlength=R["n"])
+                snow_d = np.bincount(dd[ok], weights=(cell_km2 * frac)[ok], minlength=R["n"])
+                pct = np.where(area_d > 0, 100.0 * snow_d / np.maximum(area_d, 1e-9), 0.0)
+                # ... and how high that snow lies. A district mean height would be useless here:
+                # Hunza holds snow from 1,500 m to 7,000 m, and only the lowest of it can melt. So
+                # the snow area is binned by ground height, and the melt rule asks how much sits
+                # below the freezing level. The terrain grid is the same grid, so it is one more
+                # bincount over a (district, height band) index.
+                elev = area_terrain()["elev_max"]
+                band = np.clip((elev / SNOW_ELEV_BIN_M).astype(np.int32), 0, SNOW_ELEV_BINS - 1)
+                hist = np.bincount(dd[ok] * SNOW_ELEV_BINS + band[ok], weights=(cell_km2 * frac)[ok],
+                                   minlength=R["n"] * SNOW_ELEV_BINS).reshape(R["n"], SNOW_ELEV_BINS)
+                # The district's area-mean ground height. A forecast's district-average temperature
+                # belongs at this height; the melt rule carries it to each snow band from here with
+                # a lapse rate, instead of pretending one temperature covers 1,500 m to 7,000 m.
+                elev_d = np.bincount(dd[ok], weights=(cell_km2 * elev)[ok], minlength=R["n"])
+                emean = np.where(area_d > 0, elev_d / np.maximum(area_d, 1e-9), 0.0)
+                keep = np.nonzero(pct >= 1)[0]
                 out["snow_cover"] = {"modis_date": mdate, "modis_to": (datetime.fromisoformat(mdate) + timedelta(days=7)).date().isoformat(),
                                      "snow_now_km2": round(float((cell_km2 * frac)[inside].sum())),
                                      "new_snow_10cm_km2": round(float(cell_km2[(total >= 10) & inside].sum())),
-                                     "new_snow_30cm_km2": round(float(cell_km2[(total >= 30) & inside].sum()))}
+                                     "new_snow_30cm_km2": round(float(cell_km2[(total >= 30) & inside].sum())),
+                                     "elev_bin_m": SNOW_ELEV_BIN_M,
+                                     "by_district": {str(i): round(float(pct[i]), 1) for i in keep},
+                                     "by_elev": {str(i): [round(float(v)) for v in hist[i]] for i in keep},
+                                     "elev_mean": {str(i): round(float(emean[i])) for i in keep}}
             except Exception:
                 log.warning("MODIS snow cover unavailable", exc_info=True)
         out["area_hazard"] = {"kind": "avalanche", "per_frame": per_frame,
@@ -1616,6 +1784,16 @@ def area_hazard(key, grids):
         tot = out.get("_area_snow_total")
         out["_has_snowcover"] = tot is not None and bool(((tot >= 2) & inside).any())
     return out
+
+
+def _by_district(adv, district, inside, cell_km2, n):
+    """{district index: [km2 at high chance, km2 at possible chance]} for districts with any (sparse)."""
+    m = (adv >= 1) & inside
+    if not m.any():
+        return {}
+    hi = np.bincount(district[m & (adv == 2)], weights=cell_km2[m & (adv == 2)], minlength=n)
+    po = np.bincount(district[m & (adv == 1)], weights=cell_km2[m & (adv == 1)], minlength=n)
+    return {str(i): [round(float(hi[i]), 1), round(float(po[i]), 1)] for i in np.nonzero((hi + po) >= 1)[0]}
 
 
 def _area_rgb(g, layer_rgba):

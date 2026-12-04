@@ -135,6 +135,15 @@ def _fetch_lhasa2_latest_time():
         logger.warning("landslide_lhasa2_scan: latest-time lookup failed (falling back to %s)", fallback, exc_info=True)
         return fallback
 
+    # Meteoblue's LHASA2 time list is {"lastUpdate": ..., "categories": [{"value": "2026-11-14TZ", ...}], "expires": ...}:
+    # ISO dates with dashes, which the 8-10 digit scan below never matched, so every scan silently used the
+    # fallback date (an empty, fully transparent day) — found 3 Dec 2026. Read the categories first.
+    cats = payload.get("categories") if isinstance(payload, dict) else None
+    if isinstance(cats, list) and cats:
+        m = re.match(r"(\d{4})-(\d{2})-(\d{2})", str((cats[-1] or {}).get("value") or ""))
+        if m:
+            return "".join(m.groups())
+
     candidates = []
 
     def _walk(node):

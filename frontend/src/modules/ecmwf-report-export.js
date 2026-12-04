@@ -716,3 +716,6 @@ export async function exportEcmwfReport(key, format) {
     throw e;
   }
 }
+
+// Shared with the Decision Board daily brief (decision-board-brief.js): same page style and file output.
+export { CSS as REPORT_CSS, download, printHtml, wordMhtml, withSize };

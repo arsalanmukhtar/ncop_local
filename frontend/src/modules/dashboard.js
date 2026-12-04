@@ -41,6 +41,7 @@ import SplitCompareControl from "./split-compare-control.js";
 import CropExplorerControl from "./crop-explorer-control.js";
 import { GisExportControl } from "./gis-export-control.js";
 import { FloodModelControl } from "./flood-model-control.js";
+import { DecisionBoardControl } from "./decision-board.js";
 import { NcopAssistantControl } from "./ncop-assistant.js";
 import { initGcopFfdIntegration } from "./gcop-ffd-integration.js";
 import { initFfdHistoryPriming } from "./ffd-stats-modal.js";
@@ -215,6 +216,8 @@ class DashboardManager {
     // the result as a temporary raster overlay (never added to the
     // permanent layer catalog).
     new FloodModelControl(this.#map);
+    // Decision Board — district ranking window + choropleth (decision-board.js).
+    new DecisionBoardControl(this.#map);
     // NCOP Assistant (Phase 1 — RAG Q&A). Standalone rail button + panel,
     // deliberately separate from navigation-panel.js's own "#gee-chat-modal"
     // (GEE Data Assistant, narrowly scoped to Earth Engine layers) so
@@ -647,6 +650,7 @@ function buildUnifiedRightRail() {
     // controls, right after GIS Export. Wrapper div is injected by
     // FloodModelControl in its constructor.
     push(document.querySelector(".custom-flood-model-btn"));
+    push(document.querySelector(".custom-decision-board-btn"));
     // NCOP Assistant has no rail button anymore — its sole entry point is
     // the standalone floating mascot (NcopAssistantControl#renderMascot),
     // which lives outside the rail entirely.
@@ -968,6 +972,8 @@ const RAIL_PANEL_REGISTRY = [
   { id: "geoglows-forecast-panel", kind: "display",
     btn: { id: "geoglowsForecast", activeCls: "active-geoglows"  } },
   { id: "story-modal",             kind: "display" },
+  { id: "decisionBoardModal",      kind: "display",
+    btn: { id: "decisionBoardToggle", activeCls: "active-decision-board" } },
   { id: "ncop-assistant-modal",    kind: "display",
     btn: { id: "ncopAssistantMascot", activeCls: "active-ncop-assistant" } },
   // Note: #news-modal is intentionally NOT in this registry — it's a

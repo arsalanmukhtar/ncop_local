@@ -1,0 +1,270 @@
+"""Tests for situation awareness (situation.py) and the Decision Board's thunderstorm rule.
+
+Small synthetic documents, no network and no Earth Engine. These exist mainly to pin the rules
+that live data cannot exercise on a given day: in December Pakistan has no CAPE worth the name and
+the flood season is closed, so the storm, barrage and runoff paths would otherwise never run in a
+test. They also pin the limits that were got wrong once and must not come back - melt read off
+850 hPa, melt over bright desert, and the same signal filed twice.
+"""
+from datetime import date, timedelta
+from unittest import mock
+
+from django.test import SimpleTestCase
+
+from . import board_method, decision_board as db, situation as st
+
+TODAY = date(2026, 12, 4)
+
+
+def _lead(day_iso):
+    """Stand-in for decision_board._lead: days from TODAY."""
+    if not day_iso:
+        return None
+    return (date.fromisoformat(day_iso[:10]) - TODAY).days
+
+
+def _doc(key, per_day, field="mean", n=2, extra=None):
+    """A district report with one frame a day, each holding `n` district values."""
+    frames, records = [], []
+    for i, vals in enumerate(per_day):
+        day = (TODAY + timedelta(days=i)).isoformat()
+        frames.append({"date": day})
+        rec = {"mean": list(vals), "max": list(vals)}
+        if field == "max":
+            rec["mean"] = [None] * len(vals)
+            rec["max"] = list(vals)
+        records.append(rec)
+    out = {"key": key, "frames": frames, "records": records, "spec": {}}
+    if extra:
+        out.update(extra)
+    return out
+
+
+def _snow_cover(by_elev, elev_mean, modis_to=None):
+    return {"snow_cover": {"elev_bin_m": 500, "by_elev": by_elev, "elev_mean": elev_mean,
+                           "by_district": {k: 50.0 for k in by_elev},
+                           "modis_to": modis_to or (TODAY - timedelta(days=3)).isoformat()}}
+
+
+META = [{"name": "Alpha"}, {"name": "Beta"}]
+
+
+class SnowBelowTests(SimpleTestCase):
+    def test_counts_whole_bands_and_shares_the_one_the_cap_falls_in(self):
+        hist = [0, 0, 100, 100]                      # 1,000-1,500 m and 1,500-2,000 m hold 100 km2 each
+        self.assertEqual(st._snow_below(hist, 500, 1000), 0.0)
+        self.assertEqual(st._snow_below(hist, 500, 1500), 100.0)
+        self.assertEqual(st._snow_below(hist, 500, 1750), 150.0)     # half of the next band
+        self.assertEqual(st._snow_below(hist, 500, 9000), 200.0)
+
+    def test_bad_values_are_skipped_not_fatal(self):
+        self.assertEqual(st._snow_below([None, "x", 50], 500, 9000), 50.0)
+
+
+class MeltTests(SimpleTestCase):
+    """The melt rule, including the three mistakes it must never make again."""
+
+    def _docs(self, t_mean, by_elev, elev_mean, modis_to=None):
+        return {"ecmwf_temp_2m": _doc("ecmwf_temp_2m", [t_mean]),
+                "ecmwf_snowfall": _snow_cover(by_elev, elev_mean, modis_to)}
+
+    def test_warm_air_over_low_snow_melts(self):
+        # District 0: 300 km2 of snow at 1,000-1,500 m, ground averaging 1,500 m, +6 degC.
+        # Freezing level = 1,500 + 6/6.5*1000 = 2,423 m, so all of it is below freezing level.
+        docs = self._docs([6.0, -20.0], {"0": [0, 0, 300]}, {"0": 1500})
+        out = st._melt(docs, None, _lead, META)
+        self.assertEqual(len(out), 1)
+        idx, sig = out[0]
+        self.assertEqual(idx, 0)
+        self.assertEqual(sig["k"], "snowmelt")
+        self.assertIn("300 km²", sig["what"])
+        self.assertIn("2,423 m", sig["why"])
+
+    def test_cold_air_over_high_snow_says_nothing(self):
+        # The Karakoram case: deep cold over snow at 4,000-4,500 m. Reading this off 850 hPa once
+        # produced a thaw here; from the 2 m field it must be silent.
+        docs = self._docs([-14.4, -14.4], {"0": [0] * 8 + [900]}, {"0": 4000})
+        self.assertEqual(st._melt(docs, None, _lead, META), [])
+
+    def test_bright_desert_below_1000_m_is_never_melted(self):
+        # MODIS read 112 km2 of "snow" in Bahawalnagar, a Punjab desert district at about 150 m.
+        docs = self._docs([18.0, 18.0], {"0": [112, 0, 0]}, {"0": 150})
+        self.assertEqual(st._melt(docs, None, _lead, META), [])
+
+    def test_a_stale_snow_map_is_not_melted_at_all(self):
+        old = (TODAY - timedelta(days=st.MELT_SNOW_MAX_AGE_D + 1)).isoformat()
+        docs = self._docs([6.0, -20.0], {"0": [0, 0, 300]}, {"0": 1500}, modis_to=old)
+        self.assertEqual(st._melt(docs, None, _lead, META), [])
+
+    def test_an_ageing_snow_map_lowers_confidence_and_says_so(self):
+        old = (TODAY - timedelta(days=st.MELT_SNOW_FRESH_D + 4)).isoformat()
+        docs = self._docs([6.0, -20.0], {"0": [0, 0, 300]}, {"0": 1500}, modis_to=old)
+        sig = st._melt(docs, None, _lead, META)[0][1]
+        self.assertEqual(sig["conf"], 0.4)
+        self.assertIn("days ago", sig["why"])
+
+    def test_a_sliver_of_snow_is_ignored(self):
+        docs = self._docs([6.0, -20.0], {"0": [0, 0, int(st.MELT_KM2_MIN) - 5]}, {"0": 1500})
+        self.assertEqual(st._melt(docs, None, _lead, META), [])
+
+    def test_one_signal_per_district_not_one_per_day(self):
+        docs = {"ecmwf_temp_2m": _doc("ecmwf_temp_2m", [[6.0, -20.0]] * 5),
+                "ecmwf_snowfall": _snow_cover({"0": [0, 0, 300]}, {"0": 1500})}
+        out = st._melt(docs, None, _lead, META)
+        self.assertEqual([i for i, _ in out], [0])
+        self.assertEqual(out[0][1]["day"], 0, "the earliest melting day should be the one reported")
+
+    def test_glof_sensors_offline_is_reported_without_forecasting_an_outburst(self):
+        flood = {"glof": {"stations": 185, "online": 0, "offline_with_label": 7}}
+        out = st._melt({}, flood, _lead, META)
+        kinds = [s["k"] for _, s in out]
+        self.assertEqual(kinds, ["glof_blind"])
+        self.assertNotIn("outburst", out[0][1]["what"].lower())
+
+
+class MeltFilingTests(SimpleTestCase):
+    """A melt signal names its own district, so it must not also be filed by that name."""
+
+    def test_melt_is_filed_once_per_district(self):
+        docs = {"ecmwf_temp_2m": _doc("ecmwf_temp_2m", [[6.0, -20.0]]),
+                "ecmwf_snowfall": _snow_cover({"0": [0, 0, 300]}, {"0": 1500})}
+        per, national, _ = st.build(docs, None, _lead, META, {"alpha": 0, "beta": 1})
+        self.assertEqual(len(per.get(0, [])), 1)
+        self.assertEqual(national, [])
+
+
+class RunoffTests(SimpleTestCase):
+    def test_runoff_over_the_threshold_is_reported_with_soil_as_context(self):
+        docs = {"ecmwf_runoff": _doc("ecmwf_runoff", [[30.0, 0.0]]),
+                "ecmwf_soil_moisture": _doc("ecmwf_soil_moisture", [[0.45, 0.1]])}
+        out = st._runoff(docs, _lead, META)
+        self.assertEqual(len(out), 1)
+        idx, sig = out[0]
+        self.assertEqual((idx, sig["k"], sig["lvl"]), (0, "runoff", 2))
+        self.assertIn("already wet", sig["why"])
+        self.assertIn("not a river-flow forecast", sig["why"])
+
+    def test_dry_ground_is_said_to_soak_some_up(self):
+        docs = {"ecmwf_runoff": _doc("ecmwf_runoff", [[12.0, 0.0]]),
+                "ecmwf_soil_moisture": _doc("ecmwf_soil_moisture", [[0.08, 0.1]])}
+        sig = st._runoff(docs, _lead, META)[0][1]
+        self.assertEqual(sig["lvl"], 1)
+        self.assertIn("dry", sig["why"])
+
+    def test_small_runoff_is_ignored_and_missing_soil_is_survivable(self):
+        self.assertEqual(st._runoff({"ecmwf_runoff": _doc("ecmwf_runoff", [[1.0, 0.0]])}, _lead, META), [])
+        out = st._runoff({"ecmwf_runoff": _doc("ecmwf_runoff", [[30.0, 0.0]])}, _lead, META)
+        self.assertEqual(len(out), 1)
+
+
+class WaterTests(SimpleTestCase):
+    @staticmethod
+    def _station(**kw):
+        s = {"name": "Guddu", "river": "Indus", "districts": ["Alpha"], "tier": 0,
+             "limits": {"low": 200000}, "q": 20000, "of_low": 0.1, "trend": "steady"}
+        s.update(kw)
+        return {"stations": [s]}
+
+    def test_a_barrage_near_its_low_limit_is_reported(self):
+        out = st._water(self._station(of_low=0.95, q=190000))
+        sigs = [s for _, s in out if s["k"] == "barrage"]
+        self.assertEqual(len(sigs), 1)
+        self.assertEqual(sigs[0]["lvl"], 2, "at 95% of the low limit this should be the higher level")
+
+    def test_a_quiet_barrage_says_nothing(self):
+        self.assertEqual([s for _, s in st._water(self._station()) if s["k"] == "barrage"], [])
+
+    def test_a_site_without_published_limits_is_skipped(self):
+        # 3 of FFD's 25 sites publish no flood limits; NCOP must not invent one.
+        out = st._water(self._station(limits=None, of_low=0.99, q=999999))
+        self.assertEqual([s for _, s in out if s["k"] == "barrage"], [])
+
+    def test_a_reservoir_with_little_freeboard_is_reported(self):
+        flood = {"reservoirs": [{"name": "Mangla", "room_ft": 4.0, "inflow": 50000, "outflow": 40000,
+                                 "inflow_outlook": {"pct": 130}}]}
+        sigs = [s for _, s in st._water(flood) if s["k"] == "reservoir"]
+        self.assertEqual(len(sigs), 1)
+        self.assertEqual(sigs[0]["lvl"], 2, "a rising inflow should raise it")
+
+    def test_a_full_reservoir_is_not_reported(self):
+        flood = {"reservoirs": [{"name": "Tarbela", "room_ft": 80.0, "inflow": 1, "outflow": 1}]}
+        self.assertEqual([s for _, s in st._water(flood) if s["k"] == "reservoir"], [])
+
+
+class StormTests(SimpleTestCase):
+    """CAPE is fuel, not a forecast: the board must need rain alongside it."""
+
+    def _docs(self, cape, rain):
+        return {"ecmwf_cape": _doc("ecmwf_cape", [cape], field="max"),
+                "ecmwf_total_precip": _doc("ecmwf_total_precip", [rain])}
+
+    def _entries(self, cape, rain):
+        out = []
+        with mock.patch.object(db, "_lead", _lead):
+            db._storm(out, self._docs(cape, rain))
+        return out
+
+    def test_instability_with_rain_raises_a_storm(self):
+        out = self._entries([3000.0, 0.0], [20.0, 20.0])
+        self.assertEqual(len(out), 1)
+        i, e = out[0]
+        self.assertEqual((i, e["h"], e["lvl"]), (0, "storm", 2))
+
+    def test_instability_without_rain_raises_nothing(self):
+        self.assertEqual(self._entries([3000.0, 5000.0], [0.0, 1.0]), [])
+
+    def test_rain_without_instability_raises_nothing(self):
+        self.assertEqual(self._entries([50.0, 0.0], [80.0, 80.0]), [])
+
+    def test_storm_is_never_severe_however_large_the_cape(self):
+        # No wind-shear field, so an organised, damaging storm cannot be told from an ordinary one.
+        out = self._entries([25000.0, 0.0], [100.0, 0.0])
+        self.assertEqual(out[0][1]["lvl"], 3)
+        self.assertLess(out[0][1]["lvl"], 4)
+
+    def test_the_days_peak_is_used_across_six_hourly_frames(self):
+        # CAPE frames are 6-hourly, so several share one date; the day's peak must win.
+        day = TODAY.isoformat()
+        cape = {"key": "ecmwf_cape", "spec": {},
+                "frames": [{"date": day}, {"date": day}, {"date": day}],
+                "records": [{"max": [200.0, 0.0]}, {"max": [2600.0, 0.0]}, {"max": [100.0, 0.0]}]}
+        out = []
+        with mock.patch.object(db, "_lead", _lead):
+            db._storm(out, {"ecmwf_cape": cape, "ecmwf_total_precip": _doc("ecmwf_total_precip", [[15.0, 0.0]])})
+        self.assertEqual(out[0][1]["lvl"], 2)
+
+
+class MethodCatalogueTests(SimpleTestCase):
+    """The catalogue is what the room is asked to trust; it must stay complete and in step."""
+
+    def test_every_row_says_what_it_cannot_tell_you_and_cites_something(self):
+        for g in board_method.CATALOG:
+            for r in g["rows"]:
+                for field in ("what", "data", "refresh", "formula", "limits"):
+                    self.assertTrue(str(r.get(field, "")).strip(), f"{r.get('what')}: {field} is empty")
+                self.assertTrue(r.get("cites"), f"{r.get('what')}: no citation")
+
+    def test_the_quoted_thresholds_match_the_code(self):
+        rows = {r["what"]: r for g in board_method.CATALOG for r in g["rows"]}
+        storm = rows["Thunderstorms"]["formula"]
+        for b in db.STORM_CAPE:
+            self.assertIn(f"{b:,}", storm, f"CAPE band {b} is not quoted in the catalogue")
+        self.assertIn(f"{db.STORM_RAIN_MM:.0f} mm", storm)
+        runoff = rows["Water running off the ground"]["formula"]
+        self.assertIn(f"{st.RUNOFF_WATCH_MM:.0f} mm", runoff)
+        self.assertIn(f"{st.RUNOFF_ALERT_MM:.0f} mm", runoff)
+        self.assertIn(f"{st.SOIL_WET}", runoff)
+        self.assertIn(f"{int(db.AREA_SHARE * 100)}%", rows["A district's level for an area hazard"]["formula"])
+        melt = rows["Snowmelt into streams"]["limits"]
+        self.assertIn(f"{st.MELT_MIN_ELEV_M:,}", melt)
+        self.assertIn("6.5 °C/km", rows["Snowmelt into streams"]["formula"])
+
+    def test_every_signal_kind_the_board_can_emit_has_a_label(self):
+        for kind in st.ORDER:
+            self.assertIn(kind, st.KIND_LABEL, kind)
+        for kind in st.KIND_LABEL:
+            self.assertIn(kind, st.ORDER, kind)
+
+    def test_every_hazard_on_the_ladder_explains_how_it_maps(self):
+        for key in db.HAZARDS:
+            self.assertIn(key, db.MAPPINGS, f"{key} has no entry in MAPPINGS")

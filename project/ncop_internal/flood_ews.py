@@ -341,20 +341,31 @@ def catchments(eo, now):
             "gfs_run": eo.get("gfs_run") or (fs.index_day(gi).isoformat() if gi is not None else None), "ecmwf_run": eo.get("ifs_run") or None, "rows": rows}
 
 
+def _pkt(t):
+    """Pakistan-time view of a moment, whether or not it arrived with a zone."""
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).astimezone(fs.PKT)
+
+
 def glof_status(now):
-    """PMD glacier-lake stations. Labels of stations that send no data are not treated as alerts."""
-    import requests
+    """
+    PMD glacier-lake stations, live from PMD's Parameters API (`pmd_params`).
+
+    This used to read the GCOP relay of PMD Monitor, which since before 4 Dec 2026
+    answers with 185 stations whose every reading is null and every station OFFLINE,
+    while 147 of them still carry a stale "WARNING" label. Those labels were never
+    treated as alerts, so glacier lakes were simply unmonitored. `pmd_params` reaches
+    the same sensors - the same PMD Datascape station ids - over a live path, and
+    applies PMD's own 48-hour Inactive rule, so a label with no reading behind it
+    still cannot become an alert.
+    """
+    from . import pmd_params
     try:
-        j = requests.get("http://172.18.7.21:8000/api/pmd/monitor/glof-obs/", timeout=30).json()
-        f = [x["properties"] for x in j.get("features", [])]
+        return pmd_params.glof_status(now)
     except Exception as e:
-        return {"status": "not available", "why": type(e).__name__, "stations": 0}
-    on = [p for p in f if str(p.get("connectivity", "")).upper() == "ONLINE"]
-    al = [p for p in on if str(p.get("alert_label", "")).upper() not in ("NORMAL", "")]
-    return {"status": "valid" if on else "not available", "stations": len(f), "online": len(on),
-            "alerts": [{"name": p["name"], "city": p.get("city"), "label": p["alert_label"]} for p in al][:20],
-            "offline_with_label": sum(1 for p in f if p not in on and str(p.get("alert_label", "")).upper() not in ("NORMAL", "")),
-            "in_season": now.month in GLOF_SEASON}
+        logger.warning("glof_status unavailable: %s", e)
+        return {"status": "not available", "why": f"{type(e).__name__}: {str(e)[:120]}",
+                "stations": 0, "online": 0, "alerts": [], "offline_with_label": 0,
+                "in_season": _pkt(now).month in GLOF_SEASON}
 
 
 def station_rain(now):
@@ -362,6 +373,24 @@ def station_rain(now):
     import requests
     rows, used, seen = [], 0, 0
     limit = now.astimezone(fs.PKT).replace(tzinfo=None) - timedelta(hours=36)
+    names = set()
+    try:                                     # PMD SYNOP rain gauges via WMO GTS (NCOP's live merge, no HTTP hop)
+        from . import pmd_live
+        for f in pmd_live.stations().get("features") or []:
+            p = f["properties"]
+            if p.get("station_type") != "synop":
+                continue
+            seen += 1
+            at = datetime.strptime(p["date_time"], "%Y-%m-%d %H:%M:%S")
+            v = p.get("rain_24h")
+            if at < limit or v is None or not 0 <= float(v) < 700:
+                continue
+            used += 1
+            names.add(str(p["name"]).title())
+            if float(v) > 0:
+                rows.append({"name": str(p["name"]).title(), "mm": float(v)})
+    except Exception:
+        pass
     for url, name, val, when in (("http://172.18.7.21:8000/api/pmd/nwfc/observations/", "name", "rain_24h", lambda p: str(p.get("obs_time") or "")),
                                  ("http://172.18.7.21:8000/get-weather-pmdffd-data/", "name", "rain_daily", lambda p: f"{p.get('rain_daily_date') or ''} {p.get('rain_daily_time') or ''}")):
         try:
@@ -377,7 +406,7 @@ def station_rain(now):
             except ValueError:
                 continue
             v = p.get(val)
-            if at < limit or v is None or not 0 <= float(v) < 700:
+            if at < limit or v is None or not 0 <= float(v) < 700 or str(p[name]).title() in names:
                 continue
             used += 1
             if float(v) > 0:

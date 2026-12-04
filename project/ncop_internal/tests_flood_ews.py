@@ -287,11 +287,34 @@ class LevelTests(SimpleTestCase):
         ds = {d["name"]: d for d in fw.districts(st, {**rain, "status": "stale"}, None, {}, NOW)}
         self.assertEqual(ds["Kech"]["level"], 0)                                   # an old rain outlook raises nothing
 
-    def test_offline_glof_labels_are_not_alerts(self):
-        j = {"features": [{"properties": {"name": "x", "city": "Hunza", "alert_label": "WARNING", "connectivity": "OFFLINE"}}]}
-        with mock.patch("requests.get", return_value=mock.Mock(json=lambda: j)):
-            g = fw.glof_status(NOW)
-        self.assertEqual((g["status"], g["alerts"], g["offline_with_label"]), ("not available", [], 1))
+    def test_a_stale_glof_label_is_not_an_alert(self):
+        """
+        A glacier-lake station that has stopped reporting cannot raise an alert, however
+        PMD last labelled it. This is the rule that keeps the old GCOP relay's 147 stale
+        "WARNING" labels harmless; `glof_status` now reads the live Parameters API, so the
+        rule lives in `pmd_params.classify` and is pinned here through the public call.
+        """
+        from datetime import timedelta as _td, timezone as _tz
+        from . import pmd_params as pp
+        stale = (NOW - _td(hours=72)).astimezone(_tz(_td(hours=5)))             .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        feats = [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [74.9, 36.5]},
+                  "properties": {"stationId": 1, "stationName": "Gulkin_DG_1", "element": "Water Level",
+                                 "value": None, "unit": "m", "stateId": 40, "lastUpdate": stale,
+                                 "crossedThreshold": None}}]
+        pp._S.clear()
+        pp._STATIONS.update(busy=False, at=2.0e9)
+        pp._S["elements"] = {"data": [{"name": "Water Level", "unit": "m", "stationCount": 1}],
+                             "at": 2.0e9, "fail_at": 0.0, "busy": False, "error": None}
+        for el in pp.STATION_ELEMENTS:
+            pp._S[f"latest:{el}"] = {"data": feats if el == "Water Level" else [],
+                                     "at": 2.0e9, "fail_at": 0.0, "busy": False, "error": None}
+        pp._S["network"] = {"data": {}, "at": 2.0e9, "fail_at": 0.0, "busy": False, "error": None}
+        g = fw.glof_status(NOW)
+        self.assertEqual(g["alerts"], [])
+        self.assertEqual(g["online"], 0)
+        self.assertEqual(g["status"], "not available")
+        pp._S.clear()
+        pp._STATIONS.update(busy=False, at=0.0)
 
     def test_every_reach_district_and_station_exists(self):
         self.assertTrue(set(fw.REACH) <= set(fs.IDS))

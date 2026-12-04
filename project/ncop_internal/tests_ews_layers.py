@@ -33,7 +33,9 @@ class CatalogueTests(SimpleTestCase):
             self.assertIn(f"{key}:", JS, key)
 
     def test_slider_layers_are_the_ones_registered_for_the_slider(self):
-        registered = set(re.search(r'for \(const key of \[([^\]]+)\]\) window\[key\]', JS).group(1).replace('"', "").replace(" ", "").split(","))
+        # The list spans several lines now, so strip all whitespace, not just spaces.
+        registered = {k.strip() for k in re.search(r'for \(const key of \[([^\]]+)\]\) window\[key\]', JS)
+                      .group(1).replace('"', "").split(",") if k.strip()}
         registered |= set(re.findall(r'window\.(\w+) = makeLoader\(', JS))
         if "for (const key of CAMS_KEYS) window[key] = makeLoader(key)" in JS:
             registered |= set(re.search(r"export const CAMS_KEYS = \[([^\]]+)\]", JS).group(1).replace('"', "").replace(" ", "").split(","))

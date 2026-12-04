@@ -29,7 +29,7 @@ const PANEL_OF = {
   floodModelToggle: ["floodModelPanel", "visible"],
 };
 // Buttons whose panel opens with inline display (not a class)
-const FLOAT_OF = { geeChat: "gee-chat-modal", geoglowsForecast: "geoglows-forecast-panel", storyBtn: "story-modal" };
+const FLOAT_OF = { geeChat: "gee-chat-modal", geoglowsForecast: "geoglows-forecast-panel", storyBtn: "story-modal", decisionBoardToggle: "decisionBoardModal" };
 // Existing per-module active classes (anything named active / active-* / terrain-active)
 const ACTIVE_CLASS = /(^|\s)(active|active-[a-z0-9-]+|terrain-active)(?=\s|$)/;
 

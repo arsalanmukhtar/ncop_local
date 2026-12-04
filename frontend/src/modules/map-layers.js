@@ -2378,7 +2378,7 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "The PMD Weather Stations layer displays the locations (with daily data) of weather stations managed by the MET Monitoring. This layer is essential for monitoring real-time weather conditions and collecting meteorological data across the country.",
+            "Latest readings from PMD's weather stations: PMD SYNOP reports received over the WMO network (via Ogimet, hourly, with measured rain), airport METARs (NOAA Aviation Weather Center) and PMD flood automatic weather stations. Times are PKT; stations silent for more than 26 hours are left out. Source: /api/pmd/stations-live/.",
           dynamicLegend: {
             title: "PMD Weather Stations",
             entries: [
@@ -2684,7 +2684,7 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "Current conditions + 12-step (~36 h) forecast for major cities from PMD Monitor. Circle color = current temperature. Source: /api/pmd/monitor/city-forecast/.",
+            "Forecast for 50 Pakistani cities in 12-hour steps (08:00 and 20:00 PKT) for up to 6 days, from the latest ECMWF run. Temperatures are corrected to each city's height. Circle colour = temperature in the current step. Source: /api/pmd/city-forecast/.",
           dynamicLegend: {
             title: "Current Temperature (°C)",
             entries: [
@@ -2694,7 +2694,7 @@ export const ncop_menu_items = {
               { swatch: "#f97316", shape: "circle", label: "≈ 32 °C — hot" },
               { swatch: "#ef4444", shape: "circle", label: "≥ 40 °C — extreme" },
             ],
-            note: "Click a city to see the 12-step (~36 h) forecast breakdown.",
+            note: "Click a city to see the forecast in 12-hour steps.",
           },
         },
         nwfc_observations: {
@@ -2789,8 +2789,10 @@ export const ncop_menu_items = {
     // ==========================================================
     "PMD Glaciers & GLOF": {
       toggle: {
+        // PMD's six alert states. These are hazard colours and are never themed.
+        // Taken from PMD's own dashboard (PMD_PARAMETERS_API.md §3).
         pmd_glof_obs: {
-          label: "GLOF Observations",
+          label: "GLOF Stations (live)",
           theme: null,
           source: {
             id: "pmd_glof_obs-source",
@@ -2804,13 +2806,83 @@ export const ncop_menu_items = {
               source: "pmd_glof_obs-source",
               paint: {
                 "circle-color": [
-                  "match", ["to-number", ["coalesce", ["get", "alert_level"], 0]],
-                  60, "#dc2626",
-                  40, "#f97316",
-                  20, "#eab308",
-                  "#22c55e",
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm",    "#dc2626",
+                  "prealarm", "#f97316",
+                  "warning",  "#facc15",
+                  "normal",   "#22c55e",
+                  "error",    "#6b7280",
+                  "#9ca3af",
                 ],
-                "circle-radius": 6,
+                // A station in alert is drawn larger so it reads at national zoom.
+                "circle-radius": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm", 9, "prealarm", 8, "warning", 7, 5,
+                ],
+                // A lake gauge is ringed white; a weather-only site stays dark, so the
+                // dots that can actually see an outburst stand out from the rest.
+                "circle-stroke-color": [
+                  "case", ["==", ["get", "role"], "lake gauge"], "#f8fafc", "#0f172a",
+                ],
+                "circle-stroke-width": [
+                  "case", ["==", ["get", "role"], "lake gauge"], 1.6, 1,
+                ],
+                "circle-opacity": 0.9,
+              },
+            },
+          ],
+          popup: true,
+          information:
+            "Glacial-lake (GLOF) monitoring stations across Pakistan's northern belt, live from PMD's Parameters API. " +
+            "Colour is PMD's own alert state for the station; a white ring marks a station with a lake gauge on it " +
+            "(water level, discharge or an on-site alarm button) as opposed to a weather-only site. " +
+            "A station that has sent nothing for more than 48 hours is Inactive and shown grey whatever state PMD last " +
+            "stamped on it, and a reading outside what the sensor can physically measure is shown as Error, not an alert — " +
+            "on 4 Dec 2026 one gauge reported 2,147,483.647 m of water, which is the sensor's fault value, not a flood. " +
+            "Only water level, discharge and the alarm button set a station's state: PMD also puts alarm bands on battery " +
+            "voltage and air temperature, and a flat battery is not a flood. Readings refresh every 10 minutes upstream. " +
+            "Source: /api/pmd/glof/stations/. This replaces the GCOP relay of PMD Monitor, which returns every reading " +
+            "empty while 147 of its 185 stations still show an out-of-date 'WARNING'.",
+          dynamicLegend: {
+            title: "PMD station alert state",
+            entries: [
+              { swatch: "#22c55e", shape: "circle", label: "Normal — reporting, inside its bands" },
+              { swatch: "#facc15", shape: "circle", label: "Warning — PMD state 40–69" },
+              { swatch: "#f97316", shape: "circle", label: "Pre-alarm — PMD state 70–89" },
+              { swatch: "#dc2626", shape: "circle", label: "Alarm — PMD state 90 or above" },
+              { swatch: "#6b7280", shape: "circle", label: "Error — sensor fault; raises nothing" },
+              { swatch: "#9ca3af", shape: "circle", label: "Inactive — silent over 48 hours" },
+            ],
+            note: "PMD's own classification of its own gauge. One gauge speaks for one valley: a lake can burst above a gauge that never sees it coming.",
+          },
+        },
+        pmd_glof_params: {
+          label: "Station Readings by Parameter",
+          theme: null,
+          source: {
+            id: "pmd_glof_params-source",
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          },
+          layers: [
+            {
+              id: "pmd_glof_params-circle",
+              type: "circle",
+              source: "pmd_glof_params-source",
+              paint: {
+                "circle-color": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm",    "#dc2626",
+                  "prealarm", "#f97316",
+                  "warning",  "#facc15",
+                  "normal",   "#22c55e",
+                  "error",    "#6b7280",
+                  "#9ca3af",
+                ],
+                "circle-radius": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm", 9, "prealarm", 8, "warning", 7, 5,
+                ],
                 "circle-stroke-color": "#0f172a",
                 "circle-stroke-width": 1,
                 "circle-opacity": 0.9,
@@ -2819,16 +2891,24 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "GLOF (Glacial Lake Outburst Flood) monitoring stations across Pakistan's northern belt. Circle color = alert level (green normal, yellow watch, orange warning, red emergency). Source: /api/pmd/monitor/glof-obs/.",
+            "One PMD station parameter at a time, for every station that reports it — water level by default. " +
+            "Each dot carries that parameter's current value, its unit, PMD's alert state for it and how long ago it " +
+            "was read; the popup also names the alarm band PMD's own threshold puts the value in, where PMD gives one. " +
+            "PMD publishes 42 parameters (stage, discharge, rain, snow depth, air and water temperature, wind, humidity, " +
+            "solar radiation, battery health and more); pick another with /api/pmd/glof/parameter/?element=<name>, and read " +
+            "the series behind any station with /api/pmd/glof/trend/. Silent stations are kept and shown grey rather than " +
+            "dropped, so it is visible which sensors are down. Source: /api/pmd/glof/parameter/.",
           dynamicLegend: {
-            title: "GLOF Alert Level",
+            title: "Alert state for the chosen parameter",
             entries: [
-              { swatch: "#22c55e", shape: "circle", label: "Normal (0) — no anomaly" },
-              { swatch: "#eab308", shape: "circle", label: "Watch (20) — elevated risk" },
-              { swatch: "#f97316", shape: "circle", label: "Warning (40) — imminent threat" },
-              { swatch: "#dc2626", shape: "circle", label: "Emergency (60) — outburst possible" },
+              { swatch: "#22c55e", shape: "circle", label: "Normal — inside its bands" },
+              { swatch: "#facc15", shape: "circle", label: "Warning — PMD state 40–69" },
+              { swatch: "#f97316", shape: "circle", label: "Pre-alarm — PMD state 70–89" },
+              { swatch: "#dc2626", shape: "circle", label: "Alarm — PMD state 90 or above" },
+              { swatch: "#6b7280", shape: "circle", label: "Error — reading unusable" },
+              { swatch: "#9ca3af", shape: "circle", label: "Inactive — silent over 48 hours" },
             ],
-            note: "Alert level is a numeric flag from the ARG / AWS / DG / WL-R station telemetry.",
+            note: "The state is PMD's for that one parameter, so a station can be Normal here and in alert on another parameter.",
           },
         },
         pmd_glacier_lakes: {

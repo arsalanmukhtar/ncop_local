@@ -1,0 +1,390 @@
+"""Tests for the Decision Board (decision_board.py) - small synthetic inputs, no network."""
+from datetime import date
+from unittest import mock
+
+import numpy as np
+from django.test import SimpleTestCase
+
+from . import decision_board as db
+
+TODAY = date(2026, 12, 2)
+
+
+def _raster():
+    """Two districts side by side on a 10 x 10 grid: district 0 is lon 70.0-70.45, district 1 is lon 70.5-70.95."""
+    lon, lat = np.meshgrid(np.arange(10) * 0.1 + 70.0, np.arange(10) * 0.1 + 30.0)
+    lon, lat = lon.ravel(), lat.ravel()
+    d = (lon >= 70.45).astype(np.int32)
+    return {"lon": lon, "lat": lat, "d": d, "counts": np.bincount(d, minlength=2), "n": 2}
+
+
+def _box(x0, y0, x1, y1):
+    return {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+def _warn(level, model, run, day, box, element="Gale"):
+    return {"type": "Feature", "geometry": _box(*box),
+            "properties": {"level": level, "model": model, "data_time": run, "forecast_time": day,
+                           "element_label": element, "warning_status": "1", "message": "test"}}
+
+
+WEST = (69.95, 29.95, 70.42, 31.0)          # covers all of district 0, nothing of district 1
+SLIVER = (70.85, 29.95, 70.92, 30.05)       # one pixel of district 1 (2% of it)
+
+
+@mock.patch.object(db, "_today", lambda: TODAY)
+@mock.patch.object(db.dr, "raster", _raster)
+class PmdReduceTests(SimpleTestCase):
+    def test_only_latest_run_of_each_model_counts(self):
+        fc = {"features": [
+            _warn("red", "GRAPES", "2026-12-01T00:00:00", "2026-12-03T00:00:00", WEST),      # superseded run
+            _warn("yellow", "GRAPES", "2026-12-02T00:00:00", "2026-12-03T00:00:00", WEST),   # latest run
+        ]}
+        out, used = db._pmd_reduce(fc)
+        self.assertEqual(used, 1)
+        self.assertEqual([it[0] for it in out[0]], [2])
+        self.assertEqual(out[0][0][5], "GRAPES")
+
+    def test_each_model_keeps_its_own_latest_run(self):
+        fc = {"features": [
+            _warn("orange", "WRFPRS", "2026-12-01T00:00:00", "2026-12-03T00:00:00", WEST),
+            _warn("yellow", "GRAPES", "2026-12-02T00:00:00", "2026-12-03T00:00:00", WEST),
+        ]}
+        out, used = db._pmd_reduce(fc)
+        self.assertEqual(used, 2)
+        # same element and day from two models: one entry, the higher level
+        self.assertEqual([(it[0], it[5]) for it in out[0]], [(3, "WRFPRS")])
+
+    def test_past_days_dropped(self):
+        fc = {"features": [_warn("red", "GDFS", "2026-12-02T00:00:00", "2026-12-01T00:00:00", WEST)]}
+        out, used = db._pmd_reduce(fc)
+        self.assertEqual((out, used), ({}, 0))
+
+    def test_small_overlap_below_area_share_ignored(self):
+        fc = {"features": [_warn("red", "GDFS", "2026-12-02T00:00:00", "2026-12-02T00:00:00", SLIVER)]}
+        out, _ = db._pmd_reduce(fc)
+        self.assertNotIn(1, out)
+
+    def test_inactive_and_unknown_colours_ignored(self):
+        a = _warn("red", "GDFS", "2026-12-02T00:00:00", "2026-12-02T00:00:00", WEST)
+        a["properties"]["warning_status"] = "0"
+        b = _warn("purple", "GDFS", "2026-12-02T00:00:00", "2026-12-02T00:00:00", WEST)
+        out, used = db._pmd_reduce({"features": [a, b]})
+        self.assertEqual((out, used), ({}, 0))
+
+
+class BoardScheduleTests(SimpleTestCase):
+    def _run(self, doc, age):
+        state = {**db._STATE, "doc": doc, "at": db.time.time() - age, "building": False, "error": None}
+        with mock.patch.dict(db._STATE, state), mock.patch.object(db.threading, "Thread") as T:
+            code, _ = db.board()
+        return code, T.called
+
+    def test_fresh_board_not_rebuilt(self):
+        self.assertEqual(self._run({"sources": [{"state": "ok"}]}, 120), (200, False))
+
+    def test_board_with_preparing_source_rebuilt_after_a_minute(self):
+        self.assertEqual(self._run({"sources": [{"state": "preparing"}]}, 90), (200, True))
+
+    def test_first_request_is_202_and_starts_build(self):
+        state = {**db._STATE, "doc": None, "at": 0, "building": False, "error": None}
+        with mock.patch.dict(db._STATE, state), mock.patch.object(db.threading, "Thread") as T:
+            code, _ = db.board()
+        self.assertEqual(code, 202)
+        self.assertTrue(T.called)
+
+
+# ------------------------------------------------------------------ LHASA2 per district
+from . import lhasa2_districts as l2
+
+
+class Lhasa2SummaryTests(SimpleTestCase):
+    def _mosaic(self):
+        """A 4 x 4 EPSG:3857 mosaic over lon 70-70.4: left half 90 %, right half 0 %, one no-data pixel."""
+        x0 = np.radians(70.0) * 6378137.0
+        y0 = np.log(np.tan(np.pi / 4 + np.radians(30.4) / 2)) * 6378137.0
+        px = (np.radians(70.4) * 6378137.0 - x0) / 4
+        cl = np.zeros((4, 4), np.uint8)
+        cl[:, :2] = 90
+        cl[0, 3] = 255
+        return cl, (x0, px, 0, y0, 0, -px)
+
+    def test_shares_per_district(self):
+        cl, gt = self._mosaic()
+        lon = np.array([70.05, 70.15, 70.25, 70.35])
+        lat = np.full(4, 30.2)
+        per = l2.summarise(cl, gt, lon, lat, np.array([0, 0, 1, 1]), 2)
+        self.assertEqual(per[0]["elevated"], 1.0)
+        self.assertEqual(per[0]["high"], 1.0)
+        self.assertEqual(per[1]["max"], 0)
+        self.assertEqual(l2.level_of(per[0], 0.1), 2)
+        self.assertEqual(l2.level_of(per[1], 0.1), 0)
+
+    def test_old_nowcast_is_not_fetched(self):
+        with mock.patch.object(l2, "_latest_time", return_value="20261114"), \
+             mock.patch.object(l2, "age_days", return_value=19), \
+             mock.patch.object(l2.threading, "Thread") as T:
+            state, doc = l2.districts()
+        self.assertEqual(state, "stale")
+        self.assertFalse(T.called)                    # no tile download for a nowcast too old to use
+
+
+class Lhasa2BoardTests(SimpleTestCase):
+    def _run(self, per, date_age=0):
+        entries = [(0, {"h": "landslide", "lvl": 2, "day": 0, "conf": 0.7}), (1, {"h": "landslide", "lvl": 2, "day": 0, "conf": 0.7})]
+        status = []
+        with mock.patch.object(l2, "districts", return_value=("ok", {"date": "20261203", "districts": per})), \
+             mock.patch.object(l2, "age_days", return_value=date_age):
+            db._lhasa2(entries, status)
+        return entries, status
+
+    def test_agreement_raises_and_silence_lowers_confidence(self):
+        entries, status = self._run({"0": {"elevated": 0.3, "high": 0.0, "max": 60, "n": 10},
+                                     "1": {"elevated": 0.0, "high": 0.0, "max": 5, "n": 10}})
+        self.assertEqual(entries[0][1]["conf"], 0.85)
+        self.assertIn("agrees", entries[0][1]["note"])
+        self.assertLess(entries[1][1]["conf"], 0.7)                     # 0.7 x 0.85, rounded
+        own = [e for i, e in entries if e.get("src", "").startswith("NASA LHASA2")]
+        self.assertEqual([(e["lvl"], e["conf"]) for e in own], [(1, 0.6)])       # Watch at most here, low confidence
+        self.assertEqual(status[0]["state"], "ok")
+
+    def test_old_nowcast_not_used(self):
+        entries, status = self._run({"0": {"elevated": 0.9, "high": 0.9, "max": 90, "n": 10}}, date_age=19)
+        self.assertEqual([e["conf"] for _, e in entries], [0.7, 0.7])
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(status[0]["state"], "stale")
+        self.assertIn("not used", status[0]["detail"])
+
+
+# ------------------------------------------------------------------ air pollution
+@mock.patch.object(db, "_today", lambda: TODAY)
+class AirTests(SimpleTestCase):
+    SNAP = {"generated_at": "2026-12-02T10:00:00Z",
+            "observed": {"dates": ["2026-12-01", "2026-12-02"], "cities": [
+                {"city": "Lahore", "lon": 74.3, "lat": 31.5, "confidence": "high", "n_stations": 9,
+                 "series": [None, {"aqi": 260, "pm25": 210.0}]}]},
+            "forecast": {"today": "2026-12-02", "cities": [
+                {"city": "Lahore", "lon": 74.3, "lat": 31.5, "days": [{"lead": 1, "category": "hazardous", "pm25": 330.0, "lo": 300, "hi": 500}]}]}}
+    HAW = {"frames": [{"date": "2026-12-02"}], "records": [{"level": [5, 3], "mean": [400.0, 80.0]}]}
+
+    def _run(self, snap=SNAP, age=600):
+        entries, status = [], []
+        with mock.patch.object(db, "_aq_snapshot", return_value=(snap, age)), \
+             mock.patch.object(db, "_district_of_point", return_value=0), \
+             mock.patch.object(db, "_aq_refresh") as refresh:          # never start a real Air Quality Watch refresh
+            db._air(entries, status, self.HAW)
+        self.refreshed = refresh.called
+        return entries, status
+
+    def test_watch_city_replaces_beta_grid(self):
+        entries, status = self._run()
+        d0 = [e for i, e in entries if i == 0]
+        self.assertEqual({(e["day"], e["lvl"]) for e in d0}, {(0, 3), (1, 4)})
+        self.assertTrue(all("National Air Quality Watch" in e["src"] for e in d0))
+        d1 = [e for i, e in entries if i == 1]                   # no Watch city: beta grid, low confidence
+        self.assertEqual([(e["lvl"], e["conf"], e.get("beta")) for e in d1], [(2, 0.5, True)])
+        self.assertEqual(status[0]["state"], "ok")
+        self.assertFalse(self.refreshed)
+
+    def test_old_snapshot_is_stale_with_lower_confidence(self):
+        entries, status = self._run(age=10 * 3600)
+        self.assertEqual(status[0]["state"], "stale")
+        self.assertTrue(self.refreshed)
+        today = [e for i, e in entries if i == 0 and e["day"] == 0][0]
+        self.assertAlmostEqual(today["conf"], 0.95 * 0.7, places=2)
+
+
+class EtagTests(SimpleTestCase):
+    def test_unchanged_board_answers_304(self):
+        from django.test import RequestFactory
+        body = {"generated_at": "2026-12-03T05:00:00+00:00", "districts": []}
+        with mock.patch.object(db, "board", return_value=(200, body)):
+            r1 = db.DecisionBoardView.as_view()(RequestFactory().get("/api/decision-board/"))
+            r2 = db.DecisionBoardView.as_view()(RequestFactory().get("/api/decision-board/", HTTP_IF_NONE_MATCH=r1["ETag"]))
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 304)
+        self.assertEqual(r2.content, b"")
+
+
+# ------------------------------------------------------------------ other models, drought, stations
+from . import drought_districts as ddr
+from . import model_consensus as mc
+
+
+@mock.patch.object(db, "_today", lambda: TODAY)
+class ModelsTests(SimpleTestCase):
+    """District 0: ECMWF Warning (3). District 1: ECMWF quiet (0)."""
+    def _run(self, levels, ecmwf=(3, 0)):
+        day = TODAY.isoformat()
+        tp = {"frames": [{"date": day}], "records": [{"level": list(ecmwf)}]}
+        docs = {k: {"run": "r", "dates": {day: {"level": lv, "mean": [0, 0]}}} for k, lv in levels.items()}
+        entries = [(0, {"h": "rain", "lvl": 3, "day": 0, "src": "ECMWF IFS", "conf": 0.8, "v": "x"})]
+        status = []
+        with mock.patch.object(db.dr, "report", return_value=(200, tp)), \
+             mock.patch.object(db.dr, "raster", lambda: {"n": 2}), \
+             mock.patch.object(mc, "gefs", return_value=("ok", docs["gefs"])), \
+             mock.patch.object(mc, "get", side_effect=lambda k: ("ok", docs[k])):
+            db._models(entries, status)
+        return entries, status
+
+    def test_agreement_raises_disagreement_lowers(self):
+        up, _ = self._run({"gefs": [2, 0], "gdps": [3, 0], "wrf": [4, 0]})
+        down, _ = self._run({"gefs": [0, 0], "gdps": [0, 0], "wrf": [3, 0]})
+        self.assertGreater(up[0][1]["conf"], 0.8)
+        self.assertLess(down[0][1]["conf"], 0.8)
+        self.assertIn("(does not)", down[0][1]["note"])
+
+    def test_two_models_needed_when_ecmwf_quiet(self):
+        one, _ = self._run({"gefs": [0, 0], "gdps": [3, 3], "wrf": [3, 0]})
+        two, _ = self._run({"gefs": [0, 2], "gdps": [3, 3], "wrf": [3, 0]})
+        self.assertEqual([e for i, e in one if i == 1], [])
+        added = [e for i, e in two if i == 1]
+        self.assertEqual([(e["lvl"], e["conf"]) for e in added], [(2, 0.55)])    # the lower of the two highest, low confidence
+
+    def test_no_model_entry_without_ecmwf(self):
+        day = TODAY.isoformat()
+        entries, status = [], []
+        docs = {"run": "r", "dates": {day: {"level": [3, 3], "mean": [0, 0]}}}
+        with mock.patch.object(db.dr, "report", return_value=(202, {})), mock.patch.object(db.dr, "raster", lambda: {"n": 2}), \
+             mock.patch.object(mc, "gefs", return_value=("ok", docs)), mock.patch.object(mc, "get", return_value=("ok", docs)):
+            db._models(entries, status)
+        self.assertEqual(entries, [])
+
+
+class DroughtLevelTests(SimpleTestCase):
+    def test_convergence_of_evidence(self):
+        self.assertEqual(ddr.level_of(60, None), 1)        # rain deficit alone
+        self.assertEqual(ddr.level_of(60, 0.3), 2)         # plus vegetation stress
+        self.assertEqual(ddr.level_of(30, 0.15), 3)        # both severe
+        self.assertEqual(ddr.level_of(110, 0.05), 0)       # vegetation stress without a rain deficit is not drought
+        self.assertEqual(ddr.level_of(None, 0.05), 0)
+
+
+class StationTests(SimpleTestCase):
+    def _feed(self, minutes_ago, warn="red"):
+        t = (db.datetime.now(db.PKT).replace(tzinfo=None) - db.timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M:%S")
+        return {"features": [{"geometry": {"coordinates": [70.0, 30.0]},
+                              "properties": {"name": "X", "date_time": t, "warn_vis": warn, "rain_24h": 60.0}}]}
+
+    def _run(self, minutes_ago):
+        entries, status = [], []
+        from . import pmd_live
+        with mock.patch.object(pmd_live, "stations", return_value=self._feed(minutes_ago)),                 mock.patch.object(db, "_district_of_point", return_value=0):
+            db._stations(entries, status)
+        return entries, status
+
+    def test_fresh_station_counts(self):
+        entries, status = self._run(30)
+        self.assertEqual(sorted((e["h"], e["lvl"]) for _, e in entries), [("pmd", 4), ("rain", 3)])
+        # The weather stations are the only source this lane reports. The glacier-lake
+        # gauges are their own lane now (`db._glof`), covered in tests_pmd_params.
+        self.assertEqual([r["id"] for r in status], ["stations"])
+        self.assertEqual(status[0]["state"], "ok")
+
+    def test_old_station_ignored(self):
+        entries, status = self._run(6 * 60)
+        self.assertEqual(entries, [])
+        self.assertEqual(status[0]["state"], "check")
+
+
+class SynopDecodeTests(SimpleTestCase):
+    def test_real_pakistani_report(self):
+        from datetime import datetime, timezone
+        from . import pmd_live
+        when = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
+        d = pmd_live.decode_synop("AAXX 03034 41506 22640 80000 10100 20062 38583 48580 8452/ 333 20023 60007 70000 84640 85460==", when)
+        self.assertEqual((d["temperature"], d["dew_point"], d["pressure"], d["msl_pressure"]), (10.0, 6.2, 858.3, None))   # 48580 = 850 hPa height, not MSL
+        self.assertEqual((d["visibility"], d["wind_speed"], d["min_temperature"], d["rain_24h"]), (4.0, 0.0, 2.3, 0.0))
+        self.assertEqual(d["humidity"], 77)
+
+    def test_rain_groups_and_knots(self):
+        from datetime import datetime, timezone
+        from . import pmd_live
+        when = datetime(2026, 12, 3, 3, tzinfo=timezone.utc)
+        d = pmd_live.decode_synop("AAXX 03034 41571 02960 82710 11021 20150 30050 40105 60124 76162 333 10255 70456=", when)
+        self.assertEqual(d["temperature"], -2.1)
+        self.assertEqual((d["wind_direction"], d["wind_speed"]), (270, 5.1))      # 10 kt
+        self.assertEqual(d["rain"], [(24, 12.0)])
+        self.assertEqual((d["rain_24h"], d["max_temperature"], d["weather"]), (45.6, 25.5, "Rain"))
+        self.assertIsNone(pmd_live.decode_synop("AAXX 03034 41571 NIL=", when))
+
+    def test_city_forecast_windows_start_at_08_and_20_pkt(self):
+        from datetime import datetime, timezone
+        from . import pmd_live
+        run = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+        w = pmd_live._windows(run, datetime(2026, 12, 3, 7, tzinfo=timezone.utc))
+        self.assertEqual([(t.hour, a, b) for t, a, b in w[:2]], [(3, 15, 27), (15, 27, 39)])
+        self.assertTrue(all(b <= 144 for _, _, b in w))
+
+
+class OsmRoadTests(SimpleTestCase):
+    def test_unpaved_classification(self):
+        from . import osm_roads as osm
+        self.assertTrue(osm._is_unpaved("unpaved", "residential"))
+        self.assertTrue(osm._is_unpaved("gravel", "tertiary"))
+        self.assertTrue(osm._is_unpaved("", "track"))              # a track with no surface tag
+        self.assertFalse(osm._is_unpaved("", "residential"))       # unknown surface is not assumed unpaved
+        self.assertFalse(osm._is_unpaved("asphalt", "track"))      # an explicit tag always wins
+
+    def test_segment_length_and_densification(self):
+        from . import osm_roads as osm
+        lon, lat, km = osm._segments([(70.0, 30.0), (70.0, 30.09)])   # ~10 km due north
+        self.assertAlmostEqual(float(km.sum()), 9.95, places=1)
+        self.assertEqual(len(km), 40)                              # 10 km at a 0.25 km step
+        self.assertAlmostEqual(float(lat[0]), 30.001125, places=5)  # first sample at the step's midpoint
+        self.assertIsNone(osm._segments([(70.0, 30.0)]))
+
+    def test_tag_parsing(self):
+        from . import osm_roads as osm
+        tags = dict(osm._TAG.findall('"surface"=>"unpaved","bridge"=>"yes","lanes"=>"2"'))
+        self.assertEqual(tags, {"surface": "unpaved", "bridge": "yes"})
+
+
+class InfraTests(SimpleTestCase):
+    def test_only_non_zero_classes_are_sent(self):
+        rec = {"exposed": {"roads_km": {"3": 12.4}, "roads_unpaved_km": {"3": 0.0},
+                           "schools": {"3": 7.2}, "population": {"3": 5000}}}
+        self.assertEqual(db._infra(rec, 3), {"roads_km": 12, "schools": 7})
+        self.assertIsNone(db._infra({"exposed": {}}, 3))
+        self.assertIsNone(db._infra({}, 3))
+
+
+class SummariseTests(SimpleTestCase):
+    def test_level_needs_ten_percent_of_district(self):
+        arr = np.zeros((10, 10), np.float32)
+        arr[0, 0] = 120                                    # one pixel of 100 in district 0
+        arr[:, 5:] = 30                                    # half of district 1
+        gt = (70.0, 0.1, 0, 31.0, 0, -0.1)
+        lon, lat = np.meshgrid(np.arange(10) * 0.1 + 70.05, 31.0 - (np.arange(10) * 0.1 + 0.05))
+        lon, lat = lon.ravel(), lat.ravel()
+        d = (lon > 70.5).astype(np.int64)
+        level, mean = mc.summarise(arr, lon, lat, d, 2, mc._sampler_lonlat(arr, gt))
+        self.assertEqual(level.tolist(), [0, 2])           # 120 mm on 2% of district 0 does not count; 30 mm on 100% of district 1 -> 25-50 band
+
+
+# ------------------------------------------------------------------ MHVRA scoring
+from . import mhvra as mh
+
+
+class MhvraScoringTests(SimpleTestCase):
+    def test_inform_hazard_aggregation_between_mean_and_max(self):
+        h = mh.combine_hazards([[8.0], [2.0]])[0]
+        self.assertGreater(h, 5.0)                          # above the plain mean ...
+        self.assertLess(h, 8.0)                             # ... below the worst single hazard
+        self.assertAlmostEqual(mh.combine_hazards([[0.0], [0.0]])[0], 0.0)
+
+    def test_risk_is_geometric_mean_with_floor_and_quintile_classes(self):
+        self.assertAlmostEqual(float(mh.risk_of(8, 1, 8)), 4.0)
+        self.assertGreater(float(mh.risk_of(8, 0, 8)), 0)                 # one zero dimension does not erase the risk
+        doc = mh.classify({"districts": {str(i): {"he": i, "v": i, "lcc": i} for i in range(1, 11)}})
+        self.assertEqual([doc["districts"][str(i)]["class"] for i in (1, 3, 5, 7, 10)], ["Very low", "Low", "Medium", "High", "Very high"])
+
+    def test_scales_are_clipped(self):
+        self.assertEqual(mh.scale([-5, 50, 500], 0, 100).tolist(), [0, 5, 10])
+        self.assertAlmostEqual(float(mh.scale(1e3, 1e3, 2e6, log=True)), 0.0)
+
+    def test_not_built_is_reported_not_built(self):
+        with mock.patch.object(mh.os.path, "getmtime", side_effect=OSError):
+            state, doc = mh.districts()
+        self.assertEqual(state, "unavailable")
+        self.assertIn("build_mhvra", doc["error"])

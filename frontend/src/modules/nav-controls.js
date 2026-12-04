@@ -307,9 +307,19 @@ const TOUR_STEPS = [
     targetValue: "Flood Monitoring",
   },
   {
-    title: "PMD Glaciers & GLOF",
+    title: "PMD Glaciers & GLOF — now live",
     content:
-      "Pakistan Meteorological Department glacier and Glacial Lake Outburst Flood (GLOF) products: Glacier Lake Inventory, GLOF Observations, and glacier-related monitoring layers — each with dynamic legends explaining what the colours and swatches mean.",
+      "Pakistan Meteorological Department glacier-lake monitoring. GLOF Stations (live) reads PMD’s Parameters API directly: on 4 December 2026, 178 of 251 stations had reported within 48 hours and 67 of 101 water-level gauges were current. Until now this layer read a relay that returned every reading empty while 147 of its 185 stations still showed an out-of-date “WARNING” — so the lakes were in practice unwatched. Colour is PMD’s own alert state (Normal, Warning, Pre-alarm, Alarm, Error, Inactive) and a white ring marks the stations that actually carry a lake gauge rather than weather-only sites. Three guards stop false alarms: only water level, discharge and the on-site alarm button can raise a level (PMD bands battery voltage too, and a flat battery is not a flood); a reading the sensor cannot physically produce becomes Error; and 48 hours of silence is Inactive whatever PMD last stamped on the station. Silent stations stay on the map in grey so you can see which sensors are down. The static Glacier Lake Inventory (2018–21) complements this — it tells you which lakes sit above a gauge.",
+    position: "right",
+    action: "openSidebarSubcategory",
+    actionValue: "PMD Glaciers & GLOF",
+    targetResolver: "subcategoryHeaderByTitle",
+    targetValue: "PMD Glaciers & GLOF",
+  },
+  {
+    title: "Station Readings by Parameter — new",
+    content:
+      "PMD publishes 42 parameters from this network — stage, discharge, rain, snow depth, air and water temperature, wind, humidity, solar radiation and station health. This layer shows one of them at a time across every station that reports it, water level by default, coloured by PMD’s alert state for that one parameter. Click any station and the popup gives its readings with the age of each, PMD’s own threshold band where it publishes one, and a 7-day trend chart of the reading that matters, drawn from the station’s raw series. A gauge reports a surge that has already started, so it buys the hours the water needs to travel downstream — it is not a forecast, and it speaks for its own valley only.",
     position: "right",
     action: "openSidebarSubcategory",
     actionValue: "PMD Glaciers & GLOF",
@@ -594,6 +604,34 @@ const TOUR_STEPS = [
     position: "left",
   },
   {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — who needs attention first",
+    content:
+      "The Decision Board answers one question: which districts need attention over the next 7 days. It reads 18 sources on the server and puts every one of them on a single 0–4 ladder — Normal, Watch, Advisory, Warning, Severe — so a rainfall forecast, an air-quality reading and a food-security alert can be compared on the same scale. Each district card names the hazard, the level, what was actually measured or forecast, how confident NCOP is, who and what is exposed, and where the number came from. Rain and snow from ECMWF are cross-checked against PMD’s own WRF model, Canada’s GDPS and NOAA’s GEFS: where they agree confidence goes up, where they disagree it goes down, and no other model can raise a district on its own. Switch the map to colour districts by level for any day of the window, or by risk class, and export the whole briefing as PDF, Word or CSV.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — risk, exposure and infrastructure",
+    content:
+      "Every district also carries a risk profile built the way INFORM and NDMA’s own MHVRA build one: hazard and exposure (river floods, earthquakes, landslides, drought, heat), vulnerability (poverty, young children and older people, how rural it is) and lack of coping capacity (travel time to a city, health facilities, schools, roads). The priority order is scaled by the last two, so the same storm ranks higher where people are poorer and further from help. Open a card’s Risk profile to see the exposure in plain numbers — people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements in the affected area. Background lanes such as food security and drought are listed but kept out of the ranking until you ask for them.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — what the weather will actually do",
+    content:
+      "Beyond levels, the board works out the knock-on effects: which road is blocked by snow and between which two places, where landslides reach a highway, which barrage is nearing the Flood Forecasting Division's own published limit, how much of the day's rain will run off instead of soaking in, and how much lying snow has risen above the freezing level. None of it costs an extra data fetch — it is composed from forecasts and Watches the board already holds. It is equally explicit about what it will not say: no glacial-lake outburst is ever forecast while the GLOF sensors are offline, and snowmelt is read from the forecast's 2 m temperature rather than the 850 hPa level, which lies below the ground over the Karakoram and once showed a false thaw there.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — every number, and where it came from",
+    content:
+      "While the board loads it shows the checklist it is working through — grid and exposure, ECMWF, the cross-check models, the Watches, PMD warnings — ticking off one source at a time, so you can see which one is slow and which came back stale. Once open, the Data & literature tab lists all 29 datasets and calculations behind the board with the 65 published references behind them: what is measured, from which dataset, by what rule, where that rule was published, and what the number cannot tell you. Rules NCOP set itself are labelled as such rather than dressed up with a citation, and the 0–4 ladder is an NCOP proposal that NDMA has not yet approved.",
+    position: "left",
+  },
+  {
     target: "#zoomIn",
     title: "Zoom In",
     content:
@@ -636,7 +674,7 @@ const TOUR_STEPS = [
     target: "#ncopTourToggle",
     title: "That's the full tour",
     content:
-      "You now know every category, every rail button, and every new feature — including Split Compare View, Weather Report, dynamic legends, PMD Warnings hazard filter, NWFC HTML weather markers, the Geology + Seismology + expanded Hydrological Layers, the Agriculture Monitoring accordion (IPC/CH Food Security + PBS Crop Production choropleths with 121-crop filter and the 6-tab Crop Explorer modal), the PMD Forecast subcategory with nine authenticated WRFPRS/GDFS forecast rasters (precipitation, temperature, cloud cover, humidity, and 24h extreme highs/lows), each with its own colour ramp, unit-aware legend, and live current-timestep display in the slider, the NCOP Assistant — the animated bot that can answer questions, navigate you anywhere, and describe what's live on your map, the Story panel's five cinematic briefings with English ⇄ Urdu narration (including the new Food Security & Agriculture Watch), the NOAA GEFS 35-day outlook with its district table, confidence badges and outlook report, IWMI flood forecasting, Hawanama air quality, and the Landslide tab of the early-warning panel. Click this graduation-cap icon any time to restart the tour.",
+      "You now know every category, every rail button, and every new feature — including the Decision Board (18 sources on one 0–4 ladder, multi-model agreement, district risk profiles and exportable briefings), the rebuilt PMD station and city-forecast layers (PMD’s own SYNOP reports off the WMO network plus airport METARs, and a 50-city forecast in 12-hour steps from the latest ECMWF run, corrected to each city’s height), Split Compare View, Weather Report, dynamic legends, PMD Warnings hazard filter, NWFC HTML weather markers, the Geology + Seismology + expanded Hydrological Layers, the Agriculture Monitoring accordion (IPC/CH Food Security + PBS Crop Production choropleths with 121-crop filter and the 6-tab Crop Explorer modal), the PMD Forecast subcategory with nine authenticated WRFPRS/GDFS forecast rasters (precipitation, temperature, cloud cover, humidity, and 24h extreme highs/lows), each with its own colour ramp, unit-aware legend, and live current-timestep display in the slider, the NCOP Assistant — the animated bot that can answer questions, navigate you anywhere, and describe what's live on your map, the Story panel's five cinematic briefings with English ⇄ Urdu narration (including the new Food Security & Agriculture Watch), the NOAA GEFS 35-day outlook with its district table, confidence badges and outlook report, IWMI flood forecasting, Hawanama air quality, and the Landslide tab of the early-warning panel. Click this graduation-cap icon any time to restart the tour.",
     position: "left",
   },
 ];

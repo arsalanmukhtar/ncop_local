@@ -155,15 +155,11 @@ def _region(ee, box=REGION):
 
 # ------------------------------------------------------------- layer builders
 def build_heat(ee):
-    col = ee.ImageCollection("ECMWF/NRT_FORECAST/IFS/OPER")
-    today = datetime.now(timezone.utc).date()
-    rec = col.filterDate((today - timedelta(days=2)).isoformat(), (today + timedelta(days=1)).isoformat())
-    runs = sorted(rec.filter(ee.Filter.inList("creation_hour", [0, 12])).aggregate_array("creation_time").distinct().getInfo())
-    if not runs:
-        raise RuntimeError("no recent ECMWF run")
-    run = runs[-1]
-    run_dt = datetime.fromtimestamp(run / 1000, timezone.utc)
-    steps = col.filter(ee.Filter.eq("creation_time", run)).select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"])
+    # ifs_run, not a local copy of it: it is the one place that skips a run Earth Engine is still
+    # publishing (see its docstring - a half-published run makes these builders fail or, worse,
+    # quietly drop forecast days).
+    run_dt, steps = ifs_run(ee)
+    steps = steps.select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"])
     first = (run_dt + timedelta(hours=6)).date() if run_dt.hour == 0 else (run_dt + timedelta(days=1)).date()
     area = _region(ee, PAKISTAN)
     vis = {"min": 0, "max": len(HEAT_COLORS) - 1, "palette": HEAT_COLORS}
@@ -192,15 +188,8 @@ def build_t850(ee):
     """ECMWF temperature at 850 hPa every 12 h for 10 days, classed like the GEFS 2 m temperature."""
     from .gefs_client import COLORSCALES
     scale = COLORSCALES["t2m"]                       # 3 deg C classes, -27..45; same colours as the GEFS legend
-    col = ee.ImageCollection("ECMWF/NRT_FORECAST/IFS/OPER")
-    today = datetime.now(timezone.utc).date()
-    rec = col.filterDate((today - timedelta(days=2)).isoformat(), (today + timedelta(days=1)).isoformat())
-    runs = sorted(rec.filter(ee.Filter.inList("creation_hour", [0, 12])).aggregate_array("creation_time").distinct().getInfo())
-    if not runs:
-        raise RuntimeError("no recent ECMWF run")
-    run = runs[-1]
-    run_dt = datetime.fromtimestamp(run / 1000, timezone.utc)
-    steps = col.filter(ee.Filter.eq("creation_time", run)).select("temperature_pl850")
+    run_dt, steps = ifs_run(ee)                      # shared picker: never a half-published run
+    steps = steps.select("temperature_pl850")
     reach = min(240, steps.aggregate_max("forecast_hours").getInfo())
     vis = {"min": 0, "max": len(scale["colors"]) - 1, "palette": [c.lstrip("#") for c in scale["colors"]]}
     frames = []
@@ -333,18 +322,40 @@ PTYPE = [(1, "Rain", "#1a9850"), (3, "Freezing rain", "#d73027"), (5, "Snow", "#
 
 
 def ifs_run(ee):
-    """(run time, steps collection) of the newest 00Z/12Z ECMWF IFS run in Earth Engine."""
+    """(run time, steps collection) of the newest FULLY PUBLISHED 00Z/12Z ECMWF IFS run.
+
+    Earth Engine ingests a run step by step, so for a few hours after 00Z/12Z the newest run is
+    incomplete (observed 3 Dec 2026: 33 of 85 images, with 63 h, 66 h, 96 h, 120 h and others
+    missing). Taking it regardless made every accumulation layer fail outright - differencing two
+    forecast steps raises "Image.subtract: Parameter 'image1' ... may not be null" when one step
+    is not there yet - which took out the ECMWF rain and snow layers and their district reports
+    until the ingest finished. A run is therefore used only once it has as many images as the
+    fullest recent run; until then NCOP stays on the last complete run, 12 hours older at worst.
+    The test is self-calibrating, so a change in how many steps ECMWF publishes needs no edit here.
+    """
     with _ifs_lock:
         if _ifs_run["run"] and time.time() - _ifs_run["at"] < 1800:
             return _ifs_run["run"], ee.ImageCollection("ECMWF/NRT_FORECAST/IFS/OPER").filter(ee.Filter.eq("creation_time", _ifs_run["ms"]))
         col = ee.ImageCollection("ECMWF/NRT_FORECAST/IFS/OPER")
         today = datetime.now(timezone.utc).date()
         rec = col.filterDate((today - timedelta(days=2)).isoformat(), (today + timedelta(days=1)).isoformat())
-        runs = sorted(rec.filter(ee.Filter.inList("creation_hour", [0, 12])).aggregate_array("creation_time").distinct().getInfo())
-        if not runs:
+        # One call for both the run list and how many images each has.
+        hist = ee.Dictionary(rec.filter(ee.Filter.inList("creation_hour", [0, 12]))
+                             .aggregate_histogram("creation_time")).getInfo() or {}
+        counts = {int(float(k)): int(v) for k, v in hist.items()}
+        if not counts:
             raise RuntimeError("no recent ECMWF run")
-        _ifs_run.update(at=time.time(), run=datetime.fromtimestamp(runs[-1] / 1000, timezone.utc), ms=runs[-1])
-        return _ifs_run["run"], col.filter(ee.Filter.eq("creation_time", runs[-1]))
+        runs = sorted(counts)
+        full = max(counts.values())
+        complete = [ms for ms in runs if counts[ms] >= full]
+        pick = complete[-1] if complete else runs[-1]
+        if pick != runs[-1]:
+            log.info("ECMWF IFS: newest run %s has only %d of %d images (still publishing); using %s",
+                     datetime.fromtimestamp(runs[-1] / 1000, timezone.utc).isoformat(timespec="hours"),
+                     counts[runs[-1]], full,
+                     datetime.fromtimestamp(pick / 1000, timezone.utc).isoformat(timespec="hours"))
+        _ifs_run.update(at=time.time(), run=datetime.fromtimestamp(pick / 1000, timezone.utc), ms=pick)
+        return _ifs_run["run"], col.filter(ee.Filter.eq("creation_time", pick))
 
 
 def build_ptype(ee):
@@ -505,6 +516,211 @@ def build_storm(ee):
     return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z", "region": SOUTH_ASIA, "width": 1600}
 
 
+# ===================================================================== more IFS parameters
+# Five further ECMWF IFS open-data parameters, each chosen because it answers a question the
+# Decision Board was having to leave open, and each with published bands rather than invented ones.
+# All five come from the SAME run and the same collection as the layers above, so they add no new
+# dependency and no new credential; the run lookup is already shared and cached for 30 minutes.
+#
+# Deliberately NOT added, because Earth Engine's IFS copy does not carry them (checked 4 Dec 2026
+# against the 157 bands it publishes): snow depth (sd, 141), snow density (rsn, 33), convective
+# precipitation (cp, 143) and the cloud-cover fields (tcc/hcc/mcc/lcc). They exist in ECMWF's own
+# open-data GRIB, which is CCSDS-packed and unreadable by NCOP's GDAL. Snow depth is the one worth
+# revisiting if that changes: it would let lying snow be forecast instead of read from MODIS.
+
+# CAPE, J/kg. Convective available potential energy says how much energy a rising parcel could
+# release - it is the fuel for thunderstorms, NOT a forecast of one: a storm also needs a trigger
+# and, to organise, wind shear. The bands are the ones the severe-storm literature uses:
+#   Rasmussen & Blanchard (1998), Wea. Forecasting 13, 1148: sounding climatology of severe storms
+#   Craven & Brooks (2004), Natl. Wea. Digest 28, 13: CAPE/shear for significant severe weather
+#   Riemann-Campe, Fraedrich & Lunkeit (2009), Atmos. Res. 93, 534: global CAPE/CIN climatology
+# Below 300 J/kg is left see-through: too little to build a storm on.
+CAPE_BOUNDS = [300, 1000, 2500, 4000]
+CAPE_COLORS = ["#ffeda0", "#feb24c", "#f03b20", "#7a0177"]
+CAPE_LABELS = ["Marginal 300-1,000", "Moderate 1,000-2,500", "Strong 2,500-4,000", "Extreme 4,000+"]
+
+# Accumulated precipitation since the run started, mm. The bands follow the step the eye needs
+# rather than a daily scale: this map answers "how much in total by then", over 10 days.
+ACC_BOUNDS = [1, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 400, 500]
+ACC_COLORS = ["#e0f3db", "#ccebc5", "#a8ddb5", "#7bccc4", "#4eb3d3", "#2b8cbe", "#0868ac", "#084081",
+              "#6a51a3", "#9e3ab5", "#d13c9a", "#e7298a", "#67000d"]
+
+# Surface runoff, mm/day. Water the land cannot take in, which is what reaches streams and drains.
+# It is a land-surface diagnostic from the IFS's H-TESSEL scheme, NOT routed streamflow: GloFAS
+# does the routing, and NCOP already carries GloFAS for that. Treat this as "water arriving".
+#   Balsamo et al. (2009), J. Hydrometeorol. 10, 623: H-TESSEL land surface / runoff generation
+#   ECMWF IFS Documentation Part IV: Physical Processes, ch. 8 (surface parametrization)
+RUNOFF_BOUNDS = [1, 5, 10, 25, 50, 100]
+RUNOFF_COLORS = ["#f7fcf0", "#bae4bc", "#7bccc4", "#43a2ca", "#0868ac", "#084081"]
+
+# Volumetric soil moisture, top layer (0-7 cm), m3/m3. How wet the ground already is decides how
+# much of the next rain runs off and whether a slope is primed to fail.
+#   Brocca et al. (2010), J. Hydrol. 387, 24: antecedent soil moisture and runoff prediction
+#   Bogaard & Greco (2016), WIREs Water 3, 439: hydrological triggering of landslides
+#   Ponziani et al. (2012), Landslides 9, 229: soil-moisture-based landslide warning
+SOIL_BOUNDS = [0.05, 0.15, 0.25, 0.35, 0.45]
+SOIL_COLORS = ["#8c510a", "#d8b365", "#f6e8c3", "#80cdc1", "#01665e"]
+
+# Daily minimum 2 m temperature, deg C, for frost and cold waves. NCOP already forecasts the hot
+# side (heat index); this is the cold side, which in Pakistan damages standing crops and kills.
+#   WMO (2015) Guidelines on the Definition and Monitoring of Extreme Weather and Climate Events
+#   Snyder & de Melo-Abreu (2005), FAO Environment and Natural Resources Series 10: frost protection
+# Shown from +4 deg C down: at +4 in a screen, sheltered ground can already be at freezing.
+COLD_BOUNDS = [4, 0, -5, -10, -15]
+COLD_COLORS = ["#c6dbef", "#6baed6", "#3182bd", "#08519c", "#54278f"]
+
+
+# Daily MEAN 2 m temperature. This is the field the Decision Board's cold levels and its snowmelt
+# rule both read (district_reports.TEMP2M): the degree-day method takes a daily mean, and unlike
+# the 850 hPa layer it is a real surface field over the mountains rather than an extrapolation
+# into the ground. Bands span Pakistan's whole range, from Karakoram winter to Sindh summer.
+TEMP_BOUNDS = [-15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40]
+TEMP_COLORS = ["#3b0f70", "#54278f", "#3182bd", "#6baed6", "#c6dbef", "#ffffcc", "#fee391",
+               "#fec44f", "#fe9929", "#ec7014", "#cc4c02", "#8c2d04", "#4d1500"]
+
+
+def build_temp2m(ee):
+    """Average 2 m air temperature over each UTC day, deg C, for 10 days."""
+    run_dt, steps = ifs_run(ee)
+    t2m = steps.select("temperature_2m_sfc")
+    first, s0, reach = _ifs_window(ee, steps, run_dt)
+    vis = {"min": 0, "max": len(TEMP_COLORS) - 1, "palette": [c.lstrip("#") for c in TEMP_COLORS]}
+    today, frames = datetime.now(timezone.utc).date(), []
+    for d in range(10):
+        a, b = s0 + 24 * d, s0 + 24 * d + 24
+        day = (first + timedelta(days=d)).date()
+        if b > reach or day < today:
+            continue
+        mean = t2m.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a), ee.Filter.lte("forecast_hours", b))).mean()
+        # _all_classes, not _classes: every pixel has a temperature, so nothing is masked away.
+        frames.append({"date": day.isoformat(), "note": None, "tag": f"r{run_dt:%Y%m%d%H}",
+                       "image": _all_classes(ee, mean.resample("bilinear"), TEMP_BOUNDS).visualize(**vis)})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
+def _ifs_window(ee, steps, run_dt):
+    """(first whole UTC day of the run, its offset in hours, how far the run reaches)."""
+    first = run_dt if run_dt.hour == 0 else run_dt + timedelta(hours=12)
+    s0 = int((first - run_dt).total_seconds() // 3600)
+    return first, s0, min(240, steps.aggregate_max("forecast_hours").getInfo())
+
+
+def build_cape(ee):
+    """Most-unstable CAPE every 6 h for 5 days (instantaneous: never averaged over a day).
+
+    Averaging CAPE over a day would erase it - instability peaks in the afternoon and collapses
+    overnight, so a daily mean of an 3,000 J/kg afternoon reads as a quiet day."""
+    run_dt, steps = ifs_run(ee)
+    steps = steps.select("most_unstable_convective_available_potential_energy_sfc")
+    vis = {"min": 0, "max": len(CAPE_BOUNDS) - 1, "palette": [c.lstrip("#") for c in CAPE_COLORS]}
+    now, frames = datetime.now(timezone.utc), []
+    for h in range(0, 121, 6):
+        when = run_dt + timedelta(hours=h)
+        if when < now - timedelta(hours=3):
+            continue
+        img = ee.Image(steps.filter(ee.Filter.eq("forecast_hours", h)).first())
+        frames.append({"date": when.date().isoformat(), "time": when.isoformat(), "note": None,
+                       "image": _classes(ee, img.resample("bilinear"), CAPE_BOUNDS).visualize(**vis),
+                       "tag": f"r{run_dt:%Y%m%d%H}s{h:03d}"})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
+def build_accum_precip(ee):
+    """Total precipitation accumulated from the run start to the end of each day, 10 days.
+
+    The cheapest layer NCOP has: the IFS field is already an accumulation from the run start, so
+    each frame is one band read with no differencing."""
+    run_dt, steps = ifs_run(ee)
+    steps = steps.select("total_precipitation_sfc")                   # metres, from the run start
+    first, s0, reach = _ifs_window(ee, steps, run_dt)
+    vis = {"min": 0, "max": len(ACC_BOUNDS) - 1, "palette": [c.lstrip("#") for c in ACC_COLORS]}
+    today, frames = datetime.now(timezone.utc).date(), []
+    for d in range(10):
+        b = s0 + 24 * d + 24
+        day = (first + timedelta(days=d)).date()
+        if b > reach or day < today:
+            continue
+        mm = ee.Image(steps.filter(ee.Filter.eq("forecast_hours", b)).first()).multiply(1000).max(0)
+        frames.append({"date": day.isoformat(), "tag": f"r{run_dt:%Y%m%d%H}",
+                       "note": f"total since {run_dt:%d %b %H}Z",
+                       "image": _classes(ee, mm.resample("bilinear"), ACC_BOUNDS).visualize(**vis)})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
+def build_runoff(ee):
+    """Surface runoff per UTC day, mm, for 10 days (an accumulated field, differenced like rain)."""
+    run_dt, steps = ifs_run(ee)
+    steps = steps.select("runoff_sfc")                                # metres, from the run start
+    first, s0, reach = _ifs_window(ee, steps, run_dt)
+    vis = {"min": 0, "max": len(RUNOFF_BOUNDS) - 1, "palette": [c.lstrip("#") for c in RUNOFF_COLORS]}
+    today, frames = datetime.now(timezone.utc).date(), []
+
+    def acc(h):
+        return ee.Image(0) if h == 0 else ee.Image(steps.filter(ee.Filter.eq("forecast_hours", h)).first())
+
+    for d in range(10):
+        a, b = s0 + 24 * d, s0 + 24 * d + 24
+        day = (first + timedelta(days=d)).date()
+        if b > reach or day < today:
+            continue
+        mm = acc(b).subtract(acc(a)).multiply(1000).max(0)
+        frames.append({"date": day.isoformat(), "note": None, "tag": f"r{run_dt:%Y%m%d%H}",
+                       "image": _classes(ee, mm.resample("bilinear"), RUNOFF_BOUNDS).visualize(**vis)})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
+def build_soil_moisture(ee):
+    """Top-layer (0-7 cm) soil wetness at midday UTC for 10 days.
+
+    Instantaneous, taken at one hour a day rather than averaged: the daily swing in the top 7 cm
+    is large, and a mean of a wet morning and a dry afternoon describes neither."""
+    run_dt, steps = ifs_run(ee)
+    steps = steps.select("volumetric_soil_moisture_sol1")
+    first, s0, reach = _ifs_window(ee, steps, run_dt)
+    vis = {"min": 0, "max": len(SOIL_BOUNDS) - 1, "palette": [c.lstrip("#") for c in SOIL_COLORS]}
+    today, frames = datetime.now(timezone.utc).date(), []
+    for d in range(10):
+        h = s0 + 24 * d + 12
+        day = (first + timedelta(days=d)).date()
+        if h > reach or day < today:
+            continue
+        img = ee.Image(steps.filter(ee.Filter.eq("forecast_hours", h)).first())
+        frames.append({"date": day.isoformat(), "note": None, "tag": f"r{run_dt:%Y%m%d%H}",
+                       "image": _classes(ee, img.resample("bilinear"), SOIL_BOUNDS).visualize(**vis)})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
+def build_cold(ee):
+    """Lowest 2 m temperature of each UTC day, deg C, for 10 days; above +4 deg C left see-through.
+
+    The IFS publishes a minimum over each window, so the day's minimum is the smallest of them.
+    The band is named per step - 'last_3h' out to 144 h, then 'last_6h' - so it is matched by
+    pattern, exactly as the gust band is in build_storm; naming the 3 h one outright failed at
+    step 150 h. Classes run downwards, so the image is negated before banding (_classes counts up)."""
+    run_dt, steps = ifs_run(ee)
+    tmin = steps.map(lambda im: im.select("min_2m_temperature.*").rename("t")
+                     .set("forecast_hours", im.get("forecast_hours")))
+    first, s0, reach = _ifs_window(ee, steps, run_dt)
+    bounds = [-b for b in COLD_BOUNDS]                                # -4, 0, 5, 10, 15 ascending
+    vis = {"min": 0, "max": len(bounds) - 1, "palette": [c.lstrip("#") for c in COLD_COLORS]}
+    today, frames = datetime.now(timezone.utc).date(), []
+    for d in range(10):
+        a, b = s0 + 24 * d, s0 + 24 * d + 24
+        day = (first + timedelta(days=d)).date()
+        if b > reach or day < today:
+            continue
+        low = tmin.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a), ee.Filter.lte("forecast_hours", b))).min()
+        frames.append({"date": day.isoformat(), "note": None, "tag": f"r{run_dt:%Y%m%d%H}",
+                       "image": _classes(ee, low.multiply(-1).resample("bilinear"), bounds).visualize(**vis)})
+    return {"frames": frames, "source": f"ECMWF IFS open forecast, run {run_dt:%d %b %H}Z",
+            "region": SOUTH_ASIA, "width": 1600}
+
+
 def _daily(ee, collection, band, n, make_vis, prep=None, lag_days=1):
     """One frame per UTC day for the last n days that have data."""
     end = datetime.now(timezone.utc).date()
@@ -615,6 +831,12 @@ LAYERS = {
     "ecmwf_snowfall": {"build": build_snow, "temporal": True, "label": "Snowfall (daily)"},
     # Keeps the original "Tropical Cyclone Strike Probability" sidebar slot (key ecmwf_cyclone).
     "ecmwf_cyclone": {"build": build_storm, "temporal": True, "label": "Cyclone & Storm Winds"},
+    "ecmwf_accum_precip": {"build": build_accum_precip, "temporal": True, "label": "Accumulated Precipitation (total so far)"},
+    "ecmwf_cape": {"build": build_cape, "temporal": True, "label": "Thunderstorm Fuel (CAPE)"},
+    "ecmwf_runoff": {"build": build_runoff, "temporal": True, "label": "Surface Runoff (daily)"},
+    "ecmwf_soil_moisture": {"build": build_soil_moisture, "temporal": True, "label": "Soil Wetness (top 7 cm, forecast)"},
+    "ecmwf_min_temp": {"build": build_cold, "temporal": True, "label": "Frost & Cold (daily minimum)"},
+    "ecmwf_temp_2m": {"build": build_temp2m, "temporal": True, "label": "Air Temperature (daily average)"},
     "viirs_fires": {"build": build_fires, "temporal": True, "label": "Active Fires (VIIRS, last 10 days)"},
     "s5p_no2": {"build": build_no2, "temporal": True, "label": "NO2 from Satellite (last 10 days)"},
     "s5p_aerosol": {"build": build_aerosol, "temporal": True, "label": "Smoke & Dust Index (last 10 days)"},

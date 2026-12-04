@@ -275,6 +275,37 @@ _fb = {"data": None, "at": 0.0, "fail_at": 0.0}
 FB_TTL_S = 1800
 
 
+def _add_synop(data):
+    """Add PMD's own SYNOP stations (via WMO GTS, decoded in pmd_live) with their measured rain."""
+    from . import pmd_live
+    try:
+        live = pmd_live.stations()
+    except Exception as e:                                          # optional: METARs alone still work
+        logger.info("SYNOP stations for NWFC fallback skipped: %s", e)
+        return
+    have = {f["properties"]["code"] for f in data["features"]}
+    n = 0
+    for f in live.get("features") or []:
+        p = f["properties"]
+        if p.get("station_type") != "synop" or p["code"] in have or (p.get("age_min") or 0) > 6 * 60:
+            continue
+        data["features"].append({"type": "Feature", "geometry": f["geometry"], "properties": {
+            "id": p["code"], "code": p["code"], "name": p["name"], "province_id": None,
+            "temperature": p.get("temperature"), "humidity": p.get("humidity"), "dew_point": p.get("dew_point"),
+            "pressure": p.get("pressure"), "sea_level_pressure": p.get("pressure"),
+            "wind_speed": p.get("wind_speed"), "wind_direction": p.get("wind_direction"),
+            "weather": p.get("weather") or "", "visibility": p.get("visibility"),
+            "max_temperature": p.get("max_temperature"), "min_temperature": p.get("min_temperature"),
+            "rain_3h": None, "rain_24h": p.get("rain_24h"),
+            "rain_24h_source": f"PMD rain gauge (SYNOP), 24 h to {p['rain_24h_ending']}" if p.get("rain_24h_ending") else None,
+            "obs_time": p.get("obs_time_utc") or "", "obs_source": "PMD SYNOP via WMO GTS (Ogimet)"}})
+        n += 1
+    if n:
+        data["count"] = len(data["features"])
+        data["source"] = ("Fallback while PMD NWFC is unreachable: PMD SYNOP stations via WMO GTS (Ogimet, measured rain); "
+                          "airport METARs (NOAA Aviation Weather Center) with 24 h rain from NASA GPM IMERG V07")
+
+
 def fallback_observations():
     now = time.time()
     if _fb["data"] and now - _fb["at"] < FB_TTL_S:
@@ -283,6 +314,7 @@ def fallback_observations():
         return _fb["data"]
     try:
         data = open_fallback()
+        _add_synop(data)
         data["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         _fb.update(data=data, at=now)
     except (requests.RequestException, ValueError, KeyError) as e:

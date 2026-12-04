@@ -190,6 +190,14 @@ staticfiles
 # trackable if a feature needs them.
 project/media/pmd_predictions/
 
+# PMD Parameters API runtime cache (see ncop_internal/pmd_params.py -> _DIR).
+# One JSON per parameter holding PMD's latest station readings, plus the
+# parameter roster and the network totals.  Upstream refreshes every 10
+# minutes, so these files are stale almost immediately and refill in about
+# 30 seconds on the first board build or map click.  Same reasoning, and the
+# same narrow scope, as the pmd_predictions cache above: never commit.
+project/media/pmd_params/
+
 # Vite cache
 .vite
 

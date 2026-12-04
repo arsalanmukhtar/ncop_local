@@ -1,0 +1,308 @@
+/* Decision Board (modules/decision-board.js)
+   Docked beside the right rail so the map (and the board's choropleth) stays visible.
+   Chrome uses theme tokens only; the 0-4 ladder colours are data colours set inline and never themed. */
+
+.custom-decision-board-control { display: contents; }
+
+/* Rail button: same baseline as the Flash-Flood / GIS Export buttons. */
+.map-right-rail > .custom-decision-board-btn {
+    background: var(--secondary-bg) !important;
+    backdrop-filter: blur(10px) !important;
+    -webkit-backdrop-filter: blur(10px) !important;
+    color: var(--white) !important;
+    cursor: pointer;
+}
+.map-right-rail > .custom-decision-board-btn:hover:not(.active-decision-board) { background: var(--primary-bg) !important; }
+[data-theme="night"] .map-right-rail > .custom-decision-board-btn {
+    background: var(--tertiary-bg) !important;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15), 0 1px 2px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+}
+[data-theme="night"] .map-right-rail > .custom-decision-board-btn:hover:not(.active-decision-board) { background: var(--glass-highlight) !important; }
+.map-right-rail > .custom-decision-board-btn.active-decision-board {
+    background: var(--ndma-blue) !important;
+    border-color: var(--ndma-blue) !important;
+    color: #fff !important;
+}
+
+.decision-board {
+    position: absolute;
+    top: 10px;
+    right: 64px;
+    bottom: 12px;
+    width: min(920px, calc(100vw - 120px));
+    z-index: 999;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--primary-bg);
+    color: var(--text-primary);
+    border: 1px solid var(--border-dark);
+    border-radius: 12px;
+    -webkit-backdrop-filter: blur(15px);
+    backdrop-filter: blur(15px);
+    box-shadow: var(--shadow-soft);
+    font-size: 12.5px;
+    line-height: 1.35;
+}
+
+.decision-board .db-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border-dark);
+    background: var(--secondary-bg);
+}
+.decision-board .db-title b { display: block; font-size: 14.5px; }
+.decision-board .db-title span { color: var(--text-secondary); font-size: 11.5px; }
+.decision-board .db-warnchip { color: var(--ndma-red); font-weight: 600; }
+.decision-board .db-head-actions { display: flex; gap: 6px; }
+.decision-board .db-head-actions button {
+    width: 28px; height: 28px; border-radius: 7px; cursor: pointer; font-size: 16px; line-height: 1;
+    background: var(--tertiary-bg); color: var(--text-primary); border: 1px solid var(--border-light);
+}
+.decision-board .db-head-actions button:hover { border-color: var(--ndma-blue); }
+
+.decision-board .db-controls { padding: 8px 14px 4px; border-bottom: 1px solid var(--border-light); }
+.decision-board .db-ctl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.decision-board .db-lab { color: var(--text-muted); font-size: 11px; margin-right: 2px; }
+.decision-board .db-seg { display: inline-flex; border: 1px solid var(--border-light); border-radius: 8px; overflow: hidden; }
+.decision-board .db-seg button {
+    background: transparent; color: var(--text-secondary); border: 0; padding: 4px 9px; cursor: pointer; font-size: 11.5px;
+}
+.decision-board .db-seg button + button { border-left: 1px solid var(--border-light); }
+.decision-board .db-seg button.on { background: color-mix(in srgb, var(--ndma-blue) 22%, transparent); color: var(--text-primary); font-weight: 600; }
+.decision-board select,
+.decision-board input[type="search"] {
+    background: var(--tertiary-bg); color: var(--text-primary); border: 1px solid var(--border-light);
+    border-radius: 7px; padding: 4px 7px; font-size: 11.5px;
+}
+.decision-board input[type="search"] { width: 140px; }
+.decision-board .db-switch { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); font-size: 11.5px; cursor: pointer; margin-left: auto; }
+.decision-board .db-hz {
+    background: transparent; color: var(--text-muted); border: 1px dashed var(--border-light);
+    border-radius: 999px; padding: 2px 9px; font-size: 11px; cursor: pointer;
+}
+.decision-board .db-hz.on { color: var(--text-primary); border-style: solid; border-color: var(--ndma-blue); background: color-mix(in srgb, var(--ndma-blue) 12%, transparent); }
+
+.decision-board .db-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 14px 14px; }
+
+.decision-board .db-summary { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.decision-board .db-tile {
+    flex: 1 1 78px; min-width: 70px; padding: 6px 8px; border-radius: 8px;
+    background: var(--secondary-bg); border: 1px solid var(--border-light); position: relative; overflow: hidden;
+}
+.decision-board .db-tile i { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); }
+.decision-board .db-tile b { display: block; font-size: 17px; }
+.decision-board .db-tile span { color: var(--text-secondary); font-size: 11px; }
+.decision-board .db-tile--txt { flex: 2 1 150px; }
+
+.decision-board .db-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border-dark); margin-bottom: 10px; }
+.decision-board .db-tabs button {
+    background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--text-secondary);
+    padding: 6px 10px; cursor: pointer; font-size: 12px;
+}
+.decision-board .db-tabs button.on { color: var(--text-primary); border-bottom-color: var(--ndma-blue); font-weight: 600; }
+
+.decision-board .db-split { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 12px; align-items: start; }
+@media (max-width: 1100px) { .decision-board .db-split { grid-template-columns: 1fr; } }
+.decision-board .db-tablewrap { overflow: auto; max-width: 100%; }
+.decision-board .db-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.decision-board .db-table th {
+    position: sticky; top: 0; z-index: 1; background: var(--secondary-bg); color: var(--text-secondary);
+    text-align: left; font-weight: 600; padding: 5px 6px; border-bottom: 1px solid var(--border-dark); white-space: nowrap;
+}
+.decision-board .db-table td { padding: 5px 6px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+.decision-board .db-table tbody tr[data-db-row] { cursor: pointer; }
+.decision-board .db-table tbody tr[data-db-row]:hover { background: var(--tertiary-bg); }
+.decision-board .db-table tbody tr.sel { background: color-mix(in srgb, var(--ndma-blue) 16%, transparent); }
+.decision-board .db-table small { display: block; color: var(--text-muted); font-size: 10.5px; }
+.decision-board .db-n { color: var(--text-muted); width: 22px; }
+.decision-board .db-num { white-space: nowrap; }
+.decision-board .db-lvl { display: inline-block; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap; }
+.decision-board .db-lvl.sm { padding: 1px 6px; font-size: 10.5px; }
+.decision-board .db-p { color: var(--text-secondary); }
+.decision-board .db-chips { min-width: 150px; }
+.decision-board .db-chip { display: inline-block; margin: 1px 2px 1px 0; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; white-space: nowrap; }
+.decision-board .db-conf { font-size: 11px; }
+.decision-board .db-conf.c-high { color: var(--ndma-green); }
+.decision-board .db-conf.c-low { color: var(--text-muted); }
+.decision-board .db-up { color: var(--ndma-red); font-weight: 600; }
+.decision-board .db-down { color: var(--ndma-green); }
+.decision-board .db-same { color: var(--text-muted); }
+.decision-board .db-week .db-cell { text-align: center; font-weight: 600; min-width: 34px; border-left: 1px solid var(--border-light); }
+
+.decision-board .db-card {
+    position: sticky; top: 0; padding: 10px; border-radius: 10px;
+    background: var(--secondary-bg); border: 1px solid var(--border-light);
+}
+.decision-board .db-cardhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.decision-board .db-cardhead b { font-size: 14px; display: block; }
+.decision-board .db-cardhead small { color: var(--text-secondary); }
+.decision-board .db-btn {
+    background: var(--tertiary-bg); color: var(--text-primary); border: 1px solid var(--border-light);
+    border-radius: 7px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; margin-bottom: 8px;
+}
+.decision-board .db-btn:hover { border-color: var(--ndma-blue); }
+.decision-board .db-hzrow2 { padding: 6px 0; border-top: 1px solid var(--border-light); }
+.decision-board .db-hzhead { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+.decision-board .db-bar { height: 5px; border-radius: 3px; background: var(--tertiary-bg); margin: 4px 0; overflow: hidden; }
+.decision-board .db-bar i { display: block; height: 100%; }
+.decision-board .db-hzmeta { color: var(--text-secondary); font-size: 11px; }
+.decision-board details summary { cursor: pointer; color: var(--text-secondary); font-size: 11px; margin-top: 3px; }
+.decision-board details p { font-size: 11px; color: var(--text-secondary); margin: 4px 0; }
+.decision-board .db-why { margin-top: 8px; border-top: 1px solid var(--border-light); padding-top: 6px; }
+
+.decision-board .db-inbox { list-style: none; margin: 0; padding: 0; }
+.decision-board .db-inbox li {
+    display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center;
+    padding: 6px 0; border-bottom: 1px solid var(--border-light);
+}
+.decision-board .db-inbox small { display: block; color: var(--text-muted); }
+.decision-board .db-inbox a { color: var(--ndma-blue); font-size: 11px; }
+
+.decision-board h4 { margin: 12px 0 6px; font-size: 12.5px; }
+.decision-board .db-ladder { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.decision-board .db-ladder span { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+.decision-board .db-state { font-weight: 600; }
+.decision-board .db-state.st-ok { color: var(--ndma-green); }
+.decision-board .db-state.st-stale,
+.decision-board .db-state.st-check,
+.decision-board .db-state.st-preparing { color: #d97706; }
+.decision-board .db-state.st-unavailable { color: var(--ndma-red); }
+.decision-board .db-note { color: var(--text-secondary); font-size: 11.5px; margin: 4px 0 8px; }
+.decision-board .db-notes { color: var(--text-secondary); font-size: 11px; padding-left: 18px; }
+.decision-board .db-empty { padding: 24px; text-align: center; color: var(--text-secondary); }
+.decision-board .db-spin {
+    width: 26px; height: 26px; margin: 0 auto 10px; border-radius: 50%;
+    border: 3px solid var(--border-light); border-top-color: var(--ndma-blue);
+    animation: db-spin 0.9s linear infinite;
+}
+@keyframes db-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .decision-board .db-spin { animation: none; } }
+
+/* Situation table: keep rows compact — the driver text is clipped to two lines (full text in the card). */
+.decision-board .db-name b { white-space: nowrap; }
+.decision-board .db-drv { min-width: 170px; max-width: 230px; }
+.decision-board .db-drv small {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.decision-board .db-num { white-space: normal; min-width: 78px; }
+.decision-board .db-num small { white-space: nowrap; }
+/* Wider on large screens so the ranked table and the district card fit side by side without scrolling. */
+.decision-board { width: min(1060px, calc(100vw - 120px)); }
+.decision-board .db-split { grid-template-columns: minmax(0, 1fr) 250px; }
+.decision-board .db-chips { min-width: 0; max-width: 210px; }
+.decision-board .db-drv { min-width: 150px; max-width: 200px; }
+
+/* Daily brief export (PDF / Word / CSV) */
+.decision-board .db-head-actions .db-export { display: inline-flex; align-items: center; gap: 3px; margin-right: 4px; }
+.decision-board .db-head-actions .db-export > span { color: var(--text-muted); font-size: 11px; margin-right: 2px; }
+.decision-board .db-head-actions .db-export button { width: auto; padding: 0 8px; font-size: 11px; font-weight: 600; }
+.decision-board .db-head-actions .db-export button:disabled { opacity: 0.5; cursor: progress; }
+
+/* Background lanes (slow sources such as food security): chip marked, card section */
+.decision-board .db-hz.lane small { font-size: 9.5px; opacity: 0.75; margin-left: 2px; }
+.decision-board .db-bg { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-light); display: grid; gap: 4px; }
+.decision-board .db-bghead { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.decision-board .db-bghead small { font-weight: 400; color: var(--text-muted); }
+.decision-board .db-hznote { font-size: 11px; color: var(--text-secondary); font-style: italic; margin-top: 2px; }
+.decision-board .db-beta { color: var(--text-primary); border: 1px solid var(--border-light); border-radius: 4px; padding: 0 3px; font-size: 10px; }
+
+/* Row outlined while its district is hovered on the map (and the other way round) */
+.decision-board .db-table tbody tr.hl { background: var(--tertiary-bg); box-shadow: inset 3px 0 0 var(--ndma-blue); }
+
+/* Map legend with counts; level colours are data colours, set inline */
+.db-maplegend {
+    position: absolute; left: 10px; bottom: 34px; z-index: 5; min-width: 150px;
+    padding: 7px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.5;
+    background: var(--primary-bg); color: var(--text-primary); border: 1px solid var(--border-dark);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); pointer-events: none;
+}
+.db-maplegend b { display: block; font-size: 12px; }
+.db-maplegend small { display: block; color: var(--text-muted); font-size: 10.5px; margin-bottom: 3px; }
+.db-maplegend div { display: flex; align-items: center; gap: 6px; }
+.db-maplegend i { width: 14px; height: 10px; border-radius: 2px; border: 1px solid var(--border-light); flex: none; }
+.db-maplegend span { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); padding-left: 10px; }
+
+/* District risk profile (MHVRA) in the card; class colours are data colours, set inline */
+.decision-board .db-risk { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-light); }
+.decision-board .db-risk summary { cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.decision-board .db-rk { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 2.2em; align-items: center; gap: 6px; font-size: 11px; margin: 4px 0; }
+.decision-board .db-rk b { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* "In the affected area" line under a hazard row: roads, unpaved roads, built-up land,
+   settlements, schools, health facilities and bridges inside the area at that level or worse. */
+.db-infra {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--db-muted, #64748b);
+}
+.db-infra > span { text-transform: uppercase; letter-spacing: .04em; font-size: 10px; opacity: .8; }
+.db-infra b { color: var(--db-fg, #0f172a); font-weight: 600; }
+
+/* ---------------------------------------------------------------- loading task list
+   The board waits on fourteen sources, so the wait is shown as a checklist that ticks off
+   rather than one spinner. State colours are the board's own source states, not hazard
+   colours (those are never themed and never reused for anything else). */
+.decision-board .db-loading { text-align: left; }
+.decision-board .db-loading > .db-spin { margin-bottom: 10px; }
+.decision-board .db-loading > p { text-align: center; margin: 0 0 14px; }
+.decision-board .db-tasks { max-width: 620px; margin: 0 auto; }
+.decision-board .db-taskbar {
+    height: 4px; border-radius: 999px; background: var(--border-light); overflow: hidden; margin-bottom: 8px;
+}
+.decision-board .db-taskbar i {
+    display: block; height: 100%; background: var(--ndma-blue); border-radius: 999px;
+    transition: width .4s ease;
+}
+.decision-board .db-taskhead {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 11.5px; color: var(--text-secondary); margin-bottom: 6px;
+}
+.decision-board .db-taskhead b { color: var(--text-primary); font-size: 12px; }
+.decision-board .db-tasktable { font-size: 12px; }
+.decision-board .db-tasktable td { padding: 5px 8px; vertical-align: top; border-bottom: 1px solid var(--border-light); }
+.decision-board .db-tasktable .tk-box { width: 22px; text-align: center; }
+.decision-board .db-tasktable .tk-time { width: 62px; text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.decision-board .db-tasktable .tk-label small { display: block; color: var(--text-secondary); font-size: 10.5px; line-height: 1.4; }
+.decision-board .tk-mark { font-size: 13px; line-height: 1; display: inline-block; }
+.decision-board .tk-wait { opacity: .55; }
+.decision-board .tk-wait .tk-mark { color: var(--text-secondary); }
+.decision-board .tk-run .tk-mark { color: var(--ndma-blue); animation: db-spin 1.6s linear infinite; }
+.decision-board .tk-run .tk-label { font-weight: 600; }
+.decision-board .tk-done .tk-mark { color: #16a34a; }
+.decision-board .tk-warn .tk-mark { color: #d97706; }
+.decision-board .tk-fail .tk-mark { color: var(--ndma-red); }
+@media (prefers-reduced-motion: reduce) { .decision-board .tk-run .tk-mark { animation: none; } }
+
+/* The same progress, shrunk into the header while a board already on screen is rebuilt. */
+.decision-board .db-refreshing { display: none; }
+.decision-board .db-refreshing.on {
+    display: inline-flex; align-items: center; gap: 6px; margin-right: 8px;
+    font-size: 11px; color: var(--text-secondary);
+}
+.decision-board .db-refreshing b { color: var(--text-primary); font-weight: 600; }
+.decision-board .db-spin--sm { width: 12px; height: 12px; margin: 0; border-width: 2px; }
+
+/* ---------------------------------------------------------------- data & literature tab
+   Reference reading, not a dashboard: wider measure, clear separation per dataset, and the
+   limitation line set apart so it is not skimmed past. */
+.decision-board .db-lit-group { margin: 0 0 18px; }
+.decision-board .db-lit-group > h4 { margin: 0 0 4px; }
+.decision-board .db-lit {
+    border-left: 2px solid var(--border-light); padding: 2px 0 2px 12px; margin: 10px 0 10px 2px;
+}
+.decision-board .db-lit h5 {
+    margin: 0 0 6px; font-size: 12.5px; font-weight: 650; color: var(--text-primary);
+}
+.decision-board .db-lit dl {
+    display: grid; grid-template-columns: minmax(96px, 168px) 1fr; gap: 3px 12px; margin: 0;
+    font-size: 11.5px; line-height: 1.5;
+}
+.decision-board .db-lit dt { color: var(--text-secondary); text-transform: uppercase; letter-spacing: .03em; font-size: 9.5px; padding-top: 2px; }
+.decision-board .db-lit dd { margin: 0; color: var(--text-primary); }
+.decision-board .db-lit dt.db-lit-lim { color: #b45309; }
+.decision-board .db-lit dd.db-lit-lim { color: var(--text-secondary); }
+.decision-board .db-cites { margin: 6px 0 0; padding-left: 16px; font-size: 10.5px; line-height: 1.55; color: var(--text-secondary); }
+.decision-board .db-cites li { margin: 1px 0; }
+@media (max-width: 760px) { .decision-board .db-lit dl { grid-template-columns: 1fr; gap: 0 0; }
+    .decision-board .db-lit dt { margin-top: 6px; } }

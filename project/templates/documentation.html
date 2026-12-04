@@ -830,6 +830,14 @@
                 <a href="#iwmi-flood" class="sidebar-link">IWMI Flood Forecasting &mdash; GloFAS &amp; Flood Hub</a>
                 <a href="#hawanama-air-quality" class="sidebar-link">Hawanama &mdash; Pakistan Air Quality</a>
                 <a href="#landslide-early-warning" class="sidebar-link">Landslide Early Warning</a>
+                <a href="#decision-board" class="sidebar-link">Decision Board <em>(new)</em></a>
+                <a href="#district-values" class="sidebar-link">How district values are calculated <em>(new)</em></a>
+                <a href="#infrastructure-exposure" class="sidebar-link">Exposure &amp; Infrastructure <em>(new)</em></a>
+                <a href="#live-stations" class="sidebar-link">Live Stations &amp; City Forecast <em>(new)</em></a>
+                <a href="#situation-awareness" class="sidebar-link">Situation Awareness <em>(new)</em></a>
+                <a href="#ecmwf-parameters" class="sidebar-link">More ECMWF IFS parameters <em>(new)</em></a>
+                <a href="#board-loader-and-literature" class="sidebar-link">Board loading &amp; literature <em>(new)</em></a>
+                <a href="#glof-stations" class="sidebar-link">Glacier-lake (GLOF) stations <em>(new)</em></a>
                 <a href="#data-sources" class="sidebar-link">Data Sources</a>
                 <a href="#temporal-layers" class="sidebar-link">Temporal Layers</a>
                 <a href="#station-layers" class="sidebar-link">Station Layers</a>
@@ -2136,7 +2144,7 @@ seismological_global:seismic_hazard_map
 
             <!-- ============================================================ -->
             <section id="guided-tour">
-                <h2 class="section-title">Guided Tour (62 steps) <span class="section-anchor">#</span></h2>
+                <h2 class="section-title">Guided Tour (67 steps) <span class="section-anchor">#</span></h2>
                 <p>The <strong>NCOP Guided Tour</strong> (graduation-cap icon, <code>#ncopTourToggle</code>) walks a first-time user through every category, every rail button, and every new feature in a single continuous flow. Currently <strong>62 workflow-ordered steps</strong> (latest additions: NOAA GEFS 35-Day Outlook, IWMI Flood Forecasting and Hawanama air quality; the Weather Report, Flash-Flood / Landslide and Story Panel steps describe the new district outlook, Landslide tab and four story briefings) that resolve real DOM targets and drive the sidebar / panels automatically as the user advances.</p>
 
                 <h3 class="subsection-title">Section flow</h3>
@@ -2531,6 +2539,237 @@ PMD_MONITOR_PASS  (rotate via .env / systemd Environment=)</code></pre>
             <section id="landslide-early-warning">
                 <h2 class="section-title">Landslide Early Warning <span class="section-anchor">#</span></h2>
                 <p>The <strong>Landslide</strong> tab of the Flash-Flood Early Warning panel (<code>#floodModelToggle</code>) runs landslide susceptibility and rainfall-triggered early warning on the same pilot areas and custom areas as the flood model, reusing its terrain pipeline and gap-free zone vectorisation. An AHP susceptibility model is the default; a locally calibrated model is used only where it was validated (Hunza). The full method, literature and validation are in <code>Functionality_documentation/LANDSLIDE_EARLY_WARNING_METHODOLOGY.md</code>. Files: <code>frontend/src/modules/landslide-model-control.js</code>; <code>project/ncop_internal/landslide_model_views.py</code> and related modules.</p>
+            </section>
+
+
+            <!-- ============================================================ -->
+            <section id="decision-board">
+                <h2 class="section-title">Decision Board <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>The <strong>Decision Board</strong> (<code>#decisionBoardToggle</code> on the right rail) answers one question: <em>which districts need attention over the next 7 days?</em> It reads <strong>18 sources</strong> on the server and puts all of them on one <strong>0&ndash;4 ladder</strong> &mdash; Normal, Watch, Advisory, Warning, Severe &mdash; so a rainfall forecast, an air-quality reading and a food-security alert can be compared on the same scale. Files: <code>project/ncop_internal/decision_board.py</code> (API <code>/api/decision-board/</code>), <code>frontend/src/modules/decision-board.js</code>, <code>decision-board-brief.js</code>, <code>styles/dashboard/_decision-board.css</code>. Tests: <code>project/ncop_internal/tests_decision_board.py</code>.</p>
+
+                <h3 class="subsection-title">What a card shows</h3>
+                <ul>
+                    <li><strong>Hazard and level</strong> on the shared ladder, with the hazard colours used everywhere else in NCOP (hazard and level colours are never themed).</li>
+                    <li><strong>The value it came from</strong> &mdash; the actual measurement or forecast, with its unit, never a bare label.</li>
+                    <li><strong>Confidence</strong> (0&ndash;1), raised or lowered by how the other models compare (below).</li>
+                    <li><strong>Who and what is exposed</strong> &mdash; people, and the infrastructure classes in <a href="#infrastructure-exposure">Exposure &amp; Infrastructure</a>.</li>
+                    <li><strong>Source and freshness</strong>. A stale or missing source is shown as such; it never reads as &ldquo;all clear&rdquo;.</li>
+                    <li><strong>Risk profile</strong> (below), expandable per district.</li>
+                </ul>
+
+                <h3 class="subsection-title">Priority order</h3>
+                <p>Districts are ranked by a priority index <code>P = 100 &times; hazard &times; exposure &times; vulnerability factor</code>. The vulnerability factor comes from the district&rsquo;s risk profile and is bounded to <strong>0.7&ndash;1.0</strong>, so the same storm ranks higher where people are poorer and further from help &mdash; impact-based warning rather than hazard-only warning. Background lanes (<strong>food security</strong>, <strong>drought</strong>) are listed but excluded from the ranking by default, because their data runs weeks behind.</p>
+
+                <h3 class="subsection-title">Multi-model agreement</h3>
+                <p>ECMWF IFS sets the rain and snow levels. Each of the other models NCOP already carries is read as numbers, put on the same rain bands and compared against ECMWF&rsquo;s <em>total</em> precipitation for the same UTC day:</p>
+                <ul>
+                    <li>each model that <strong>agrees</strong> multiplies confidence by <strong>1.08</strong>;</li>
+                    <li>each model showing under 10&nbsp;mm where ECMWF shows 25&nbsp;mm+ multiplies it by <strong>0.88</strong>;</li>
+                    <li>the result is clamped to <strong>0.3&ndash;0.95</strong>, so agreement never reads as certainty;</li>
+                    <li>where ECMWF is quiet but <strong>two or more</strong> other models reach Advisory, the <em>second-highest</em> level is added at confidence 0.55 (0.47 beyond day 2), and only for a day ECMWF actually covers. <strong>No single other model can raise a district on its own.</strong></li>
+                    <li>heat: GEFS daily maximum &ge; <strong>40&nbsp;&deg;C</strong> (PMD&rsquo;s plains heatwave level) multiplies heat confidence by 1.08.</li>
+                </ul>
+                <p>Models used: <strong>PMD WRF</strong> (reuses the GeoTIFFs the PMD Forecast map layers already fetched; skipped when its run is over 3 days old), <strong>GDPS</strong> (Environment Canada GeoMet WCS <code>GDPS_15km_Precip-Accum24h</code>, 7 requests of about 50&nbsp;KB every 6&nbsp;h), <strong>NOAA GEFS</strong> (the district values the 35-day outlook already computed &mdash; no extra download). Implementation: <code>project/ncop_internal/model_consensus.py</code>.</p>
+                <p class="note"><strong>Known mismatch:</strong> the sidebar&rsquo;s GDPS &ldquo;Accumulated Precipitation&rdquo; layer requests <code>GDPS_15km_ConvectivePrecip-Accum</code> &mdash; convective rain only, which under-reads winter and frontal rain. The board deliberately uses the <em>total</em> precipitation coverage instead.</p>
+
+                <h3 class="subsection-title">Risk profile (MHVRA)</h3>
+                <p>Each district carries a profile built the way <strong>INFORM Subnational</strong> and NDMA&rsquo;s own MHVRA build one, on three 0&ndash;10 dimensions whose geometric mean (each floored at 0.5) is the risk score. Classes are <strong>quintiles across Pakistan&rsquo;s districts</strong>, because every input is scaled relative to Pakistan &mdash; INFORM&rsquo;s fixed global thresholds would put most districts at &ldquo;High&rdquo;.</p>
+                <ul>
+                    <li><strong>Hazard &amp; exposure</strong> &mdash; river floods (people and assets in the 1-in-100-year floodplain, JRC/GloFAS), earthquakes (GEM 2023 475-year shaking; people where it reaches 0.3&nbsp;g), landslides (people on ground over 25&deg;, SRTM), drought (share of months in severe drought since 1991, SPEI-12, weighted to rural population), heat (days a year at 40&nbsp;&deg;C+, ERA5). Combined as <code>10 &minus; &prod;(10 &minus; h<sub>i</sub>)<sup>1/n</sup></code>.</li>
+                    <li><strong>Vulnerability</strong> &mdash; relative wealth (Meta RWI), dependants (WorldPop under-5 and 65+), rural share (GHSL SMOD).</li>
+                    <li><strong>Lack of coping capacity</strong> &mdash; <code>(2 &times; travel time to a city + health facilities + schools + road density) / 5</code>.</li>
+                </ul>
+                <p><strong>Built monthly, never per request:</strong> <code>python manage.py build_mhvra</code> (about 21 minutes, roughly 70 small Earth Engine requests) writes <code>media/gefs/district_reports/mhvra.json</code> (about 130&nbsp;KB). The web process only reads that file, and marks it stale after 45 days. Implementation: <code>project/ncop_internal/mhvra.py</code>.</p>
+                <p class="note"><strong>Limits:</strong> a relative index, not a loss estimate. Population is GPW 2020. The floodplain covers GloFAS rivers, not hill torrents or city drainage. Landslide exposure uses slope only. The earthquake layer is rock-site and does not replace site studies. The Malaria Atlas Project&rsquo;s 2019 healthcare-travel asset is corrupted in Earth Engine, so travel time to cities (2015) stands in. <strong>No PostGIS is needed</strong> at district level; it would only pay off for village- or building-level work (Open Buildings footprints, settlement-level road and stream intersections).</p>
+
+                <h3 class="subsection-title">Map and exports</h3>
+                <ul>
+                    <li><strong>Choropleth:</strong> the board can colour <code>gcop:district_boundary</code> by level for any day of the window, or by risk class. It uses Mapbox <strong>feature state</strong> with <code>promoteId</code>, and writes only the districts that changed, so re-colouring never rebuilds the source.</li>
+                    <li><strong>Hover</strong> links the table row and the map both ways.</li>
+                    <li><strong>Brief export:</strong> PDF, Word or CSV &mdash; cover, headline tiles, top-30 table, the map image, province table, inbox and sources. The CSV has one row per district &times; hazard, plus the risk columns (<code>risk_0_10</code>, <code>risk_class</code>, <code>hazard_exposure_0_10</code>, <code>vulnerability_0_10</code>, <code>lack_of_coping_0_10</code>, <code>people_in_100yr_floodplain</code>).</li>
+                </ul>
+
+                <h3 class="subsection-title">Why it is cheap to run</h3>
+                <ul>
+                    <li>Built on the server and cached in memory; the browser downloads it only when it changed (<strong>ETag</strong> / HTTP 304).</li>
+                    <li><strong>One background thread per source</strong>, single-flight (a lock prevents duplicate builds), with back-off after a failure and disk caches that survive a restart. No thread pool grows with traffic.</li>
+                    <li>Earth Engine is rationed: drought 1 call a day, the risk profile about 70 small requests a <em>month</em> from a management command. The web process makes none of them.</li>
+                </ul>
+                <p class="note"><strong>Unapproved thresholds:</strong> the ladder mapping (Food Alert &rarr; Severe and the rest), the snow Severe threshold (20&nbsp;cm/day, which likely over-warns) and the air-quality Severe rule still need NDMA sign-off.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="district-values">
+                <h2 class="section-title">How district values are calculated <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>Every district number in NCOP &mdash; the Weather Report&rsquo;s district tables, the ECMWF/Hawanama district reports and the Decision Board &mdash; comes from the same pipeline, so the same district never gets two different answers. Implementation: <code>project/ncop_internal/district_reports.py</code>.</p>
+
+                <h3 class="subsection-title">The shared grid</h3>
+                <ul>
+                    <li><code>gcop:district_boundary</code> is rasterised <strong>once</strong> at <strong>0.025&deg;</strong> (about 2.8&nbsp;km) over the window 60.25&ndash;78.25&deg;E, 23.25&ndash;37.75&deg;N, giving each district pixel a district id. Cached as <code>_district_raster_v1.npz</code>.</li>
+                    <li>A forecast grid is sampled at those pixels: <strong>mean</strong> is area-weighted over the district polygon; <strong>max</strong> is the highest grid point touching the district.</li>
+                    <li>ECMWF IFS is read on its own 0.25&deg; grid points (73 &times; 59 cells) in a <strong>single</strong> <code>computePixels</code> call per layer covering every forecast day at once.</li>
+                </ul>
+
+                <h3 class="subsection-title">Level from a value: the 10% rule</h3>
+                <p>A district&rsquo;s level is <strong>the highest band that covers at least 10% of its area</strong> (<code>AREA_SHARE = 0.10</code>), not the district average and not a single worst pixel. A district average hides a cloudburst over one tehsil; one pixel over-warns the whole district. Cards therefore quote both the district mean and the band that triggered the level.</p>
+                <table>
+                    <thead><tr><th>Layer</th><th>Unit</th><th>Band thresholds (levels 1&ndash;4)</th><th>Value used</th></tr></thead>
+                    <tbody>
+                        <tr><td>ECMWF total precipitation</td><td>mm/day</td><td>10 / 25 / 50 / 100</td><td>24&nbsp;h accumulation differenced between forecast steps, per UTC day</td></tr>
+                        <tr><td>ECMWF snowfall</td><td>mm water equivalent/day</td><td>2 / 5 / 10 / 20</td><td>precipitation in 6&nbsp;h blocks weighted by precipitation type (snow 1.0, wet snow 0.5)</td></tr>
+                        <tr><td>Heat index (feels-like)</td><td>&deg;C</td><td>27 / 32 / 41 / 54</td><td>daily maximum of the NOAA heat index from 2&nbsp;m temperature and dew point (06&ndash;12&nbsp;UTC window)</td></tr>
+                        <tr><td>ECMWF wind / cyclone</td><td>km/h</td><td>62 / 89 / 118 / 150</td><td>maximum 10&nbsp;m gust over the day (gale &rarr; storm &rarr; cyclone force)</td></tr>
+                        <tr><td>Precipitation type</td><td>category</td><td>rain / mixed / snow &amp; ice pellets / freezing</td><td>instantaneous category, never smoothed; ranked by severity</td></tr>
+                        <tr><td>NOAA GEFS rain</td><td>mm/day</td><td>same 10 / 25 / 50 / 100</td><td>wettest cell in the district (<code>precip_max</code>), ensemble mean</td></tr>
+                        <tr><td>NOAA GEFS heat</td><td>&deg;C</td><td>40 (confirmation only)</td><td>daily maximum 2&nbsp;m temperature</td></tr>
+                        <tr><td>GDPS / PMD WRF rain</td><td>mm/day</td><td>same 10 / 25 / 50 / 100</td><td>same 10%-of-district rule, for comparison with ECMWF</td></tr>
+                        <tr><td>PMD station rain</td><td>mm/24&nbsp;h</td><td>same 10 / 25 / 50 / 100</td><td>measured gauge total; counted only if under 3&nbsp;h old</td></tr>
+                        <tr><td>Drought</td><td>% of normal + VCI</td><td>see below</td><td>convergence of evidence, never Severe</td></tr>
+                    </tbody>
+                </table>
+                <p><strong>Drought</strong> follows the European Drought Observatory&rsquo;s convergence-of-evidence idea: rain under 75% of normal over 90 days alone &rarr; <strong>Watch</strong>; with vegetation stress (VCI under 0.35) &rarr; <strong>Advisory</strong>; both severe (under 50% and VCI under 0.2) &rarr; <strong>Warning</strong>; never Severe without an official declaration. Data: CHIRPS v3 and MODIS VCI, 1 Earth Engine call a day (<code>drought_districts.py</code>). CHIRPS arrives about a month late, which is why drought is a background lane.</p>
+                <p><strong>Units and time:</strong> ECMWF days are <strong>UTC</strong> days; station and forecast-card times are <strong>PKT</strong>. Earth Engine&rsquo;s IFS temperature bands are already in &deg;C (not kelvin). Every number shown carries its unit.</p>
+
+                <h3 class="subsection-title">People and assets affected</h3>
+                <p>Exposure is counted on the same pixels: for a hazard, NCOP sums each exposure class over the district pixels at <strong>Advisory or worse</strong>. Per district the <strong>largest</strong> hazard count is reported, never the sum, so one person is not counted twice for rain and wind.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="infrastructure-exposure">
+                <h2 class="section-title">Exposure &amp; Infrastructure <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>One sparse table on the 0.025&deg; district grid holds what each pixel contains, so any hazard area can be turned into &ldquo;what is in it&rdquo; with a single sum. Built once and cached as <code>_district_exposure_v2.npz</code> (rebuilt when older than 30 days); classes come from NCOP&rsquo;s own GeoServer layers and from open global rasters.</p>
+                <table>
+                    <thead><tr><th>Class</th><th>Unit</th><th>Source</th></tr></thead>
+                    <tbody>
+                        <tr><td>People</td><td>persons</td><td>CIESIN GPW v4.11 UN-adjusted density 2020 (~1&nbsp;km) &times; pixel area, via Earth Engine</td></tr>
+                        <tr><td>Built-up land <em>(new)</em></td><td>km&sup2;</td><td>JRC GHSL built-up surface 2020 (100&nbsp;m) &mdash; built-up m&sup2; per cell, re-expressed as area per district pixel</td></tr>
+                        <tr><td>All roads <em>(new)</em></td><td>km</td><td>OpenStreetMap, the same data the <strong>Road Network &amp; Surface</strong> sidebar layer draws</td></tr>
+                        <tr><td>Roads known to be unpaved <em>(new)</em></td><td>km</td><td>OpenStreetMap: an unpaved surface tag, plus tracks with no surface tag &mdash; a floor, see the note below</td></tr>
+                        <tr><td>Road bridges <em>(new)</em></td><td>count</td><td>OpenStreetMap <code>bridge</code> tag</td></tr>
+                        <tr><td>Motorways / national highways</td><td>km</td><td>NCOP GeoServer <code>infrastructure_global:motorways</code> / <code>:highways</code> (NHA network)</td></tr>
+                        <tr><td>Schools, settlements, airports</td><td>count</td><td>NCOP GeoServer <code>gcop:schools</code> / <code>:settlements</code> / <code>:airports</code> (the sidebar&rsquo;s <strong>Infrastructure</strong> subcategory)</td></tr>
+                        <tr><td>Health facilities, railway stations, seaports</td><td>count</td><td>NCOP GeoServer <code>infrastructure_global:*</code></td></tr>
+                    </tbody>
+                </table>
+                <p><strong>Why unpaved roads are tracked separately:</strong> an unpaved road washes out in rain a paved road shrugs off, and it is usually the only way into the village behind it &mdash; so it is a vulnerability signal, not just an asset count.</p>
+                <p><strong>Measured on 3 December 2026:</strong> 1,242,831 road ways inside Pakistan&rsquo;s district window, <strong>613,023&nbsp;km</strong> of road in total, <strong>94,141&nbsp;km</strong> known to be unpaved and <strong>30,019</strong> road bridges, in a 76-second pass. By road class: residential 744,425 ways, unclassified 213,096, service 69,919, track 62,631, tertiary 52,972, living street 51,684, secondary 15,031, primary 10,319.</p>
+                <p class="note"><strong>Read the unpaved number as a floor, not a share.</strong> Only <strong>10.1%</strong> of those road ways carry a <code>surface</code> tag at all (125,023 of 1,242,831), and among the ones that do, roughly half are unpaved (asphalt 53,759 ways and concrete 1,340 against unpaved 29,773, ground 23,927, compacted 7,053, dirt 3,794 and gravel 400). So &ldquo;roads known to be unpaved&rdquo; counts only what OpenStreetMap actually records plus untagged tracks; the true unpaved length across Pakistan is several times larger. Every build prints the tagging coverage it saw, so the floor is never mistaken for the share. Treat it as &ldquo;at least this much unpaved road is affected&rdquo;.</p>
+                <p class="note"><strong>One known pitfall, fixed:</strong> GDAL&rsquo;s OSM driver silently truncates when you iterate a single layer &mdash; a first run read 35,960 of 1.4&nbsp;million ways and reported 24,085&nbsp;km for the whole country, which looks plausible until you compare it with Pakistan&rsquo;s real network. The build therefore sets <code>OGR_INTERLEAVED_READING=YES</code> and reads features at the <em>dataset</em> level (<code>gdal.OpenEx</code>, not <code>ogr.Open</code>, since only <code>gdal.Dataset</code> exposes that).</p>
+                <p><strong>Roads are built offline:</strong> <code>python manage.py build_osm_roads</code> downloads the Geofabrik Pakistan extract (about 160&nbsp;MB), makes <strong>one pass</strong> over it with GDAL&rsquo;s OSM driver inside Pakistan&rsquo;s district window, accumulates straight into the district grid (no road geometry is kept) and writes a small <code>.npz</code>. Monthly is enough. The web process only reads the result, and never downloads anything. Implementation: <code>project/ncop_internal/osm_roads.py</code>.</p>
+                <p class="note"><strong>Why not Google Open Buildings for national counts:</strong> the <strong>Exposure &mdash; Buildings</strong> sidebar layer draws Open Buildings v3 footprints from zoom 12, which is exactly what it is good for. Aggregating it nationally is not viable: the polygons are a feature collection with roughly 3&nbsp;million buildings per 1&deg; box, rasterising it exceeds Earth Engine&rsquo;s memory limit, and a plain count of one box took about 4 minutes of quota. GHSL built-up surface gives a measured area at a fraction of the cost, so built-up land is reported in km&sup2; rather than as an invented building count.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="live-stations">
+                <h2 class="section-title">Live Stations &amp; City Forecast <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>PMD Monitor stopped taking in data during 2026: station METAR and SYNOP on <strong>31 October</strong>, the city forecast in <strong>August</strong>, lightning in <strong>August</strong>. Its flood automatic weather stations and WRF runs are still live. NCOP therefore rebuilds the two affected layers from sources that are current and open. Implementation: <code>project/ncop_internal/pmd_live.py</code>.</p>
+
+                <h3 class="subsection-title">PMD Weather Stations &mdash; <code>/api/pmd/stations-live/</code></h3>
+                <p>The newest report per station, merged from three feeds, with times in <strong>PKT</strong>:</p>
+                <ul>
+                    <li><strong>PMD SYNOP via the WMO network</strong> (Ogimet mirror, one request an hour for the last 26&nbsp;h). The FM-12 reports are decoded in NCOP: temperature, dew point, humidity, pressure, wind, visibility, present weather, 24&nbsp;h maximum and minimum, and <strong>measured rain</strong> from the 6RRRt and 7R24 groups.</li>
+                    <li><strong>Airport METARs</strong> (NOAA Aviation Weather Center, every 10 minutes).</li>
+                    <li><strong>PMD flood AWS</strong> from PMD Monitor, which is still live. Note these rows are timestamped in <strong>UTC</strong>, unlike Monitor&rsquo;s METAR/SYNOP rows.</li>
+                </ul>
+                <p>Station coordinates are kept in <code>media/pmd_live/station_meta.json</code> so a Monitor outage cannot lose them. A station is marked <strong>fresh</strong> only if it reported within 3 hours; anything silent for over 26 hours is dropped. The same stations feed the NWFC Observations layer&rsquo;s fallback, Flood Watch&rsquo;s station rain and the Decision Board.</p>
+
+                <h3 class="subsection-title">City 12-step Forecast &mdash; <code>/api/pmd/city-forecast/</code></h3>
+                <p><strong>50 Pakistani cities</strong>, in <strong>12-hour steps</strong> starting 08:00 and 20:00&nbsp;PKT, for up to 6 days, from the ECMWF run NCOP already uses &mdash; <strong>one Earth Engine call per run</strong> (twice a day), cached on disk. Per step: temperature at the step midpoint, 12&nbsp;h maximum and minimum, humidity, 10&nbsp;m wind with direction and Beaufort description, the 12&nbsp;h gust maximum, rain total, rain over the following 24&nbsp;h, pressure, and a rain/snow label.</p>
+                <p>Two corrections make it usable in the mountains and on the coast:</p>
+                <ul>
+                    <li><strong>Height correction.</strong> Temperatures are moved from the model&rsquo;s own ground height (derived hypsometrically from surface and sea-level pressure) to the city&rsquo;s real height (SRTM) at the standard <strong>6.5&nbsp;&deg;C per km</strong>. ECMWF places Gilgit at about 4,170&nbsp;m against its real 1,469&nbsp;m, so without this the forecast is roughly 17&nbsp;&deg;C too cold.</li>
+                    <li><strong>Nearest land grid point.</strong> Of the four surrounding 0.25&deg; grid points, the nearest one on land is used (land-sea mask). Before this, Karachi&rsquo;s overnight minimum read about 22&nbsp;&deg;C instead of 16.8&nbsp;&deg;C, pulled up by the sea.</li>
+                </ul>
+                <p>The rain-or-snow label follows the <em>corrected</em> city temperature, not the model&rsquo;s own ground.</p>
+                <p class="note"><strong>Still blocked, and deliberately so:</strong> <code>weather.gov.pk</code> (the NWFC daily-forecast prose) and FFD meteograms sit behind a Cloudflare bot challenge, and FFD&rsquo;s river-state endpoints are token-gated. <strong>NCOP does not attempt to bypass either.</strong> The supported fix is on PMD&rsquo;s side &mdash; an IP allow rule for the NCOP server, or a WAF-skip header placed in <code>NWFC_REQUEST_HEADERS</code> in <code>.env</code>, which <code>pmd_nwfc.py</code> already sends on every request. Until then the weekly outlook falls back to prose written from the live ECMWF district forecast, flagged as a fallback.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="situation-awareness">
+                <h2 class="section-title">Situation Awareness &mdash; what the weather will do, to what, and when <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>A rainfall band is not yet a decision. Situation awareness adds the next link in the chain: <em>this much snow, on that road, above that height, closes it the day after tomorrow</em>. Implementation: <code>project/ncop_internal/situation.py</code>.</p>
+                <p><strong>It computes nothing new.</strong> Every number comes from a document NCOP has already built for another purpose &mdash; the ECMWF district reports (which already carry per-road impacts with named stretches and terrain) and the National Flood Watch (which already carries FFD barrage readings, reservoir freeboard, GloFAS and Flood Hub). So it adds no Earth Engine call, no download, no file and no thread: it runs inside the board build that was happening anyway, in a few milliseconds. On 4&nbsp;December 2026 it produced 160 effects across the country.</p>
+                <table class="data-table">
+                    <thead><tr><th>Effect</th><th>Rule</th></tr></thead>
+                    <tbody>
+                        <tr><td>Road blocked by snow</td><td>Snowfall at the blocking band along a sampled road, with the stretch named and its highest point given</td></tr>
+                        <tr><td>Snow slides onto a road</td><td>New snow over 3&nbsp;days on avalanche terrain (about 10&nbsp;cm in poor conditions, 30&nbsp;cm critical)</td></tr>
+                        <tr><td>Landslides onto a road</td><td>Rain against the intensity&ndash;duration threshold for that ground</td></tr>
+                        <tr><td>Ice on a road</td><td>Precipitation type is freezing rain or freezing drizzle</td></tr>
+                        <tr><td>River flow at a barrage</td><td>FFD&rsquo;s own published low/medium/high limits; reported from 70% of the low limit upward</td></tr>
+                        <tr><td>Water running off the ground <em>(new)</em></td><td>ECMWF surface runoff over 10&nbsp;mm in a day (25&nbsp;mm more strongly), with forecast soil wetness as context</td></tr>
+                        <tr><td>Snowmelt into the streams</td><td>Lying snow below the freezing level (see below)</td></tr>
+                        <tr><td>Glacial-lake sensors</td><td>How many are online. <strong>No outburst is ever forecast from offline sensors</strong></td></tr>
+                    </tbody>
+                </table>
+
+                <h3 class="subsection-title">Snowmelt: why it is read from 2&nbsp;m temperature and never from 850&nbsp;hPa</h3>
+                <p>The 850&nbsp;hPa surface stands about 1,460&nbsp;m up. Over ground higher than that it is <em>below the surface</em>, and the model reports an extrapolated, unphysical value. On 3&nbsp;December 2026 the 850&nbsp;hPa field read <strong>+8.8&nbsp;&deg;C over Hunza</strong> while the 2&nbsp;m field read <strong>&minus;14.4&nbsp;&deg;C</strong> (Skardu: +9.5 against &minus;10.1). An early version of this rule read melt off 850&nbsp;hPa and invented a thaw in the Karakoram, producing 572 signals.</p>
+                <p>Melt now uses the <strong>degree-day method</strong>, which is what glaciology uses to turn temperature into melt (Braithwaite 1995; Hock 2003). It takes the <em>daily mean</em> 2&nbsp;m temperature &mdash; which is why the district report averages the day rather than taking its peak. Each district&rsquo;s average temperature belongs at its average ground height, so it is carried to each 500&nbsp;m snow height band at the ICAO standard lapse rate of 6.5&nbsp;&deg;C/km before asking which bands sit above freezing.</p>
+                <p class="note"><strong>Three limits, all stated in the signal itself.</strong> (1)&nbsp;Snow below <strong>1,000&nbsp;m is never counted</strong>: MODIS MOD10A2 maps the 8-day <em>maximum</em> extent and reads bright desert as snow &mdash; it put 112&nbsp;km&sup2; of &ldquo;snow&rdquo; in Bahawalnagar, a Punjab desert district at about 150&nbsp;m. (2)&nbsp;The snow map&rsquo;s <strong>age is quoted in every signal</strong>, drops confidence past 8&nbsp;days and suppresses the signal entirely past 21. (3)&nbsp;NCOP stops at &ldquo;this much snow is above freezing&rdquo; &mdash; converting that to a volume of water needs a degree-day factor calibrated per basin, which Pakistan has not published.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="ecmwf-parameters">
+                <h2 class="section-title">More ECMWF IFS parameters <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>Six further parameters from the same ECMWF IFS open forecast, each with its own toggle under <strong>ECMWF Weather Forecast Parameters</strong>, a legend and a thumbnail. They come from the run NCOP already reads, so they add no new dependency and no new credential.</p>
+                <table class="data-table">
+                    <thead><tr><th>Layer</th><th>What it shows</th><th>Used by the board for</th></tr></thead>
+                    <tbody>
+                        <tr><td>Accumulated Precipitation</td><td>Running total since the run started, to the end of each day</td><td>Map only &mdash; the whole-event total, for soaked ground and reservoir filling</td></tr>
+                        <tr><td>Air Temperature (daily average)</td><td>Mean 2&nbsp;m temperature over the day</td><td><strong>Cold</strong> levels and the snowmelt rule</td></tr>
+                        <tr><td>Thunderstorm Fuel (CAPE)</td><td>Most-unstable CAPE every 6&nbsp;hours</td><td><strong>Thunderstorms</strong>, but only together with rain</td></tr>
+                        <tr><td>Surface Runoff</td><td>Rain and melt the ground cannot absorb, per day</td><td>The &ldquo;water running off the ground&rdquo; effect</td></tr>
+                        <tr><td>Soil Wetness (top 7&nbsp;cm)</td><td>Forecast volumetric soil moisture at midday</td><td>Context on runoff: wet ground sheds the next rain</td></tr>
+                        <tr><td>Frost &amp; Cold (daily minimum)</td><td>Lowest 2&nbsp;m temperature of the day, from +4&nbsp;&deg;C down</td><td>Map only &mdash; frost, which is a field-level question</td></tr>
+                    </tbody>
+                </table>
+                <p class="note"><strong>Not available, and why.</strong> Snow depth (<code>sd</code>), snow density (<code>rsn</code>), convective precipitation (<code>cp</code>) and the cloud-cover fields (<code>tcc/hcc/mcc/lcc</code>) are in ECMWF&rsquo;s open-data catalogue but <strong>not in Earth Engine&rsquo;s copy</strong> &mdash; checked against the 157 bands it publishes. They exist only as CCSDS-packed GRIB, which NCOP&rsquo;s GDAL cannot read without a new library. Snow depth is the one worth revisiting: it would let lying snow be <em>forecast</em> rather than read from an eight-day-old MODIS composite.</p>
+
+                <h3 class="subsection-title">Thunderstorms: CAPE is fuel, not a forecast</h3>
+                <p>A sounding with 3,000&nbsp;J/kg and nothing to lift it gives a clear afternoon. So the board raises a storm only where instability <em>and</em> at least 10&nbsp;mm of rain are forecast on the same day in the same district: 1,000&ndash;2,500&nbsp;J/kg Watch, 2,500&ndash;4,000 Advisory, 4,000+ Warning. <strong>Never Severe</strong> &mdash; what separates an ordinary thunderstorm from an organised, damaging one is deep-layer wind shear, which NCOP does not carry, so the worst case cannot be identified and is not claimed. Bands follow Rasmussen &amp; Blanchard (1998) and Craven &amp; Brooks (2004).</p>
+
+                <h3 class="subsection-title">Cold</h3>
+                <p>Daily <em>mean</em> air temperature, for the band covering at least 10% of the district: 5&nbsp;&deg;C or below Watch, 0 or below Advisory, &minus;5 or below Warning, &minus;10 or below Severe. A daily mean of 5&nbsp;&deg;C is already a cold day for Pakistan &mdash; Lahore&rsquo;s December mean is about 12&nbsp;&deg;C &mdash; and at 0 and below, standing water freezes all day. This is free air temperature, not a frost forecast for a particular field.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="board-loader-and-literature">
+                <h2 class="section-title">Board loading and the literature tab <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <h3 class="subsection-title">A task list, not a spinner</h3>
+                <p>The board pulls fourteen sources together and a first build after a restart can take a minute, so the wait is shown as the checklist it is working through &mdash; grid and exposure, ECMWF, cross-check models, LHASA-2, drought, stations, the Watches, PMD warnings, the alert inbox, situation awareness, ranking &mdash; each ticking from waiting to ready with its own timing. A task only reads <em>ready</em> when every source it fetched is up to date; otherwise it names the source and its state, so &ldquo;GLOF sensors (unavailable)&rdquo; is never mistaken for a crash. Served by <code>GET /api/decision-board/progress/</code>, which is <code>no-store</code> and reads only process memory, so polling it costs nothing. It is deliberately a separate endpoint because the board itself is ETag-cached on its build time.</p>
+
+                <h3 class="subsection-title">Data &amp; literature tab</h3>
+                <p>Every dataset and every calculation on the board, with the published work behind it: 29 rows across 9 groups with 69 references, from <code>project/ncop_internal/board_method.py</code>. Each row answers what is measured, from which dataset, how often it updates, by what rule, where that rule was published, and &mdash; the field that matters most in a crisis &mdash; <strong>what the number cannot tell you</strong>. Rules NCOP set itself are marked &ldquo;NCOP rule&rdquo; rather than dressed in a citation. Tests check that the thresholds quoted in the catalogue still match the constants in the code, so the two cannot drift apart.</p>
+
+                <h3 class="subsection-title">Earth Engine cost</h3>
+                <p>An ECMWF district report is a function of one IFS run, and a run changes twice a day &mdash; but the report cache expires every 30&nbsp;minutes, so each report used to be recomputed about <strong>24 times per run</strong>, reducing the same images over all 163 districts each time. Reports now compare the run and the frame list first and reuse the cached numbers when nothing has changed: an unchanged-run rebuild went from 8&ndash;25&nbsp;seconds to effectively zero. That saving more than pays for the three new reports (CAPE, runoff, soil wetness) this release adds.</p>
+            </section>
+
+            <!-- ============================================================ -->
+            <section id="glof-stations">
+                <h2 class="section-title">Glacier-lake (GLOF) stations &mdash; a dead feed replaced <em>(new)</em> <span class="section-anchor">#</span></h2>
+
+                <h3 class="subsection-title">What was wrong</h3>
+                <p>NCOP read glacier lakes through the GCOP relay of PMD Monitor, <code>/api/pmd/monitor/glof-obs/</code>. That feed answers with <strong>185 stations in which every reading is null</strong>, every station <code>OFFLINE</code> and no station carrying an observation time &mdash; while <strong>147 of them still show a &ldquo;WARNING&rdquo; label</strong> left over from PMD&rsquo;s last good run. NCOP refused to read a label with no reading behind it as an alert, which was right, but it meant the glacial lakes were in practice <em>unmonitored</em>: situation awareness had to announce &ldquo;no glacial-lake sensor is reporting&rdquo;, and the map painted 147 stations orange for an &ldquo;imminent threat&rdquo; that no sensor had measured.</p>
+
+                <h3 class="subsection-title">What replaced it</h3>
+                <p>PMD&rsquo;s <strong>Parameters API</strong> serves the same network over a live path. The station ids are the same PMD Datascape v3 ids as the dead relay (relay <code>955200</code> is <code>Gulkin_ARG_1</code>; this API&rsquo;s <code>955500</code> is <code>Gulkin_DG_1</code>), so this is not a second, parallel network &mdash; it is the same sensors, reporting. Measured on 4&nbsp;December&nbsp;2026: <strong>178 of 251 stations</strong> had reported within 48&nbsp;hours and <strong>67 of 101 water-level gauges</strong> were current, against <strong>0 of 185</strong> on the relay. <code>project/ncop_internal/pmd_params.py</code> holds the client; the relay is kept in the code only so the two can be compared.</p>
+                <p>Readings refresh on a 10-minute cron upstream, so NCOP reads on the same cadence and no faster, in a background thread, kept on disk: a request is served from the last good copy and never waits on PMD. Four endpoints: <code>/api/pmd/glof/stations/</code> (readings merged per station), <code>/api/pmd/glof/parameter/</code> (one of PMD&rsquo;s 42 parameters across every station that reports it), <code>/api/pmd/glof/trend/</code> (the series behind one station, for the popup chart) and <code>/api/pmd/glof/elements/</code> (the parameter roster).</p>
+
+                <h3 class="subsection-title">Alert states, and the four guards that stop false alarms</h3>
+                <p>A station&rsquo;s state is <strong>PMD&rsquo;s own classification of its own gauge</strong>: Normal, Warning (PMD state 40&ndash;69), Pre-alarm (70&ndash;89), Alarm (90+), Error (state 20) and Inactive. On the board those become Advisory, Warning and Severe respectively; Error and Inactive raise nothing. Every guard below exists because the raw feed tripped it in testing:</p>
+                <ul>
+                    <li><strong>Only gauge readings may raise a level</strong> &mdash; water level, discharge and the on-site alarm button. PMD also puts alarm bands on <em>battery voltage</em>, and with every parameter allowed to escalate, <code>Arkari_WLR_1</code> became an &ldquo;Alarm&rdquo; station on a battery reading of 11.6&nbsp;V and <code>Reshun-Booni_WP_2</code> on 0.0&nbsp;V &mdash; a flat battery announced as a glacial-lake flood. Rain and air-temperature bands are weather warnings, and NCOP already carries rain from ECMWF, GEFS, IMERG and its own gauges, so letting them fire here would both misname the hazard and count it twice. Battery state is still reported, as a servicing note.</li>
+                    <li><strong>A reading must be physically possible.</strong> PMD passes a sensor fault through as <code>2147483.647</code> &mdash; INT32_MAX in milli-units &mdash; and on 4&nbsp;December <code>Gabral_DG_1</code> reported exactly that as a water level, stamped &ldquo;Warning&rdquo;. A gauge claiming 2,147&nbsp;km of water is a broken gauge, so an out-of-range reading becomes Error, keeps its raw number for whoever services the station, and raises nothing. Stage is allowed slightly negative, because a pressure transducer&rsquo;s zero is a datum and not the river bed (11 of 100 gauges read between &minus;0.92&nbsp;m and 0&nbsp;m).</li>
+                    <li><strong>48 hours of silence is Inactive</strong>, whatever state PMD last stamped on the station. This is PMD&rsquo;s own rule, and it is the one that keeps the relay&rsquo;s 147 stale &ldquo;WARNING&rdquo; labels harmless for good.</li>
+                    <li><strong>Reading times are Pakistan time, not UTC.</strong> PMD stamps <code>lastUpdate</code> and each trend point in UTC+5 but suffixes them <code>Z</code>; only <code>fetchedAt</code> is really UTC. Measured at 06:44&nbsp;UTC on 4&nbsp;December, the newest water-level stamp read 12:30Z &mdash; 5.76&nbsp;hours <em>ahead</em> of UTC on a network that reports every 10&nbsp;minutes. Read as UTC, the 48-hour rule would have run on a 53-hour clock and operators would have seen negative ages. A test asserts the typical reading is never dated in the future, so if PMD ever fixes the suffix it fails loudly rather than silently ageing every reading by five hours.</li>
+                </ul>
+
+                <h3 class="subsection-title">On the map and on the board</h3>
+                <p>Under <strong>PMD Glaciers &amp; GLOF</strong>, <em>GLOF Stations (live)</em> carries the merged station view, coloured by PMD&rsquo;s six states, with a white ring marking the stations that actually have a lake gauge on them as opposed to weather-only sites. <em>Station Readings by Parameter</em> shows one of PMD&rsquo;s 42 parameters at a time across the network. Both popups give the readings, how old each is, PMD&rsquo;s own threshold band where it publishes one, and a <strong>7-day trend chart</strong> for the reading that matters &mdash; PMD&rsquo;s own &ldquo;pick a parameter, click a station, see its trend&rdquo; view. Silent stations stay on the map in grey rather than being dropped, so it is visible which sensors are down. The static <em>Glacier Lake Inventory</em> (2018&ndash;21) is unchanged and complements these: it says which lakes sit above a gauge.</p>
+                <p>The Decision Board gained a <strong>Glacial-lake floods</strong> hazard and its own loader task. On 4&nbsp;December it put four districts on the board from live gauges &mdash; Hunza (<code>Shimshal_DG_1</code>, in the Khurdopin valley), Chitral (<code>Reshun-Booni_DG_1</code>), Ghanche (<code>Khaplu_DG_1</code>) and Shigar (<code>Arandu_DG_1</code>) &mdash; which the dead relay could never have shown. Confidence is 0.8, dropping to 0.6 on a reading more than 6&nbsp;hours old, and the age is written into the signal.</p>
+                <p><strong>What a gauge cannot tell you.</strong> It sees a surge that has already begun, so it buys the hours the water takes to travel downstream &mdash; it is not a forecast, and it cannot say a lake is about to burst. One gauge speaks for one valley, and a lake can burst above a gauge that never sees it coming. Because only about two thirds of the water-level gauges were current, situation awareness still reports partial blindness: when fewer than 60&nbsp;per cent are reporting it says how many valleys are unwatched, on the principle that <em>a gauge that is silent is not a gauge that is calm</em>.</p>
             </section>
 
             <!-- ============================================================ -->
