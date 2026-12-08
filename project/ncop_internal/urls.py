@@ -12,7 +12,7 @@ from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
 from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView, EcmwfOutlookView
-from .decision_board import DecisionBoardProgressView, DecisionBoardView
+from .decision_board import DecisionBoardProgressView, DecisionBoardTehsilsView, DecisionBoardView
 from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
 from .pmd_nwfc import NwfcObservationsView
 from .pmd_live import CityForecastView, LiveStationsView
@@ -109,6 +109,7 @@ urlpatterns = [
     # Early-warning data layers from Earth Engine (heat, fires, NO2, smoke, soil, drought, buildings)
     path("api/decision-board/", DecisionBoardView.as_view(), name="decision-board"),
     path("api/decision-board/progress/", DecisionBoardProgressView.as_view(), name="decision-board-progress"),
+    path("api/decision-board/tehsils/", DecisionBoardTehsilsView.as_view(), name="decision-board-tehsils"),
     path("api/district-reports/<slug:key>/", DistrictReportView.as_view(), name="district-report"),
     path("api/district-reports/<slug:key>/snapshot/<int:index>.png", DistrictReportSnapshotView.as_view(), name="district-report-snapshot"),
     path("api/district-reports/<slug:key>/map/<slug:name>.png", DistrictReportMapView.as_view(), name="district-report-map"),

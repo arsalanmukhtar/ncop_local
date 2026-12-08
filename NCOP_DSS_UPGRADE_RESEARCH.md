@@ -477,6 +477,96 @@ layer unbuildable rather than just the part being improved. Population is now
 versioned separately as its own Earth-Engine-only overlay, so it can be
 improved without `.35` and leaves the previous file valid underneath.
 
+## 9C. Delivered 8 Dec 2026 (work order item 3: the impact sentence, as an Outlook tab)
+
+**Status: built and tested.** `project/ncop_internal/board_outlook.py`, 44 tests in
+`tests_board_outlook.py`, rendered as a new **Outlook** tab on the Decision Board. Full suite
+**799 passing, 1 skipped**.
+
+Item 3 of the work order was "an impact sentence". It shipped as a whole tab, because an impact
+sentence with nowhere to live is a tooltip. The tab writes one narrative per day for **today and
+the six days after it** - the same seven-day span PMD's own weekly outlook runs - for all
+**sixteen** hazards, naming affected districts by province, with the people and infrastructure
+NCOP already measures inside the hazard area, the protective action, and the other hazards this
+one drags along with it.
+
+**It composes; it does not compute.** Every number was already worked out for the board. A test
+asserts the module imports no HTTP library and no Earth Engine, and the board composes it inside a
+`try`, so a wording bug costs the tab and not the board.
+
+**The ordering is a measured decision, not a style choice.** Sutton (2026), *Content Mapping: An
+Experimental Analysis of Missing Message Content* (JCCM, online 5 Aug 2026, DOI
+10.1111/1468-5973.70213), ran a 2x7 experiment removing one message element at a time and found
+**hazard impact had the largest effect** on understanding, believing, personalising and deciding -
+larger than the hazard's name, larger than the protective-action guidance. So the impact sentence
+is the largest, highest-contrast text in every record, and the hazard label and the reading are
+support around it. The five contents each record carries are Mileti & Sorensen's (ORNL-6609, Oak
+Ridge National Laboratory, Aug 1990) - source, hazard, location, time, guidance - laid out in
+CAP v1.2's headline / description / instruction shape, under WMO-No. 1150's impact-based framing.
+
+**Two bugs the first render caught, both worth recording:**
+
+| found | why it mattered |
+|---|---|
+| A landslide-onto-a-road effect was quoted under the district's **Air pollution** paragraph | `situation.build()` files its signals by *district*, not by hazard. Fixed with an explicit `SIT_HAZARD` map; a test fails if `situation.ORDER` grows a kind without a decision. |
+| The day's opening paragraph pooled provinces across all levels, then printed the worst level's count | "Air pollution in Khyber Pakhtunkhwa, Punjab, Balochistan, Sindh and Federal Capital, **Severe in 14 districts**" named provinces that were only at Advisory. Provinces now come from the worst band only. |
+
+**What is not approved.** Every impact and action sentence is NCOP drafting unless it carries a
+citation, and NDMA has not approved them. A test fails any hazard with neither a citation nor a gap
+note, and any citation without a locator - which is what forced the gap notes for landslide,
+avalanche, flood and the PMD lane. Where a published source exists it is used verbatim: NWS heat
+index category effects, EPA health statements (quoted through `aqi_engine`, not restated), the
+Beaufort scale for wind, WMO-No. 8 for fog. The PMD lane deliberately carries **no** NCOP impact or
+advice text beyond pointing at PMD's own, because putting NCOP wording beside an official warning
+would invite the two to be read as equals.
+
+---
+
+## 9B. Delivered 8 Dec 2026 (work order item 2: tehsil drill-down)
+
+**Status: built and tested.** `project/ncop_internal/tehsil_profile.py`, 20 tests, served at
+`/api/decision-board/tehsils/`, rendered as a disclosure in the Decision Board's district card.
+Full suite 746 passing, 1 skipped.
+
+**The research's recommendation was followed exactly, and then narrowed on a second measurement.**
+The note said "district on the board, tehsil on drill-down". That is what shipped - but the
+drill-down carries *static exposure only*, not a tehsil hazard level, for a reason worth recording:
+
+| | resolution |
+|---|---|
+| ECMWF IFS (drives rain, snow, heat, wind, storm) | 0.25 deg = **~24 km** at Pakistan's latitudes |
+| median tehsil | ~989 km2 = **~31 km** across |
+
+The median tehsil is about **one ECMWF grid cell**. Splitting a district's forecast level across its
+tehsils would repeat the same number in most of them and manufacture differences in the rest. The
+ranking stays where the model resolves; the tehsil answers the different question - *of the people
+in this district, where are they*. The limitation travels with the payload (`document()["note"]`)
+and a test pins it.
+
+**Every measured figure in section 7 reproduced exactly on the live layer:** 578 tehsils, median
+128 px, 17 (2.9%) under 10 px, exactly one (Keti Bunder) unrepresentable, `ALL_TOUCHED` correctly
+rejected. Raster build 29 s including the WFS download; profiles 0.07 s from cache; 146 kB payload.
+Zero Earth Engine requests, as predicted - the figures are bincounts over the per-pixel exposure
+arrays the district numbers already use.
+
+**One thing the research did not anticipate.** The tehsil layer's own `district` text column is
+wrong for three of 578 - `Bahwalnagar` and `Bahwalpur` are misspelt and one reads `na` - which
+produced 166 district keys for a 163-district board. District assignment is therefore **geometric**
+(the district most of a tehsil's pixels fall in), with the text column kept only as a cross-check:
+they agree on **99.7%**, and the only disagreements are those misspellings. `tp.agreement()`
+re-measures this whenever the boundary layer is replaced.
+
+Validation: the tehsil population sum and the district population sum agree to **11 people in 247
+million**. One district, **Ghotki at 96.6%**, is short because the district and tehsil boundary
+layers do not nest there; it is reported rather than smoothed over.
+
+Also delivered alongside it: the **Decision Board rebuilt as a 720x620 draggable dock** (it was a
+1060 px full-height rail), with the native-dropdown and `.db-infra` theming bugs fixed. See the
+documentation page, sections *The Decision Board, rebuilt as a dock* and *Tehsils: the drill-down*.
+
+**Work order remaining:** (3) impact sentence, (4) glacier lakes into GLOF, (5) trigger table from
+NDMA/PDMA thresholds, (6) capacity/dissemination layers.
+
 ## 10. What I recommend against
 
 - **Moving the Decision Board to tehsils.** 578 rows is not a triage surface, and the consensus and

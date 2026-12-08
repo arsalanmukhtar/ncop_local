@@ -1,4 +1,6 @@
 """Tests for the Decision Board (decision_board.py) - small synthetic inputs, no network."""
+import ast
+import os
 from datetime import date
 from unittest import mock
 
@@ -388,3 +390,95 @@ class MhvraScoringTests(SimpleTestCase):
             state, doc = mh.districts()
         self.assertEqual(state, "unavailable")
         self.assertIn("build_mhvra", doc["error"])
+
+
+class HazardSourceDependencies(SimpleTestCase):
+    """`HAZARD_SOURCES` drives which chips the board lets an operator pick.
+
+    It is hand-derived from what actually appends an entry, so the risk is
+    silent drift: a hazard added without a mapping, or a source id renamed.
+    These tests make both loud.
+    """
+
+    def _emitted_source_ids(self):
+        """Every id the board can put in `sources`, read out of the module."""
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "decision_board.py"), encoding="utf-8").read()
+        tree = ast.parse(src)
+        ids = set()
+        for node in ast.walk(tree):
+            # status.append({"id": "...", ...})
+            if not isinstance(node, ast.Dict):
+                continue
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == "id" and isinstance(v, ast.Constant):
+                    ids.add(v.value)
+        # The ECMWF loop uses the report key as the id, so those come from the
+        # literal tuple it iterates rather than from a dict.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Tuple) and len(node.elts) == 9:
+                vals = [e.value for e in node.elts if isinstance(e, ast.Constant)]
+                if "ecmwf_total_precip" in vals and "hawanama_pm25_forecast" in vals:
+                    ids.update(vals)
+        return ids
+
+    def test_every_hazard_declares_where_it_comes_from(self):
+        missing = sorted(set(db.HAZARDS) - set(db.HAZARD_SOURCES))
+        self.assertFalse(missing, f"hazards with no declared sources: {missing}")
+
+    def test_no_mapping_for_a_hazard_that_does_not_exist(self):
+        extra = sorted(set(db.HAZARD_SOURCES) - set(db.HAZARDS))
+        self.assertFalse(extra, f"HAZARD_SOURCES names unknown hazards: {extra}")
+
+    def test_every_declared_source_is_one_the_board_actually_reports(self):
+        emitted = self._emitted_source_ids()
+        declared = {i for groups in db.HAZARD_SOURCES.values() for g in groups for i in g}
+        unknown = sorted(declared - emitted)
+        self.assertFalse(unknown, f"HAZARD_SOURCES names source ids the board never emits: {unknown}")
+
+    def test_the_shape_is_alternatives_of_requirements(self):
+        for h, groups in db.HAZARD_SOURCES.items():
+            self.assertIsInstance(groups, list, h)
+            self.assertTrue(groups, f"{h} has an empty alternatives list, which would disable it forever")
+            for g in groups:
+                self.assertIsInstance(g, list, h)
+                self.assertTrue(g, f"{h} has an empty requirement group, which would always be satisfied")
+
+    def test_thunderstorms_needs_both_fuel_and_rain(self):
+        # _storm() returns early unless it has BOTH docs: the rule is CAPE with
+        # at least 10 mm of rain the same day. A single-source group here would
+        # enable the chip while it can produce nothing.
+        ec = next(g for g in db.HAZARD_SOURCES["storm"] if "ecmwf_cape" in g)
+        self.assertIn("ecmwf_total_precip", ec)
+
+    def test_rain_cannot_fall_back_to_the_other_models_alone(self):
+        # _models()'s "ECMWF quiet, two others agree" path is gated on
+        # `L = ec.get(day)` - the ECMWF rain report - so GEFS/GDPS/WRF cannot
+        # stand in for it. Only PMD station rain can, and only for today.
+        flat = {i for g in db.HAZARD_SOURCES["rain"] for i in g}
+        self.assertNotIn("model_gefs", flat)
+        self.assertNotIn("model_gdps", flat)
+        self.assertNotIn("model_wrf", flat)
+        self.assertIn("ecmwf_total_precip", flat)
+        self.assertIn("stations", flat)
+
+    def test_hazards_that_do_not_depend_on_ecmwf_say_so(self):
+        # The point of the whole mapping: an ECMWF report being prepared must
+        # not take these chips away.
+        for h in ("pmd", "food", "drought", "flood", "glof", "fire", "fog"):
+            flat = {i for g in db.HAZARD_SOURCES[h] for i in g}
+            self.assertFalse([i for i in flat if i.startswith("ecmwf") or i == "heat_index_fc"],
+                             f"{h} must not depend on an ECMWF report, but declares {sorted(flat)}")
+
+    def test_stale_is_not_treated_as_unavailable(self):
+        # Stale data exists and the board uses it, marking the entry instead;
+        # disabling the chip would hide a hazard the board can still report.
+        self.assertNotIn("stale", db.NOT_READY_STATES)
+        self.assertIn("preparing", db.NOT_READY_STATES)
+        self.assertIn("unavailable", db.NOT_READY_STATES)
+
+    def test_the_browser_is_sent_the_mapping_and_the_states(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "decision_board.py"), encoding="utf-8").read()
+        self.assertIn('"hazard_sources": HAZARD_SOURCES', src)
+        self.assertIn('"not_ready_states": list(NOT_READY_STATES)', src)

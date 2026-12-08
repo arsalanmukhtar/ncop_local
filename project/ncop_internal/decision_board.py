@@ -76,6 +76,41 @@ HAZARDS = {
 # Background lane: slow-changing context shown in the district card, not used to rank
 # districts unless the operator switches it on.
 LANES = {"food": "background", "drought": "background"}
+# Which sources a hazard is actually computed from, so the board can disable the
+# chips whose data is not in yet and leave the rest alone.  Read as "any one of
+# these GROUPS, all of whose sources are ready" - a list of alternatives, each a
+# list of requirements.  Thunderstorms is the reason the inner list exists:
+# _storm() returns early unless it has BOTH the CAPE doc and the rain doc,
+# because the rule is "fuel AND at least 10 mm of rain the same day".
+#
+# Derived by reading what actually appends an entry, not by guessing from names:
+#  - rain's "other models agree" path (_models) is gated on `L = ec.get(day)`,
+#    the ECMWF rain report, so GEFS/GDPS/WRF cannot stand in for ECMWF here;
+#    only PMD station rain can, and only for today.
+#  - landslide and snow-slide come off ecmwf_total_precip / ecmwf_snowfall's
+#    `area_hazard`, with LHASA-2 as an independent second route for landslide.
+HAZARD_SOURCES = {
+    "rain":      [["ecmwf_total_precip"], ["stations"]],
+    "snow":      [["ecmwf_snowfall"], ["meteoblue"]],
+    "heat":      [["heat_index_fc"]],
+    "cold":      [["ecmwf_temp_2m"]],
+    "wind":      [["ecmwf_cyclone"]],
+    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["meteoblue"]],
+    "landslide": [["ecmwf_total_precip"], ["lhasa2"]],
+    "avalanche": [["ecmwf_snowfall"]],
+    "air":       [["aq"], ["hawanama_pm25_forecast"], ["meteoblue"]],
+    "fog":       [["fog_obs"], ["fog_fsi"]],
+    "fire":      [["fire_fwi"], ["fire_gfs"]],
+    "flood":     [["flood"]],
+    "glof":      [["glof"]],
+    "food":      [["food"]],
+    "drought":   [["drought"]],
+    "pmd":       [["pmd"], ["mb_cap"]],
+}
+# A source in one of these states cannot produce entries yet.  "stale" is NOT
+# here: stale data exists and the board uses it, marking the entry instead.
+NOT_READY_STATES = ("preparing", "unavailable")
+
 # Shown in the board: how each source's own scale becomes 0-4.
 MAPPINGS = {
     "rain": ("Daily rain (ECMWF, snow removed), the highest band covering at least 10% of the district: 10-25 mm Watch · 25-50 mm Advisory · 50-100 mm Warning · 100 mm+ Severe. "
@@ -1586,10 +1621,30 @@ def build():
     readiness = hseason.readiness()
     inbox.sort(key=lambda x: str(x.get("t") or ""), reverse=True)      # newest first ...
     inbox.sort(key=lambda x: -(x.get("lvl") or 0))                       # ... within each level, worst first
+    # Weekly outlook. Composed from the district entries just built and the knock-on effects just
+    # attached - it fetches nothing and computes no hazard, so it cannot fail the board. If it
+    # throws, the board goes out without the Outlook tab rather than not at all.
+    try:
+        from . import board_outlook
+        outlook = board_outlook.compose(districts, HAZARDS, LADDER, lanes=LANES, situation=sit,
+                                        infra_labels=INFRA_LABELS, today=_today())
+    except Exception as e:                               # noqa: BLE001
+        outlook = None
+        status.append({"id": "outlook", "label": "Weekly outlook", "state": "unavailable",
+                       "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:120]}"})
+        log.warning("decision board: outlook failed", exc_info=True)
+    else:
+        n = sum(len(d["recs"]) for d in outlook["days"])
+        status.append({"id": "outlook", "label": "Weekly outlook (plain-language messages)",
+                       "state": "ok", "as_of": None,
+                       "detail": f"{n} outlook paragraphs over {len(outlook['days'])} days, worded "
+                                 "from the district entries above; no extra data is fetched for them"})
     doc = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "today": _today().isoformat(),
            "ladder": LADDER, "colors": LADDER_COLORS, "hazards": HAZARDS, "lanes": LANES, "mappings": MAPPINGS,
+           "hazard_sources": HAZARD_SOURCES, "not_ready_states": list(NOT_READY_STATES),
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
            "method": board_method.catalogue(), "inbox": inbox[:60], "districts": districts,
+           "outlook": outlook,
            "prev_day": prev_day, "build_s": round(time.time() - t0, 1),
            "seasons": seasons, "readiness": readiness,
            "notes": ["The 0-4 ladder and the mapping from each source are an NCOP proposal; NDMA has not approved them yet.",
@@ -1603,7 +1658,9 @@ def build():
                      "Each hazard carries its season, so a quiet reading can be told apart from a hazard that is out of season. "
                      "Being out of season never suppresses a hazard: the 2022 floods began ahead of the monsoon's mean onset.",
                      "Dense fog leads with measured station visibility; the Fog Stability Index only fills in the days ahead, "
-                     "and only where dawn humidity reaches 94%, because the index on its own flagged almost every district."]}
+                     "and only where dawn humidity reaches 94%, because the index on its own flagged almost every district.",
+                     "The Outlook tab words the same district entries shown here; it fetches nothing of its own. Its impact and "
+                     "action sentences are NCOP drafting unless they carry a citation, and NDMA has not approved them."]}
     _task("rank", "done", f"{len(districts)} districts ranked", t)
     return doc
 
@@ -1671,4 +1728,33 @@ class DecisionBoardView(View):
         r = JsonResponse({"detail": body}, status=code)
         if code == 202:
             r["Retry-After"] = "10"
+        return r
+
+
+class DecisionBoardTehsilsView(View):
+    """GET /api/decision-board/tehsils/ - static tehsil profiles for the drill-down.
+
+    Kept OUT of the board document on purpose. The board is re-fetched every ten
+    minutes while it is open and after every rebuild; these 578 records never
+    change, so sending them with it would be ~146 KB of unchanging payload on
+    every poll. Here they are fetched once, on the first drill-down, behind a
+    far-future ETag keyed to the module version.
+    """
+
+    def get(self, request):
+        from . import tehsil_profile as tp
+
+        etag = f'"teh-{tp.VERSION}"'
+        if request.headers.get("If-None-Match") == etag:
+            r = HttpResponseNotModified()
+            r["ETag"] = etag
+            return r
+        try:
+            body = tp.document()
+        except Exception as e:                       # noqa: BLE001 - any failure is "not available"
+            log.warning("tehsil profiles unavailable", exc_info=True)
+            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})
+        r["ETag"] = etag
+        r["Cache-Control"] = "private, max-age=86400"
         return r
