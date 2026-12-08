@@ -841,6 +841,7 @@
                 <a href="#fog-and-seasons" class="sidebar-link">Dense fog and hazard seasons <em>(new)</em></a>
                 <a href="#fire-danger" class="sidebar-link">Forest and scrub fire danger <em>(new)</em></a>
                 <a href="#boundary-fallback" class="sidebar-link">When the boundary server goes down <em>(new)</em></a>
+                <a href="#flood-extents" class="sidebar-link">What the flood extents actually cover <em>(new)</em></a>
                 <a href="#meteoblue" class="sidebar-link">Meteoblue: proxied, budgeted, on the board <em>(new)</em></a>
                 <a href="#data-sources" class="sidebar-link">Data Sources</a>
                 <a href="#temporal-layers" class="sidebar-link">Temporal Layers</a>
@@ -1897,20 +1898,22 @@ sudo journalctl -u ncop-waitress.service -f
   gcop:schools@EPSG:900913@pbf/{z}/{x}/{y}.pbf
   gcop:settlements@EPSG:900913@pbf/{z}/{x}/{y}.pbf
 </code></pre>
-                <h3 class="subsection-title">Hydrology (<code>hydrology_pak:</code> workspace) &mdash; new</h3>
-                <p>Six rivers &times; three severities = 20 pre-computed flood-extent polygons, plus rivers, reservoirs, watersheds, and dams &mdash; 26 layers total, all replacing the previous broken stubs.</p>
-<pre><code>hydrology_pak:major_rivers, hydrology_pak:minor_rivers
-hydrology_pak:reservoirs,    hydrology_pak:water_shed
-hydrology_pak:major_dams,    hydrology_pak:minor_dams
+                <h3 class="subsection-title">Hydrology (<code>hydrological_global:</code> workspace, on 172.18.7.21)</h3>
+                <p>Seven river systems &times; up to three severities = 20 pre-computed flood-extent polygons, one dissolved polygon each, plus rivers, reservoirs, watersheds and dams &mdash; 26 layers in total.</p>
+                <p><strong>Corrected 8 December 2026.</strong> This section previously named the workspace <code>hydrology_pak</code> on 172.18.7.35. That is where these layers used to live; the code now reads them from <code>hydrological_global</code> on <strong>172.18.7.21</strong>, and has done for some time. The stale entry here caused a real mistake &mdash; a review concluded these layers were blank during the December 2026 outage of .35 and recommended work to fix an outage that did not exist. The authoritative answer to &ldquo;where does a layer point?&rdquo; is <code>map-layers.js</code>, not this page.</p>
+<pre><code>hydrological_global:major_rivers, minor_rivers
+hydrological_global:reservoirs,   water_shed
+hydrological_global:major_dams,   minor_dams
 
-hydrology_pak:uihfex, uimfex, uilfex   (Upper Indus &mdash; High/Medium/Low)
-hydrology_pak:lihfex, limfex, lilfex   (Lower Indus)
-hydrology_pak:jhfex,  jlfex            (Jhelum &mdash; H / L only)
-hydrology_pak:chfex,  cmfex,  clfex    (Chenab)
-hydrology_pak:rhfex,  rmfex,  rlfex    (Ravi)
-hydrology_pak:shfex,  smfex,  slfex    (Sutlej)
-hydrology_pak:khfex,  kmfex,  klfex    (Kabul)
+hydrological_global:uihfex, uimfex, uilfex   (Upper Indus &mdash; High/Medium/Low)
+hydrological_global:lihfex, limfex, lilfex   (Lower Indus)
+hydrological_global:jhfex,  jlfex            (Jhelum &mdash; H / L only)
+hydrological_global:chfex,  cmfex,  clfex    (Chenab)
+hydrological_global:rhfex,  rmfex,  rlfex    (Ravi)
+hydrological_global:shfex,  smfex,  slfex    (Sutlej)
+hydrological_global:khfex,  kmfex,  klfex    (Kabul)
 </code></pre>
+                <p>The same server also carries layers NCOP does not yet use: <code>barrages</code> (15), <code>river_headworks</code> (11), <code>streams_nullahs</code> (3,671) and <code>hydel_power_stations</code>.</p>
                 <h3 class="subsection-title">Geology &amp; Seismology (<code>geological_global:</code> / <code>seismological_global:</code>) &mdash; new</h3>
 <pre><code>geological_global:geology            (40-formation lithology w/ RdYlBu ramp)
 geological_global:pga_zones          (Peak Ground Acceleration hazard zones)
@@ -2871,6 +2874,44 @@ PMD_MONITOR_PASS  (rotate via .env / systemd Environment=)</code></pre>
                 <p>Tried against the live outage, the fallback supplied the 80&nbsp;MB shapefile and rasterised to the same 163 districts on the same grid. A response that is not a shapefile &mdash; GeoServer reports some failures as an XML exception carrying HTTP 200 &mdash; is refused and the next server tried, rather than being handed to the rasteriser. The index records which server built it, and if neither answers the job raises the same error an unreachable server always raised, so nothing downstream had to change.</p>
 
                 <p>One honest limit: only the boundary layers have a fallback. The second server does not mirror <code>airports</code>, <code>schools</code>, <code>settlements</code>, the river and dam layers or <code>geology</code>, so those still go blank if the primary is down. The backend is unaffected for district work, because the district raster it reduces every hazard onto is cached and never refetched.</p>
+            </section>
+            <section id="flood-extents">
+                <h2 class="section-title">What the flood extents actually cover <em>(new)</em> <span class="section-anchor">#</span></h2>
+
+                <h3 class="subsection-title">Twenty polygons that nothing read</h3>
+                <p>NCOP has carried 20 flood-extent polygons for years &mdash; seven river systems at up to three severities each (Upper Indus, Lower Indus, Jhelum, Chenab, Ravi, Sutlej, Kabul; High, Medium and Low, except the Jhelum which publishes only High and Low). They were drawn on the map and read by nothing. The Decision Board&rsquo;s flood lane ended at a river <em>level</em>, and the MHVRA took its flood band from JRC/GloFAS&rsquo;s global 1-in-100-year floodplain &mdash; a global model standing in for a national product NCOP already owned.</p>
+                <p>Each extent is now reduced onto the district grid and the population and infrastructure inside it counted: <code>manage.py build_flood_extent_exposure</code>.</p>
+
+                <h3 class="subsection-title">Why it costs almost nothing</h3>
+                <p>There is <strong>no Earth Engine in this at all</strong> and nothing new is measured. The extents are static local polygons, and the per-pixel exposure weights &mdash; population, roads, built-up land, settlements, schools, health facilities, bridges, motorways, national highways &mdash; are the ones the district exposure layer already computes for the whole country. The job rasterises 20 polygons and runs the same <code>bincount</code> reduction the MHVRA runs. <strong>Measured: 9.6 seconds for all 20, producing a 107 kB file.</strong> Because the extents never change it is built once, offline, and never by the web process.</p>
+
+                <h3 class="subsection-title">Coverage is fractional, and that was not a free choice</h3>
+                <p>The district grid is 0.025&deg;, about 2.7 km, and a flood extent along a river is frequently <em>narrower than that</em>. Counting a pixel as wholly flooded or wholly dry is wrong in both directions at once: it invents people in dry pixels the corridor merely clips, and erases people in corridors too narrow to claim a pixel centre. Measured on the Kabul, all-or-nothing came out <strong>7% high</strong> on the Low extent and <strong>15% low</strong> on the High extent.</p>
+                <p>So each pixel is measured at a finer sub-grid and the flooded fraction kept. The sub-grid was chosen by measurement rather than taste, on the narrowest extents where the choice bites hardest:</p>
+                <table class="data-table">
+                    <thead><tr><th>Subpixels per axis</th><th>People in the Kabul Low extent</th><th>Change</th></tr></thead>
+                    <tbody>
+                        <tr><td>1 (all-or-nothing)</td><td>168,169</td><td>&mdash;</td></tr>
+                        <tr><td>5</td><td>155,733</td><td>&mdash;</td></tr>
+                        <tr><td><strong>10 (used)</strong></td><td><strong>151,466</strong></td><td>2.74%</td></tr>
+                        <tr><td>16</td><td>151,358</td><td>0.07%</td></tr>
+                        <tr><td>20</td><td>150,530</td><td>0.55%</td></tr>
+                    </tbody>
+                </table>
+                <p>5 was the first guess and it was 3% out. Past 10 the answer moves by well under a per cent, which is far inside the honest accuracy of a 2.7 km grid, and rasterising still costs about 0.1&ndash;0.4 s per extent.</p>
+
+                <h3 class="subsection-title">What it found</h3>
+                <p>The worst-case High envelope across all seven rivers touches <strong>61 districts and about 15.7 million people</strong>. The largest single envelope is the Lower Indus at High: 12,007 km&sup2; across 20 districts, 5.3 million people. The smallest is the Kabul at Low: 121 km&sup2;, four districts, 151,000 people.</p>
+                <p>Two checks were run rather than assumed. First, <strong>severity ordering</strong>: on every river, High covers at least as many people and at least as much ground as Medium, and Medium at least as much as Low. Nothing in the build enforces that &mdash; it holds only if the polygons and the reduction are both right, which is what makes it worth asserting, and it is now a test. Second, a <strong>cross-check against the GloFAS 100-year floodplain</strong> the MHVRA uses: every district inside an NCOP extent is also inside the GloFAS floodplain (no district appears in one and not the other the wrong way round), with a correlation of 0.63 across the 61 shared districts.</p>
+                <p>That comparison is also the argument for doing this at all. GloFAS&rsquo;s 1-in-100-year floodplain puts <strong>81.9 million people in 161 districts</strong> inside it &mdash; over a third of the country. As a statement about a once-a-century event that is reasonable; as an operational warning layer it would flag almost everyone, almost always. NCOP&rsquo;s own severity envelopes are the operational product, and the top districts they identify are the ones the rivers actually threaten: Lahore on the Ravi, Multan, Muzaffargarh and Layyah on the Chenab and Indus, Jhang and Chiniot on the Chenab, Bahawalpur on the Sutlej, Khairpur on the Indus.</p>
+
+                <h3 class="subsection-title">What this is not</h3>
+                <p>It is <strong>not a forecast</strong>. These are pre-computed severity envelopes &mdash; &ldquo;the area the Chenab covers when it runs High&rdquo;. Choosing which envelope applies today stays where it was, with the flood early-warning layer and its order of authority: FFD first, models assisting. This only says what is inside an envelope once something else has chosen one.</p>
+                <p>And the numbers are <strong>exposure, not casualties</strong> &mdash; people who live inside the area, not people predicted to be harmed. NCOP has no vulnerability model that would justify the stronger claim, and WMO&rsquo;s guidance on impact-based warning is explicit about the difference. Population is GPW 2020, the same vintage the MHVRA already flags as a known limit.</p>
+
+                <h3 class="subsection-title">Two guards worth knowing</h3>
+                <p>A shapefile whose coordinates fall outside Pakistan is <strong>refused rather than rasterised</strong>. The realistic failure is a layer served in EPSG:3857, whose coordinates are in the millions; rasterised onto a degree grid it would silently produce a nonsense extent rather than an error. And a GeoServer failure returned as HTTP 200 carrying an XML exception report is detected by looking for the shapefile inside the archive, so the next source is tried instead of the error page being parsed as data.</p>
+                <p>One correction recorded here deliberately: these layers live in the <code>hydrological_global</code> workspace on 172.18.7.21, not <code>hydrology_pak</code> on 172.18.7.35 as this page said until today. The stale entry caused a real wrong conclusion &mdash; a review decided these layers were blank during the December 2026 outage and proposed fixing an outage that did not exist. The old location is kept as an unverified fallback, tried only if the first fails.</p>
             </section>
             <section id="meteoblue">
                 <h2 class="section-title">Meteoblue &mdash; proxied, budgeted, and on the board <em>(new)</em> <span class="section-anchor">#</span></h2>

@@ -123,13 +123,19 @@ All counts below were queried live on 8 December 2026 and answered.
 
 ### 4.1 Two immediate consequences
 
-**(a) The hydrology layers have a fallback and nobody knew.** `.35` serves these as
-`hydrology_pak:*`; `.21` serves the same set as `hydrological_global:*`. The boundary failover
-built this week only covers the four admin layers. Extending it to the hydrology workspace is a
-small change to a table, and it would keep the rivers, dams, watersheds and all 20 flood extents
-on screen through exactly the outage happening right now. **This is the cheapest high-value item
-in this document.** (Names differ between the two servers, so the mapping must be explicit, and
-the geometry must be compared before it is trusted — as was done for the districts.)
+**(a) CORRECTED 8 December 2026 — the hydrology layers are already served from `.21`.** An earlier
+draft of this note claimed they sat on `.35` and were blank during the current outage, and
+recommended extending the failover to them as the cheapest high-value item. That was wrong, and
+the source of the error is worth recording: `documentation.html` still documents these layers
+under the `hydrology_pak:` workspace on `.35`, but `map-layers.js` contains **zero references to
+`hydrology_pak`** and ten to `hydrological_global` on `172.18.7.21`. The code moved; the docs did
+not. All 20 flood extents were confirmed live on `.21` on 8 December 2026.
+
+So there is no hydrology outage to fix. The real gap is the mirror image: **the hydrology layers
+now depend on `.21` alone and have no fallback of their own.** `.35` carries the same set as
+`hydrology_pak:*`, so the failover could run in that direction — but `.35` is down, so that
+equivalence cannot be verified today, and the rule applied to the district boundaries (compare
+geometry before trusting a substitute) must apply here too. **Deferred until `.35` answers.**
 
 **(b) The GLOF lane can name the lake.** NCOP's GLOF warning currently rests on the PMD station
 feed. With 35 vulnerable lakes carrying elevation, area and moraine type, a GLOF entry could say
@@ -304,10 +310,12 @@ hold.
 
 Ordered by (value to a control room) ÷ (cost and production risk).
 
-1. **Extend the boundary failover to the hydrology workspace.** `.21`'s `hydrological_global`
-   mirrors `.35`'s `hydrology_pak`. Fixes a live outage for 26 layers. Hours, not days.
-2. **Couple the 20 flood extents to exposure** (§6). Uses only existing machinery; turns the flood
-   lane into an impact warning.
+1. **Couple the 20 flood extents to exposure** (§6). Uses only existing machinery; turns the flood
+   lane into an impact warning. *Promoted to first after the item below turned out to be already
+   done.*
+1b. ~~Extend the boundary failover to the hydrology workspace.~~ **Already served from `.21`; no
+   outage to fix** (§4.1a). A fallback in the other direction, to `.35`, is worth adding once
+   `.35` answers and its geometry can be compared.
 3. **Tehsil drill-down** (§5). Measured at 2 s to build, zero extra Earth Engine cost.
 4. **Add an `impact` sentence to board entries** (§3.1). Pure presentation over numbers already
    computed.

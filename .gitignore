@@ -321,3 +321,7 @@ project/_fire2.py
 project/_fire2_out.txt
 project/_fire3.py
 project/_fire3_out.txt
+
+# Flood-extent exposure: derived. Rebuilt in about 10 s from the extent polygons on GeoServer
+# with `manage.py build_flood_extent_exposure`. Same narrow scoping as the other media caches.
+project/media/flood_extents/
