@@ -68,6 +68,7 @@ HAZARDS = {
     "rain": "Heavy rain", "snow": "Snow", "heat": "Heat", "cold": "Cold", "wind": "Strong wind",
     "storm": "Thunderstorms",
     "landslide": "Landslides", "avalanche": "Snow slides", "air": "Air pollution",
+    "fog": "Dense fog", "fire": "Forest and scrub fire danger",
     "flood": "River floods", "glof": "Glacial-lake floods",
     "food": "Food insecurity", "drought": "Drought", "pmd": "PMD warning",
 }
@@ -111,6 +112,27 @@ MAPPINGS = {
     "drought": ("Rain over the last 90 days as % of normal (CHIRPS v3) and vegetation condition (MODIS VCI, 0 = worst on record): "
                 "rain under 75% alone → Watch · plus vegetation stress (VCI under 0.35) → Advisory · rain under 50% and VCI under 0.2 → Warning. "
                 "Never Severe (that needs an official drought declaration)"),
+    "fog": ("Measured visibility at a PMD or airport station, where the air is humid enough for the cut to be fog "
+            "rather than smog: 1-2 km → Watch · 500 m-1 km → Advisory · 200-500 m → Warning · under 200 m → Severe "
+            "(WMO calls visibility under 1 km fog; the finer steps are the categories used across the Indo-Gangetic plain). "
+            "For the days ahead, the Fog Stability Index from ECMWF IFS, but only where dawn humidity reaches 94% - "
+            "the index alone flagged 138 of 141 districts on 7 Dec 2026, so saturation is required first and the index "
+            "then grades it: high-chance class → Advisory, and a Watch where the saturated air covers under a tenth of "
+            "the district. Smoke, haze and dust are excluded and left to the air hazard. Not reported where the ground "
+            "sits above the 850 hPa level, because the index cannot be computed there"),
+    "fire": ("Canadian Fire Weather Index, computed from ECMWF IFS at local noon (temperature, humidity from "
+             "dewpoint, 10 m wind, 24-hour rain) and graded against each place's OWN record for the month, "
+             "built from ten years of ERA5-Land reanalysis: above its median → Watch · above its 75th "
+             "percentile → Advisory · above its 90th → Warning · above its 95th → Severe. Nothing above Watch "
+             "is given unless the index also clears the EFFIS 'moderate' edge of 21.3, so a damp month cannot "
+             "reach a high level on rarity alone. The EFFIS classes (11.2 moderate, 21.3 high, 38 very high, "
+             "50 extreme, 70 very extreme) are still printed as the number behind the level. Absolute EFFIS "
+             "edges are NOT used to set the level: measured against MODIS fire detections over May-June 2022 "
+             "they sat at Warning or above on two district-days out of three and their worst class was less "
+             "dangerous than the one below it. The calibrated level scores 0.79 over districts with real tree "
+             "cover. Fire danger is not reported at all where under a tenth of the ground is burnable. The "
+             "index measures fire WEATHER: it says the fuel is dry and the air will carry a fire, never that "
+             "one will start, and almost every forest fire in Pakistan is human-lit"),
     "pmd": "PMD warning colour covering at least a tenth of the district: blue → Watch · yellow → Advisory · orange → Warning · red → Severe",
 }
 
@@ -125,11 +147,14 @@ _lock = threading.Lock()
 TASKS = [
     ("grid", "District grid, population and exposure"),
     ("ecmwf", "ECMWF IFS district reports: rain, snow, heat, wind, ice"),
-    ("models", "Cross-check models: PMD WRF, GDPS, NOAA GEFS"),
+    ("models", "Cross-check models: PMD WRF, GDPS, NOAA GEFS, Meteoblue"),
     ("lhasa2", "NASA LHASA-2 landslide nowcast"),
     ("drought", "Drought and soil moisture"),
     ("stations", "PMD weather stations: SYNOP, METAR, flood AWS"),
     ("glof", "PMD glacier-lake stations (GLOF)"),
+    ("meteoblue", "Meteoblue: PMD bulletins, wind shear, air quality, observed imagery"),
+    ("fog", "Dense fog: station visibility and the Fog Stability Index"),
+    ("fire", "Fire danger: Fire Weather Index, spun up on reanalysis"),
     ("watches", "National Flood Watch and Food Security Watch"),
     ("pmd", "PMD district warnings"),
     ("inbox", "World Natural Disasters alert inbox"),
@@ -137,7 +162,8 @@ TASKS = [
     ("rank", "Ranking districts, comparing with yesterday"),
 ]
 _TASK_OF = {"_ecmwf": "ecmwf", "_models": "models", "_lhasa2": "lhasa2", "_drought": "drought",
-            "_stations": "stations", "_glof": "glof", "_watches": "watches", "_pmd": "pmd"}
+            "_stations": "stations", "_glof": "glof", "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire",
+            "_watches": "watches", "_pmd": "pmd"}
 
 
 def _progress_init():
@@ -777,8 +803,10 @@ def _since_yesterday(worst):
 # ------------------------------------------------------------------ other weather models (agreement with ECMWF)
 MODEL_SOURCES = (("gefs", "NOAA GEFS (ensemble mean, bias-corrected)", "GEFS"),
                  ("gdps", "GDPS (Environment Canada, 15 km)", "GDPS"),
-                 ("wrf", "PMD WRF (Pakistan model, via PMD Monitor)", "PMD WRF"))
+                 ("wrf", "PMD WRF (Pakistan model, via PMD Monitor)", "PMD WRF"),
+                 ("meteoblue", "Meteoblue NEMSGLOBAL (multi-model blend, read as bands from map tiles)", "Meteoblue"))
 BAND_TXT = ["under 10 mm", "10-25 mm", "25-50 mm", "50-100 mm", "100 mm+"]
+BAND_LVL_TXT = ["no useful instability", "1,000-2,500 J/kg", "2,500-4,000 J/kg", "4,000 J/kg and up"]
 HEAT_AGREE_TMAX_C = 40          # PMD heatwave criterion for the plains: a GEFS daily maximum this high supports a heat level
 
 
@@ -796,7 +824,15 @@ def _models(entries, status):
     models = []
     for key, label, short in MODEL_SOURCES:
         try:
-            state, doc = mc.gefs() if key == "gefs" else mc.get(key)
+            # Meteoblue is not a numeric grid: its Maps API serves only styled tiles, so the
+            # band is read back out of a ramp we chose ourselves (meteoblue_board).  Same
+            # document shape, so it joins the consensus on equal terms - except that it can
+            # offer no district mean, which is why nothing here reads one.
+            if key == "meteoblue":
+                from . import meteoblue_board as mbb
+                state, doc = mbb.consensus_doc()
+            else:
+                state, doc = mc.gefs() if key == "gefs" else mc.get(key)
         except Exception as e:
             state, doc = "unavailable", {"error": f"{type(e).__name__}: {str(e)[:100]}"}
         days = sorted(doc.get("dates") or {})
@@ -853,7 +889,405 @@ def _models(entries, status):
                         _note(e, f"GEFS daily maximum {tx:.0f} °C agrees (PMD heatwave level for the plains: {HEAT_AGREE_TMAX_C} °C)")
 
 
+# ------------------------------------------------------------------ Meteoblue (warnings, storms, air, past outlook)
+# Meteoblue reaches the board by four separate routes, and the budget is the reason they are
+# kept separate rather than bundled:
+#
+#   rain          -> the model consensus above, through MODEL_SOURCES (7 days, 14 tiles)
+#   CAPE+helicity -> support for the thunderstorm rule (3 days, 12 tiles)
+#   CAMS AQI      -> air pollution where NCOP has no station or forecast of its own (3 days, 6 tiles)
+#   PMD CAP + observed-imagery recency -> free: no Maps credits at all
+#
+# Helicity is why this lane was built: the thunderstorm rule is capped at Warning because
+# deep-layer shear decides whether instability organises into a damaging storm, and NCOP
+# carries no shear field. Meteoblue publishes helicity, so the board can now ask the question -
+# but only in one direction, for the reason set out at MB_SHEAR_FLOOR below. The Warning cap
+# stays either way: this adds evidence against a storm organising, never certainty that one will.
+# The shear check is deliberately ONE-DIRECTIONAL, and that is a finding about the data
+# rather than caution for its own sake. Meteoblue serves helicity as a tile per day, so the
+# only daily statistic available is an aggregate - here the day's maximum. Checked over
+# Pakistan on 4 Dec 2026, a quiet winter day with almost no instability anywhere (162 of 163
+# districts in the lowest CAPE band), the daily-maximum helicity still put 76 districts in
+# the 300-450 m2/s2 band. That is not an error in the field; it is what taking a 24-hour
+# maximum over mountains does. The 150 and 300 m2/s2 figures in the literature (Davies-Jones
+# 1990; Thompson et al. 2003) describe helicity at the hour a storm forms, not the highest
+# value anywhere in the day, so a high reading here cannot be told apart from shear at 3 a.m.
+#
+# A LOW reading survives that objection: if the day's maximum never reaches 100 m2/s2, there
+# was no hour with the shear to organise a storm. So shear only ever lowers confidence here,
+# and never raises it. Buying hourly helicity instead would cost a tile per hour per day -
+# roughly 24 times the credits - which the budget does not allow.
+MB_SHEAR_FLOOR = 1           # band 0 = the day's peak never reached 100 m2/s2
+MB_SHEAR_DOWN = 0.85
+MB_HELI_TXT = ["under 100", "100-150", "150-300", "300-450", "450+"]
+MB_AQ_WORD = ["", "unhealthy for sensitive groups", "unhealthy", "very unhealthy", "hazardous"]
+MB_SNOW_TXT = ["under 2 cm", "2-5 cm", "5-10 cm", "10-20 cm", "20 cm or more"]
+
+
+def _mb_cap(entries, status, cap):
+    """PMD's own bulletin, arriving as CAP 1.2 through Meteoblue's warnings feed."""
+    if cap.get("error") and not cap.get("alerts"):
+        status.append({"id": "mb_cap", "label": "PMD bulletins via Meteoblue (CAP 1.2)", "state": "unavailable",
+                       "as_of": None, "detail": cap["error"]})
+        return
+    alerts = cap.get("alerts") or []
+    named = sum(a["named"] for a in alerts)
+    status.append({"id": "mb_cap", "label": "PMD bulletins via Meteoblue (CAP 1.2)",
+                   "state": "ok" if alerts else "check",
+                   "as_of": max((a.get("sent") or "") for a in alerts) if alerts else None,
+                   "detail": (f"{len(alerts)} PMD alert(s) in force, naming {named} district(s) between them; "
+                              f"an independent route to the same National Weather Forecasting Centre bulletins "
+                              f"that NCOP's PMD relay carries" if alerts else
+                              "Meteoblue lists no PMD alert in force. That is not the same as all clear: PMD may have "
+                              "issued one that its CAP feed has not published yet")})
+    for a in alerts:
+        if not a["level"] or not a["districts"]:
+            continue
+        first, last = _lead(str(a.get("onset") or "")[:10]), _lead(str(a.get("expires") or "")[:10])
+        days = range(max(0, first if first is not None else 0),
+                     min(6, last if last is not None else 0) + 1)
+        days = list(days) or [0]
+        head = " ".join(str(a.get("headline") or a.get("event") or "PMD bulletin").split())
+        for i, wrote in a["districts"].items():
+            quote = (a.get("quotes") or {}).get(i) or head
+            said = ", ".join(chr(8220) + w + chr(8221) for w in wrote)
+            via = f" (PMD wrote {said})" if wrote else ""
+            for day in days:
+                # CAP certainty is the authority's own confidence on the day it was issued;
+                # it still has to lose weight with lead, as every other forecast here does.
+                entries.append((i, {"h": "pmd", "lvl": a["level"], "day": day,
+                                    "v": f"PMD bulletin, {str(a.get('severity') or '').lower()} severity{via}: {quote[:300]}",
+                                    "src": "PMD NWFC bulletin (CAP 1.2, via Meteoblue warnings feed)",
+                                    "conf": round(a["conf"] * _conf_forecast(day), 2), "people": None, "msg": head}))
+
+
+def _mb_storm(entries, storm):
+    """Meteoblue CAPE and helicity against the board's own thunderstorm entries."""
+    heli, cape = storm.get("helicity") or {}, storm.get("cape") or {}
+    if not heli.get("dates"):
+        return 0
+    touched = 0
+    for i, e in entries:
+        if e["h"] != "storm" or e.get("src") != "ECMWF IFS":
+            continue
+        day = (_today() + timedelta(days=int(e["day"]))).isoformat()
+        rec = (heli["dates"] or {}).get(day)
+        if not rec or i >= len(rec["level"]) or not rec["coverage"][i]:
+            continue
+        hb = int(rec["level"][i])
+        # Meteoblue's CAPE bands follow district_reports.CAPE (300/1000/2500/4000), while the
+        # board's storm levels start at 1000 J/kg - so band b is storm level b-1.
+        crec = (cape.get("dates") or {}).get(day)
+        mb_lvl = max(0, int(crec["level"][i]) - 1) if (crec and i < len(crec["level"]) and crec["coverage"][i]) else None
+        if hb < MB_SHEAR_FLOOR:
+            e["conf"] = round(max(0.3, e["conf"] * MB_SHEAR_DOWN), 2)
+            _note(e, "Meteoblue: no wind shear to organise it - helicity stayed under 100 m2/s2 all day, so the "
+                     "instability is more likely to give short-lived showers than an organised storm"
+                     + (f"; Meteoblue's own instability reads {BAND_LVL_TXT[mb_lvl]}" if mb_lvl else ""))
+        else:
+            _note(e, f"Meteoblue: the day's peak helicity reaches {MB_HELI_TXT[hb]} m2/s2, but this is a 24-hour "
+                     f"maximum and not necessarily shear at storm time, so it does not raise the level or the "
+                     f"confidence"
+                     + (f"; Meteoblue's own instability reads {BAND_LVL_TXT[mb_lvl]}" if mb_lvl else ""))
+        touched += 1
+    return touched
+
+
+def _mb_snow(entries, snow):
+    """
+    Meteoblue's snowfall amount against the board's ECMWF snow entries.
+
+    This is not the same check as the rain consensus above. That one compares TOTAL
+    precipitation - rain and snow together, as water - so two models can agree on it
+    exactly while disagreeing about whether anything falls as snow. Phase is what decides
+    whether a road closes or merely gets wet, so it is worth asking separately.
+    """
+    if not snow.get("dates"):
+        return 0
+    touched = 0
+    for i, e in entries:
+        if e["h"] != "snow" or e.get("src") != "ECMWF IFS":
+            continue
+        day = (_today() + timedelta(days=int(e["day"]))).isoformat()
+        rec = (snow["dates"] or {}).get(day)
+        if not rec or i >= len(rec["level"]) or not rec["coverage"][i]:
+            continue
+        b = int(rec["level"][i])
+        if b >= max(1, e["lvl"] - 1):
+            e["conf"] = round(min(0.95, e["conf"] * 1.08), 2)
+            _note(e, f"Meteoblue agrees it falls as snow: {MB_SNOW_TXT[b]} of new snow over a tenth of the district")
+        elif b == 0:
+            e["conf"] = round(max(0.3, e["conf"] * 0.85), 2)
+            _note(e, "Meteoblue shows almost no new snow here, so the precipitation may fall as rain rather than snow")
+        touched += 1
+    return touched
+
+
+def _mb_air(entries, air):
+    """CAMS air quality for districts and days where NCOP has no air entry of its own."""
+    if not air.get("dates"):
+        return 0
+    have = {(i, e["day"]) for i, e in entries if e["h"] == "air"}
+    added = 0
+    for iso, rec in air["dates"].items():
+        lead = _lead(iso)
+        if lead is None or lead < 0 or lead > 6:
+            continue
+        for i, lvl in enumerate(rec["level"]):
+            lvl = int(lvl)
+            if not lvl or (i, lead) in have or not rec["coverage"][i]:
+                continue
+            entries.append((i, {"h": "air", "lvl": lvl, "day": lead,
+                                "v": (f"CAMS air quality index in the {MB_AQ_WORD[lvl]} band over at least "
+                                      f"{round(AREA_SHARE * 100)}% of the district (no Air Quality Watch city "
+                                      f"and no Hawanama forecast here)"),
+                                "src": "Copernicus CAMS air quality (via Meteoblue)", "conf": 0.5,
+                                "people": None, "beta": True}))
+            added += 1
+    return added
+
+
+def _meteoblue(entries, status):
+    from . import meteoblue as mb
+    from . import meteoblue_board as mbb
+
+    # --- free: PMD's bulletins, and how fresh the observed imagery is
+    try:
+        _mb_cap(entries, status, mbb.cap_warnings())
+    except Exception as e:
+        status.append({"id": "mb_cap", "label": "PMD bulletins via Meteoblue (CAP 1.2)", "state": "unavailable",
+                       "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:120]}"})
+    try:
+        past = mbb.past_outlook()
+        bits = [f"{v['label']}: {v['frames']:,} frames to {str(v['to'] or '?')[:16].replace('T', ' ')} UTC"
+                + (f", {v['age_h']:.0f} h behind" if v.get("age_h") is not None else "")
+                for v in past.values()]
+        worst = max((v.get("age_h") or 0) for v in past.values()) if past else None
+        free = "; ".join(label for _k, label in mbb.PAST_FREE_ELSEWHERE)
+        status.append({"id": "mb_past", "label": "Observed imagery for the past two weeks (Meteoblue tiles)",
+                       "state": "ok" if all(v["frames"] for v in past.values()) else "check",
+                       "as_of": max((str(v.get("to") or "") for v in past.values()), default=None),
+                       "detail": "; ".join(bits) + (". Listing the frames costs nothing; these are pictures, so no "
+                                                    "district value is read from them. Two more observed layers sit "
+                                                    "beside these and cost nothing at all, being neither Meteoblue "
+                                                    "nor metered: " + free if bits else "")})
+        _STATE["mb_past"] = past
+    except Exception as e:
+        status.append({"id": "mb_past", "label": "Observed imagery for the past two weeks (Meteoblue tiles)",
+                       "state": "unavailable", "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:120]}"})
+
+    # --- metered: storms, snow phase and air quality.
+    # Each of these is only worth buying if there is something on the board for it to
+    # support. Checking first is the single biggest saving in this lane: in a Pakistani
+    # winter there are usually no thunderstorm entries at all, and fetching CAPE and
+    # helicity anyway would spend 2,400 credits - a tenth of the day's budget - on an
+    # answer nothing would read.
+    bought = []
+    want_storm = any(e["h"] == "storm" and e.get("src") == "ECMWF IFS" and int(e["day"]) < mbb.VARS["cape"]["days"]
+                     for _, e in entries)
+    want_snow = any(e["h"] == "snow" and e.get("src") == "ECMWF IFS" and int(e["day"]) < mbb.VARS["snow"]["days"]
+                    for _, e in entries)
+    try:
+        if want_storm:
+            n = _mb_storm(entries, mbb.storm_support())
+            bought.append(f"wind shear checked on {n} thunderstorm entr{'y' if n == 1 else 'ies'}")
+        else:
+            bought.append("no thunderstorm entries in range, so no CAPE or helicity tiles were bought")
+    except mb.Refused as e:
+        bought.append(f"storm support skipped: {e.why}")
+    except Exception as e:
+        bought.append(f"storm support failed: {type(e).__name__}")
+    try:
+        if want_snow:
+            n = _mb_snow(entries, mbb.variable("snow"))
+            bought.append(f"snow phase checked on {n} snow entr{'y' if n == 1 else 'ies'}")
+        else:
+            bought.append("no snow entries in range, so no snowfall tiles were bought")
+    except mb.Refused as e:
+        bought.append(f"snow support skipped: {e.why}")
+    except Exception as e:
+        bought.append(f"snow support failed: {type(e).__name__}")
+    try:
+        n = _mb_air(entries, mbb.air_support())
+        bought.append(f"{n} district-days of CAMS air quality where NCOP had none")
+    except mb.Refused as e:
+        bought.append(f"air quality skipped: {e.why}")
+    except Exception as e:
+        bought.append(f"air quality failed: {type(e).__name__}")
+
+    sp = mb.spend_report()
+    state = "check" if sp["cooling_down"] else ("warn" if sp["calls_left"] < 5 else "ok")
+    status.append({"id": "meteoblue", "label": "Meteoblue credit budget", "state": state,
+                   "as_of": sp["date"],
+                   "detail": (f"{sp['credits']:,} of {sp['budget']:,} credits used today "
+                              f"({sp['calls']} metered calls at {sp['credits_per_call']}, "
+                              f"{sp['from_cache']} tiles served from NCOP's own cache, "
+                              f"{sp['warn_calls']} free warning calls); {sp['calls_left']} metered calls left. "
+                              + "; ".join(bought)
+                              + (f". Paused until {sp['cooldown_ends']} after a 429" if sp["cooling_down"] else ""))})
+
+
 # ------------------------------------------------------------------ drought (background lane)
+# ------------------------------------------------------------------ dense fog
+# Fog is the hazard Pakistan's operations rooms act on most often in December and January, and
+# the board had none. It is also the only weather hazard here that can be CHECKED the same
+# morning: 57 stations report visibility, so the forecast rule is validated rather than asserted
+# (hazard_fog.validate). Observations lead and the index follows, the same way the Flood
+# Forecasting Division leads NCOP's own flood model.
+FOG_VIS_TXT = {4: "under 200 m", 3: "200-500 m", 2: "500 m to 1 km", 1: "1 to 2 km"}
+FOG_FC_CONF = 0.9            # the forecast rule is literature-based and locally validated ...
+FOG_PATCHY_CONF = 0.6       # ... but a flag covering under a tenth of a district is weak evidence
+
+
+def _fog(entries, status):
+    from . import hazard_fog as hfog
+    obs = hfog.observed(wait=False)
+    seen = obs.get("by_district") or {}
+    for i, o in seen.items():
+        vis = o["vis"]
+        # SYNOP reports the lowest visibility class as 0.0 km, which means "below 100 m" rather
+        # than literally nothing, so it must not be rendered as "0 m".
+        txt = (f"visibility {vis:g} km" if vis >= 1
+               else "visibility under 100 m" if vis <= 0
+               else f"visibility {int(round(vis * 1000))} m")
+        rh = f", humidity {o['rh']:.0f}%" if o.get("rh") is not None else ""
+        entries.append((i, {"h": "fog", "lvl": int(o["lvl"]), "day": 0,
+                            "v": f"{txt} measured at {o['station']}{rh} ({FOG_VIS_TXT[int(o['lvl'])]})",
+                            "src": "PMD station (observed)", "conf": hfog.OBS_CONF,
+                            "people": None, "x": None}))
+    status.append({"id": "fog_obs", "label": "Station visibility (fog)",
+                   # A cold station feed is "preparing", which makes the board come back sooner,
+                   # not "unavailable", which reads as a broken source.
+                   "state": "preparing" if obs.get("warming") else "ok" if obs.get("n") else "stale",
+                   "as_of": None,
+                   "detail": (f"{obs.get('n')} of {obs.get('stations')} stations reporting visibility; "
+                              f"fog in {len(seen)} districts; {obs.get('smog_skipped')} reports set "
+                              f"aside as smoke, haze or dry air")
+                             if obs.get("n") else obs.get("error")
+                             or f"{obs.get('stations')} stations, none reporting visibility"})
+    state, doc = hfog.get(wait=False)
+    days = sorted((doc.get("dates") or {}))
+    status.append({"id": "fog_fsi", "label": "Fog Stability Index (ECMWF IFS, cloud from GFS)",
+                   "state": state, "as_of": doc.get("run"),
+                   "detail": (f"run {doc.get('run')}; days {days[0]} to {days[-1]}" if days
+                              else doc.get("error"))})
+    if state not in ("ok", "stale") or not days:
+        return
+    for day in days:
+        rec = doc["dates"][day]
+        lead = _lead(day)
+        if lead is None or lead < 0:
+            continue
+        for i, lv in enumerate(rec["level"]):
+            lv = int(lv)
+            if lv < 1:
+                continue
+            rh = rec["rh_max"][i]
+            fsi = rec["fsi_min"][i]
+            share = rec["area_pct"][i]
+            if lv >= 2:
+                v = (f"dawn humidity {rh:.0f}% with a fog index of {fsi:g} (under "
+                     f"{hfog.FSI_HIGH:g} is the published high-chance class); saturated air over "
+                     f"{share}% of the district")
+                conf = round(FOG_FC_CONF * _conf_forecast(lead), 2)
+            else:
+                v = (f"dawn humidity {rh:.0f}% with a fog index of {fsi:g}, but over less than a "
+                     f"tenth of the district: patchy fog in the low ground rather than widespread")
+                conf = round(FOG_PATCHY_CONF * _conf_forecast(lead), 2)
+            e = {"h": "fog", "lvl": lv, "day": lead, "v": v, "src": "ECMWF IFS (Fog Stability Index)",
+                 "conf": conf, "people": None, "x": None}
+            clear = (rec.get("clear_share") or [None] * len(rec["level"]))[i]
+            if clear is not None and clear >= 0.5:
+                _note(e, f"GFS expects clear sky over {round(100 * clear)}% of the district at dawn, "
+                         "which is what lets the ground cool enough to fog")
+            entries.append((i, e))
+
+
+# ------------------------------------------------------------------ fire danger
+# Fire danger is the only hazard here whose inputs reach back months: the Drought Code has
+# roughly a 52-day memory, so today's number depends on how wet the ground was in the autumn.
+# fire_danger.py keeps that state on disk and advances it; this lane only reads the result.
+FIRE_FC_CONF = 0.8           # calibrated against Pakistan's own 2022 fire season, AUC 0.79 on forest
+FIRE_DISAGREE_DOWN = 0.8     # the two models landing in different danger classes lowers it further
+FIRE_UNCAL_DOWN = 0.75       # no local climatology yet: the European class edges over-warn here
+
+
+def _fire(entries, status):
+    from . import fire_danger as fdg
+    from . import hazard_season as hseason
+    state, doc = fdg.status(wait=False)
+    spin = doc.get("spin_up") or {}
+    bridge = doc.get("bridge") or {}
+    detail = None
+    if state in ("ok", "stale"):
+        detail = (f"codes spun up from {spin.get('started')} to {spin.get('through')} on ERA5-Land "
+                  f"({spin.get('days_run')} days, reanalysis {spin.get('era_lag_days')} days behind), "
+                  f"bridged {bridge.get('days', 0)} days on GFS")
+        if spin.get("gap_days"):
+            detail += f"; {spin['gap_days']} day(s) missing from the reanalysis"
+    cal = doc.get("calibration") or {}
+    if detail and cal.get("kind") == "climatological":
+        detail += (f"; the danger level is set against each cell's own record for the month, "
+                   f"from {cal.get('days', 0)} days of reanalysis over "
+                   f"{cal['years'][0]}-{cal['years'][1]}")
+    elif detail:
+        detail += "; no local climatology built yet, so the European class edges are being used"
+    status.append({"id": "fire_fwi", "label": "Fire Weather Index (ECMWF IFS, spun up on ERA5-Land)",
+                   "state": state, "as_of": doc.get("run"), "detail": detail or doc.get("error")})
+    status.append({"id": "fire_gfs", "label": "Fire danger cross-check (NOAA GFS)",
+                   "state": "ok" if doc.get("has_gfs") else "unavailable", "as_of": None,
+                   "detail": ("fire danger run a second time from GFS; the two are compared per district"
+                              if doc.get("has_gfs") else doc.get("gfs_error") or "not available")})
+    if state not in ("ok", "stale"):
+        return
+    season = hseason.status("fire")
+    for day in sorted(doc.get("dates") or {}):
+        rec = doc["dates"][day]
+        lead = _lead(day)
+        if lead is None or lead < 0:
+            continue
+        agree = rec.get("agree")
+        g_max = rec.get("gfs_fwi_max")
+        for i, lv in enumerate(rec["level"]):
+            lv = int(lv)
+            if lv < 1:
+                continue
+            fwi_max = rec["fwi_max"][i]
+            cls = rec["class"][i]
+            if fwi_max is None or cls is None:
+                continue
+            conf = FIRE_FC_CONF * _conf_forecast(lead)
+            fuelled = (rec.get("fuelled") or [1.0] * len(rec["level"]))[i]
+            month = hseason.MONTHS[(rec.get("month") or 1) - 1]
+            # How dry it is FOR THIS PLACE AND MONTH is the level; the index itself is the number
+            # behind it. Said the other way round, a Fire Weather Index of 50 in Tharparkar in May
+            # is an ordinary day and the same 50 in Mansehra is the driest week of the year.
+            if fdg.REL_WORDS.get(lv) and cal.get("kind") == "climatological":
+                how = fdg.REL_WORDS[lv].format(month=month)
+            else:
+                how = f"{cls} danger on the European scale"
+                conf *= FIRE_UNCAL_DOWN
+            e = {"h": "fire", "lvl": lv, "day": lead,
+                 "v": (f"Fire danger {how}, over {rec['area_pct'][i]}% of the district's burnable "
+                       f"ground - which is {round(100 * fuelled)}% of the district. "
+                       f"Fire Weather Index {fwi_max:g}, \"{cls}\" on the European scale"),
+                 "src": "ECMWF IFS (Fire Weather Index)", "people": None, "x": None}
+            if agree is not None and not agree[i]:
+                conf *= FIRE_DISAGREE_DOWN
+                if g_max and g_max[i] is not None:
+                    _note(e, f"GFS puts it at {g_max[i]:g} instead, a different danger class, so the "
+                             "number is soft")
+            elif agree is not None:
+                _note(e, "GFS agrees on the danger class")
+            # Out of season never suppresses, but it must be said, or a Thar grass-fire reading in
+            # December gets mistaken for the forest-fire season starting early.
+            if not season.get("in_season"):
+                _note(e, f"Outside the fire season ({season.get('months_txt')}); dry winter grass and "
+                         "scrub still burn, but this is not the forest-fire season")
+            e["conf"] = round(conf, 2)
+            entries.append((i, e))
+
+
 def _drought(entries, status):
     from . import drought_districts as dd
     state, doc = dd.districts()
@@ -1093,7 +1527,8 @@ def build():
           f"{len(meta)} districts, {len(tot)} exposure layers" if pop is not None
           else "exposure not built yet: people and infrastructure totals are missing", t)
     entries, status, inbox = [], [], []
-    for part in (_ecmwf, _models, _lhasa2, _drought, _stations, _glof, _watches, _pmd):
+    for part in (_ecmwf, _models, _lhasa2, _drought, _stations, _glof, _meteoblue, _fog, _fire,
+                 _watches, _pmd):
         tid, t, before = _TASK_OF[part.__name__], time.time(), len(status)
         _task(tid, "run")
         try:
@@ -1132,6 +1567,12 @@ def build():
     prev, prev_day = _since_yesterday(worst_today)
     for d in districts:
         d["prev"] = None if prev is None else prev.get(d["name"])
+    # Season context. This NEVER changes a level or hides an entry - it only lets the room tell
+    # "quiet" apart from "not the season", and says what is coming. A hazard reading nothing in
+    # December means one thing for fog and quite another for floods.
+    from . import hazard_season as hseason
+    seasons = {h: hseason.status(h) for h in HAZARDS}
+    readiness = hseason.readiness()
     inbox.sort(key=lambda x: str(x.get("t") or ""), reverse=True)      # newest first ...
     inbox.sort(key=lambda x: -(x.get("lvl") or 0))                       # ... within each level, worst first
     doc = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "today": _today().isoformat(),
@@ -1139,6 +1580,7 @@ def build():
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
            "method": board_method.catalogue(), "inbox": inbox[:60], "districts": districts,
            "prev_day": prev_day, "build_s": round(time.time() - t0, 1),
+           "seasons": seasons, "readiness": readiness,
            "notes": ["The 0-4 ladder and the mapping from each source are an NCOP proposal; NDMA has not approved them yet.",
                      "World Natural Disasters (which merges USGS, GDACS and other global feeds) appears in the inbox only; district levels come from PMD, the Watches and the forecast.",
                      "Rain is checked against three more models (PMD WRF, GDPS, GEFS): agreement raises confidence, disagreement lowers it.",
@@ -1146,7 +1588,11 @@ def build():
                      "Food insecurity and drought are background lanes: slow-changing context shown in each district card, not used to rank districts unless switched on.",
                      "Air pollution comes from the National Air Quality Watch where it has a city; the Hawanama gridded forecast elsewhere is beta, low confidence and not counted in people totals.",
                      "A source older than its normal refresh is marked stale and its confidence lowered; it is never dropped.",
-                     "Indian Illegally Occupied Jammu and Kashmir is left out of the ranking."]}
+                     "Indian Illegally Occupied Jammu and Kashmir is left out of the ranking.",
+                     "Each hazard carries its season, so a quiet reading can be told apart from a hazard that is out of season. "
+                     "Being out of season never suppresses a hazard: the 2022 floods began ahead of the monsoon's mean onset.",
+                     "Dense fog leads with measured station visibility; the Fog Stability Index only fills in the days ahead, "
+                     "and only where dawn humidity reaches 94%, because the index on its own flagged almost every district."]}
     _task("rank", "done", f"{len(districts)} districts ranked", t)
     return doc
 

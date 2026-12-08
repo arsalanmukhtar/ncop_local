@@ -24,6 +24,7 @@
 // people totals.
 
 import { exportBrief } from "./decision-board-brief.js";
+import { boundaryTileUrl } from "./boundary-tiles.js";
 
 const API = `${window.location.origin}/api/decision-board/`;
 const MODAL_ID = "decisionBoardModal";
@@ -33,7 +34,9 @@ const FILL_ID = "decision-board-fill";
 const LINE_ID = "decision-board-line";
 const LEGEND_ID = "decisionBoardLegend";
 const SRC_LAYER = "district_boundary";
-const DISTRICT_TILES = "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:district_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf";
+// Read at addSource time, so a host elected earlier in this session is used straight away
+// rather than after a round of failed tiles. See boundary-tiles.js.
+const DISTRICT_TILES = () => boundaryTileUrl("district_boundary");
 const DISTRICT_BOUNDS = [60.7795, 23.7445, 79.3996, 37.1575];   // = GCOP_TILE_BOUNDS.district_boundary
 const REFRESH_MS = 10 * 60 * 1000;
 const WINDOWS = [[0, "Today"], [2, "Next 3 days"], [6, "Next 7 days"]];
@@ -606,7 +609,7 @@ export class DecisionBoardControl {
     if (!map.isStyleLoaded?.()) { map.once("idle", () => this.#syncMap()); return; }
     if (!map.getSource(SRC_ID)) {
       // promoteId: the district name becomes the feature id, so levels are set per district as feature-state.
-      map.addSource(SRC_ID, { type: "vector", scheme: "tms", tiles: [DISTRICT_TILES], bounds: DISTRICT_BOUNDS, maxzoom: 12, promoteId: { [SRC_LAYER]: "name" } });
+      map.addSource(SRC_ID, { type: "vector", scheme: "tms", tiles: [DISTRICT_TILES()], bounds: DISTRICT_BOUNDS, maxzoom: 12, promoteId: { [SRC_LAYER]: "name" } });
       this.#states.clear();
       this.#hover = null;
     }

@@ -12,6 +12,7 @@ import {
   generateCOLayers,
   generateDustLayers,
   generateCH4300Layers,
+  hydrateMeteoblueRadarFrames,
 } from "./time-functions.js";
 import "./map-layers.js"; // Exposes window.dwd_satellite_infrared
 import "./temporal-controls.js"; // Exposes global time-slider functions
@@ -35,6 +36,7 @@ import { initializeSourceLayerControl } from "./mapbox-functions.js";
 import LayerAttributePopup from "./layer-attribute-popup.js";
 import { installHawanamaEstimateClick } from "./hawanama-layers.js";
 import { installGefsClick } from "./gefs-layers.js";
+import { handleBoundaryTileError, startBoundaryElection } from "./boundary-tiles.js";
 import { installIwmiStatusCard, installIwmiInundationNotice } from "./iwmi-flood-layers.js";
 import { WeatherReportControl } from "./weather-report-control.js";
 import SplitCompareControl from "./split-compare-control.js";
@@ -175,6 +177,13 @@ class DashboardManager {
     // gcop-monitor-integration.js is the source of truth.
     initGcopMonitorIntegration(this.#map);
 
+    // Meteoblue radar and satellite: re-point the 12 animation steps at the frames
+    // Meteoblue actually holds. They are built from the browser's clock, but Meteoblue's
+    // newest observed frame runs hours behind real time, so the most recent steps asked
+    // for frames that do not exist. Listing the real ones is free.
+    hydrateMeteoblueRadarFrames(this.#map).catch(() => {});
+    this.#map.on("style.load", () => hydrateMeteoblueRadarFrames(this.#map).catch(() => {}));
+
     this.#mapControls = new MapControls(this.#map);
 
     const projectionPanel = new ProjectionPanel(this.#map, this.#mapControls);
@@ -288,6 +297,14 @@ class DashboardManager {
       preserveDrawingBuffer: true,
     });
 
+    // Find out straight away which boundary server is answering, rather than waiting for the
+    // map to run into a dead one. A host that drops connections silently takes the browser's
+    // full TCP connect timeout to fail, so the reactive handler below would leave the
+    // boundaries blank for tens of seconds before it even learned there was a problem. This
+    // settles it in under two seconds, in parallel with the style loading, and re-points both
+    // the live sources and the not-yet-added layer definitions. See boundary-tiles.js.
+    startBoundaryElection(this.#map);
+
     // CRITICAL: Expose map globally so slider can access it
     window.ncop_map = this.#map;
 
@@ -364,8 +381,73 @@ class DashboardManager {
     tickCheckboxes();
   }
 
+  // Seen (sourceId + status) pairs, so one failing tileset logs once instead of
+  // once per tile. Mapbox retries tiles on every pan, so the unfiltered handler
+  // buried the console in identical objects.
+  #seenTileErrors = new Set();
+
+  /** Never let an API key reach the console: tile URLs carry apikey/token in the query. */
+  static #safeUrl(url) {
+    if (!url) return null;
+    return String(url).replace(/([?&](?:apikey|token|t|access_token)=)[^&]*/gi, "$1<redacted>");
+  }
+
   #handleMapError(e) {
-    console.error("Map error:", e);
+    // A source/tile failure, not a style failure: Mapbox puts the source on the event.
+    const sourceId = e?.sourceId || e?.source?.id || null;
+    const status = e?.error?.status ?? null;
+    if (sourceId) {
+      const key = `${sourceId}:${status ?? e?.error?.message ?? "?"}`;
+      if (this.#seenTileErrors.has(key)) return;        // already reported once
+      this.#seenTileErrors.add(key);
+
+      const url = DashboardManager.#safeUrl(e?.error?.url);
+      const where = url ? ` (${url})` : "";
+      if (status === 429) {
+        // Meteoblue bills 200 credits a tile and rate-limits at 429. Say so plainly:
+        // this is a quota problem, not a bug, and panning harder makes it worse.
+        console.warn(
+          `[NCOP] '${sourceId}' is rate-limited (HTTP 429)${where}. ` +
+            "The provider is refusing further tiles for now — turn the layer off and " +
+            "retry later rather than panning, which only spends more of the quota."
+        );
+        window.dispatchEvent(
+          new CustomEvent("ncop:tile-rate-limited", { detail: { sourceId, status } })
+        );
+        return;
+      }
+      if (status === 401 || status === 403) {
+        console.error(
+          `[NCOP] '${sourceId}' was refused (HTTP ${status})${where}. ` +
+            "The provider rejected the key or the plan does not cover this layer."
+        );
+        return;
+      }
+      if (status === 404 || status === 204 || status === 400 || status === 422) {
+        // Normal for sparse weather tilesets: outside the model domain, or a timestep
+        // that has no tile at this zoom. Not worth an error, but worth knowing once.
+        console.warn(
+          `[NCOP] '${sourceId}' has no tile for part of this view (HTTP ${status})` +
+            `${where}. Shown blank there; this is expected outside a model's domain.`
+        );
+        return;
+      }
+      // A boundary source failing is recoverable: NCOP has a second GeoServer carrying the
+      // same four layers. One failed tile is not an outage, so the election re-probes the
+      // primary first and only switches if it is really gone. See boundary-tiles.js.
+      if (handleBoundaryTileError(this.map, sourceId)) {
+        console.warn(
+          `[NCOP] '${sourceId}' boundary tile error${where} — checking whether the ` +
+            "primary boundary server is down and failing over if so",
+          status ?? e?.error?.message ?? e
+        );
+        return;
+      }
+      console.warn(`[NCOP] '${sourceId}' tile error`, status ?? e?.error?.message ?? e);
+      return;
+    }
+
+    console.error("Map error:", e?.error?.message || e);
     // Only auto-fallback if the INITIAL style never finished loading.
     // Once the map has fired its first `load` event we keep the user's
     // chosen basemap (and the layers we just restored) intact; runtime

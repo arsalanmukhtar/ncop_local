@@ -288,3 +288,36 @@ project/media/ews_layers/
 # World Natural Disasters regional cache (regenerated)
 project/media/wnd_hazards/
 project/media/pmd_nwfc/
+
+# Meteoblue runtime tile cache and credit ledger (see ncop_internal/meteoblue.py -> _DIR).
+# The tiles are bought from a metered account and are only valid for the model run they
+# were fetched under, so committing them would both leak paid content and go stale; the
+# ledger is per-machine, per-day accounting. Same "safe to never commit" reasoning as
+# pmd_params/ above.
+project/media/meteoblue/
+
+# Fire-danger moisture-code state. Derived: it is the Canadian FWI System's three stateful
+# moisture codes spun up from ERA5-Land reanalysis on the 0.25 degree grid. It rebuilds itself
+# from scratch if deleted (about 75 days of reanalysis), so it is a cache, not an input - but
+# deleting it does cost a full spin-up, and until that finishes the Drought Code is wrong.
+project/media/fire/
+# Cached boundary vector tiles: NCOP's own geometry, re-downloadable with
+# `manage.py warm_boundary_tiles`, and large enough not to belong in git.
+project/media/boundary_tiles/
+
+# PMD live-feed cache: the city forecast and station metadata pulled from PMD's own services.
+# Refetched on a schedule and stale within hours, so it is a cache, not an input. Same narrow
+# scoping as every other media cache above - NOT project/media/ as a whole.
+project/media/pmd_live/
+
+# One-off probe scripts and their captured output, written while measuring ERA5-Land and the
+# fire-danger calibration. They are working notes, not part of the app: the findings that
+# mattered are in the module docstrings, board_method.py and MULTI_HAZARD_EXPANSION_PLAN.md.
+project/_era.py
+project/_era_out.txt
+project/_fire1.py
+project/_fire1_out.txt
+project/_fire2.py
+project/_fire2_out.txt
+project/_fire3.py
+project/_fire3_out.txt

@@ -18,6 +18,8 @@ from .pmd_nwfc import NwfcObservationsView
 from .pmd_live import CityForecastView, LiveStationsView
 from .pmd_params import (GlofElementsView, GlofParameterView, GlofStationsView,
                          GlofTrendView)
+from .boundary_tiles import BoundaryStatusView, BoundaryTileView
+from .meteoblue import MeteoblueFramesView, MeteoblueSpendView, MeteoblueTileView
 from .hawanama_views import (
     HawanamaStationsView, HawanamaStationHistoryView, HawanamaStationsDailyView, HawanamaTileDatesView,
     HawanamaTileView, HawanamaPointView, HawanamaForecastView, HawanamaNowcastView, HawanamaFiresOutlookView,
@@ -157,6 +159,18 @@ urlpatterns = [
     path("api/pmd/glof/elements/", GlofElementsView.as_view(), name="pmd-glof-elements"),
     path("api/pmd/glof/parameter/", GlofParameterView.as_view(), name="pmd-glof-parameter"),
     path("api/pmd/glof/trend/", GlofTrendView.as_view(), name="pmd-glof-trend"),
+    # Meteoblue: the only route from a browser to Meteoblue. The key stays here and
+    # every distinct tile is bought once per model run, however many operators look.
+    # Boundary tiles: NCOP's own disk cache, which tries both boundary GeoServers itself.
+    # The browser reaches this only when it cannot reach either server directly.
+    path("api/boundaries/status/", BoundaryStatusView.as_view(), name="boundary-status"),
+    path("api/boundaries/tms/<str:layer>/<int:z>/<int:x>/<int:y>.pbf",
+         BoundaryTileView.as_view(), name="boundary-tile"),
+    path("api/meteoblue/spend/", MeteoblueSpendView.as_view(), name="meteoblue-spend"),
+    # Both of these must stay ABOVE the catch-all tile route below, which would otherwise
+    # swallow them as a <kind>/<path> and try to proxy them upstream.
+    path("api/meteoblue/frames/<str:tileset>/", MeteoblueFramesView.as_view(), name="meteoblue-frames"),
+    path("api/meteoblue/<str:kind>/<path:path>", MeteoblueTileView.as_view(), name="meteoblue-tile"),
     path("get-wnd-hazards/", WndHazardEventsView.as_view(), name="wnd-hazards"),
     path("get-wnd-hazards/types/", WndHazardTypesView.as_view(), name="wnd-hazard-types"),
     path("get-wnd-hazards/event/<slug:slug>/", WndHazardEventDetailView.as_view(), name="wnd-hazard-event"),

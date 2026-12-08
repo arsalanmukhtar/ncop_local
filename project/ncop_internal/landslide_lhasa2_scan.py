@@ -118,19 +118,18 @@ def _fetch_lhasa2_latest_time():
     shape isn't documented, but the latest date always shows up as an
     8-10 digit token somewhere in it). Falls back to yesterday's UTC date
     (same fallback the frontend uses) on any failure — never raises."""
-    import requests
+    from . import meteoblue as mb
 
     fallback = (
         __import__("datetime").datetime.utcnow() - __import__("datetime").timedelta(days=1)
     ).strftime("%Y%m%d")
-    url = (
-        f"https://maps-api-cdn.meteoblue.com/v1/time/daily/LHASA2"
-        f"?lang=en&apikey={settings.METEOBLUE_TOKEN}"
-    )
+    # Through the shared client rather than a bare requests.get: the Time API is free, but it
+    # shares Meteoblue's 429 cooldown with everything else, and `model_time` already caches
+    # the answer for 15 minutes so repeated scans do not re-ask.
     try:
-        resp = requests.get(url, timeout=_METEOBLUE_TIMEOUT_SECONDS)
-        resp.raise_for_status()
-        payload = resp.json()
+        payload = mb.model_time("LHASA2", "daily") or {}
+        if not payload:
+            raise ValueError("Time API returned nothing")
     except Exception:
         logger.warning("landslide_lhasa2_scan: latest-time lookup failed (falling back to %s)", fallback, exc_info=True)
         return fallback
@@ -248,31 +247,40 @@ def _fetch_and_classify_mosaic(bbox, latest_time, force=False):
     mosaic = np.full((mosaic_h, mosaic_w), _NODATA_BYTE, dtype=np.uint8)
 
     tile_url_tmpl = (
-        f"https://maps-api-cdn.meteoblue.com/v1/map/raster/LHASA2/{latest_time}"
+        f"raster/LHASA2/{latest_time}"
         "/963~sfc~daily~none~contourSteps"
         "~-0.1~rgba(251,251,242,1.0)~5.0~rgba(255,255,224,1.0)~10.0~rgba(236,252,163,1.0)"
         "~20.0~rgba(226,244,111,1.0)~30.0~rgba(227,229,67,1.0)~40.0~rgba(237,208,27,1.0)"
         "~50.0~rgba(255,179,0,1.0)~60.0~rgba(255,138,11,1.0)~70.0~rgba(253,104,32,1.0)"
         "~80.0~rgba(246,80,53,1.0)~90.0~rgba(236,71,76,1.0)~100.0~rgba(223,79,108,1.0)"
         "/{z}/{x}/{y}"
-        "?temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts"
-        f"&internal=true&apikey={settings.METEOBLUE_TOKEN}"
     )
+    # Meteoblue's own unit and internal flags, passed as real query parameters so the shared
+    # client can include them in the cache key rather than having them buried in a URL string.
+    tile_params = {"temperatureUnit": "C", "velocityUnit": "km/h", "lengthUnit": "metric",
+                   "energyUnit": "watts", "internal": "true"}
 
-    import requests
+    # Every tile goes through the shared Meteoblue client. Before this, the scan called
+    # maps-api directly: the tiles were real purchases at 200 credits each that no ledger
+    # counted, so the Decision Board's "credits left" was wrong by however many scans had
+    # run, nothing stopped a scan from starting while the account was in a 429 cooldown, and
+    # the `cols * rows > 400` guard below technically permitted 80,000 credits - four times
+    # the whole daily budget - in a single call. Going through the client gives the scan the
+    # disk cache (so a repeat scan of the same day is free), the shared cooldown, and a
+    # refusal once the budget is spent instead of a 429 from Meteoblue.
+    from . import meteoblue as mb
     from PIL import Image
     from io import BytesIO
 
     n_ok, n_missing = 0, 0
     for ty in range(ty0, ty1 + 1):
         for tx in range(tx0, tx1 + 1):
-            url = tile_url_tmpl.format(z=_ZOOM, x=tx, y=ty)
+            path = tile_url_tmpl.format(z=_ZOOM, x=tx, y=ty)
             row_off = (ty - ty0) * _TILE_SIZE_PX
             col_off = (tx - tx0) * _TILE_SIZE_PX
             try:
-                resp = requests.get(url, timeout=_METEOBLUE_TIMEOUT_SECONDS)
-                resp.raise_for_status()
-                img = Image.open(BytesIO(resp.content)).convert("RGBA")
+                body, _ctype, _src = mb.tile_bytes("map", path, board=True, extra=tile_params)
+                img = Image.open(BytesIO(body)).convert("RGBA")
                 if img.size != (_TILE_SIZE_PX, _TILE_SIZE_PX):
                     img = img.resize((_TILE_SIZE_PX, _TILE_SIZE_PX))
                 tile_arr = np.asarray(img, dtype=np.uint8)

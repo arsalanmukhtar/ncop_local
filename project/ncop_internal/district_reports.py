@@ -104,11 +104,10 @@ _r_lock = threading.Lock()
 def _build_raster(path, meta_path):
     tmp_zip = os.path.join(_root(), f".districts-{uuid.uuid4().hex[:6]}.zip")
     try:
-        with requests.get(gd.wfs_url(), stream=True, timeout=180) as r:
-            r.raise_for_status()
-            with open(tmp_zip, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    f.write(chunk)
+        # Tries NCOP's second GeoServer if the first is down. The fallback is a verified
+        # drop-in: the raster it produces is identical pixel for pixel, which matters because
+        # every hazard below is reported by a district's position in this index.
+        source = gd.fetch_shapezip(tmp_zip, timeout=180)
         with zipfile.ZipFile(tmp_zip) as z:
             shp = next(n for n in z.namelist() if n.lower().endswith(".shp"))
         raster, meta = gd._rasterize(f"/vsizip/{tmp_zip.replace(os.sep, '/')}/{shp}")
@@ -117,7 +116,8 @@ def _build_raster(path, meta_path):
         tmp = f"{path}.tmp{uuid.uuid4().hex[:6]}.npz"
         np.savez_compressed(tmp, raster=raster)
         os.replace(tmp, path)
-        _atomic_json(meta_path, {"version": VERSION, "districts": meta})
+        _atomic_json(meta_path,
+                     {"version": VERSION, "districts": meta, "source": source})
     finally:
         try:
             os.remove(tmp_zip)

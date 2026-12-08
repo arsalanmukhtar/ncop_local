@@ -26,7 +26,10 @@
         window.MAPBOX_ACCESS_TOKEN = "{{ mapbox_token|escapejs }}";
         window.USER_ID = "{{ user.id|escapejs }}";
         window.USERNAME = "{{ user.username|escapejs }}";
-        window.metbluT = "{{ metblut|escapejs }}";
+        // The Meteoblue key is no longer sent to the browser. Meteoblue's API reference
+        // requires that it not be exposed publicly, and every Meteoblue layer now loads
+        // through NCOP's own proxy at /api/meteoblue/..., which keeps the key server-side
+        // and serves repeat tiles from disk instead of buying them again.
         window.waqiT = "{{ waqi_token|escapejs }}";
     </script>
 

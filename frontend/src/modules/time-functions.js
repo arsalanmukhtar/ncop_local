@@ -1816,11 +1816,32 @@ const MBX_HOUR_SUFFIXES = [
   "tenhourahead",
   "elevenhourahead",
 ];
+// ---------------------------------------------------------------------------
+// Meteoblue proxy base.
+//
+// Every Meteoblue layer in this file is fetched through NCOP's own endpoint rather than
+// from maps-api.meteoblue.com directly. Two reasons, both load-bearing:
+//
+//   * The API key stays on the server. Meteoblue's API reference requires that the key
+//     not be exposed publicly, and while these URLs carried `apikey=` it was readable in
+//     devtools on every single tile request.
+//   * Meteoblue charges 200 credits a tile against a small daily budget. The proxy keeps
+//     a disk cache keyed on the model run, so panning back over ground already looked at
+//     costs nothing, and it refuses the call rather than earning a 429 once the day's
+//     budget is gone.
+//
+// The base MUST be absolute. Mapbox GL fetches tiles inside a web worker whose own base
+// URL is a `blob:`, so a root-relative path there fails outright with "Failed to construct
+// 'Request': Failed to parse URL from /api/...". Same reason ews-data-layers.js builds its
+// image sources with window.location.origin. The page is served by Django, so that origin
+// is Django's - Vite only serves the module assets.
+const MB_PROXY = `${typeof window !== "undefined" && window.location ? window.location.origin : ""}/api/meteoblue`;
+
 //METEOBLUE LAYERS --------------------------------------------
 /***********************************************************************
  * 1) Meteoblue Daily: CloudsLow / CloudsMid / Precip / Snow (vector)
  ***********************************************************************/
-export function generateMeteoblueNEMSCloudPrecipLayers(model, metbluT) {
+export function generateMeteoblueNEMSCloudPrecipLayers(model) {
   const result = [];
 
   const idSuffixes = [
@@ -1841,7 +1862,7 @@ export function generateMeteoblueNEMSCloudPrecipLayers(model, metbluT) {
     const sourceId = `meteoblue_nems_cloudprecipitation_forecast_${idSuffixes[index]}`;
 
     // NOTE: same URL you provided, just parameterized with model/time/key.
-    const baseUrl = `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}/cloudsLow~73~low%20cld%20lay~daily~mean~contourSteps~20.0~40.0~60.0~80.0~95.0_cloudsMid~74~mid%20cld%20lay~daily~mean~contourSteps~20.0~40.0~60.0~80.0~95.0_precip~61~sfc~daily~sum~contourSteps~1~2~3~4~5~6~8~10~12~16~18~20~25~30~35~40~50~60~70~80~90~100~125~150_snow~679~sfc~daily~sum~contourSteps~1~5~10~20~30/{z}/{x}/{y}?apikey=${metbluT}`;
+    const baseUrl = `${MB_PROXY}/map/vector/${model}/${time}/cloudsLow~73~low%20cld%20lay~daily~mean~contourSteps~20.0~40.0~60.0~80.0~95.0_cloudsMid~74~mid%20cld%20lay~daily~mean~contourSteps~20.0~40.0~60.0~80.0~95.0_precip~61~sfc~daily~sum~contourSteps~1~2~3~4~5~6~8~10~12~16~18~20~25~30~35~40~50~60~70~80~90~100~125~150_snow~679~sfc~daily~sum~contourSteps~1~5~10~20~30/{z}/{x}/{y}`;
 
     const entry = {
       source: {
@@ -1961,7 +1982,7 @@ export function generateMeteoblueNEMSCloudPrecipLayers(model, metbluT) {
 /***********************************************************************
  * 2) Meteoblue Hourly: CloudsLow / CloudsMid / Precip / Snow (vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueHourlyCloudPrecipLayers(model, metbluT) {
+export function generateMBX_MeteoblueHourlyCloudPrecipLayers(model) {
   const out = [];
 
   Array.from({ length: 11 }, (_, hourOffset) => {
@@ -1971,11 +1992,11 @@ export function generateMBX_MeteoblueHourlyCloudPrecipLayers(model, metbluT) {
     const sourceId = `mbx_nems_cloudprecip_hourly_${suffix}`;
 
     const baseUrl =
-      `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
+      `${MB_PROXY}/map/vector/${model}/${time}` +
       `/cloudsLow~73~low%20cld%20lay~hourly~none~contourSteps~20.0~40.0~60.0~80.0~95.0` +
       `_cloudsMid~74~mid%20cld%20lay~hourly~none~contourSteps~20.0~40.0~60.0~80.0~95.0` +
       `_precip~61~sfc~hourly~none~contourSteps~0.1~0.25~0.5~1.0~1.5~2.0~3.0~5.0~7.0~10.0~15.0~20.0~30.0` +
-      `_snow~679~sfc~hourly~none~contourSteps~0.2/{z}/{x}/{y}?apikey=${metbluT}`;
+      `_snow~679~sfc~hourly~none~contourSteps~0.2/{z}/{x}/{y}`;
 
     out.push({
       source: {
@@ -2078,7 +2099,7 @@ export function generateMBX_MeteoblueHourlyCloudPrecipLayers(model, metbluT) {
  * 3) Meteoblue “Daily Max Temperature” (vector, 8 entries)
  *    Kept under the same exported function name for compatibility.
  ***********************************************************************/
-export function generateMBX_MeteoblueHourlyTemperatureLayers(model, level, metbluT) {
+export function generateMBX_MeteoblueHourlyTemperatureLayers(model, level) {
   const out = [];
 
   Array.from({ length: 8 }, (_, index) => {
@@ -2088,9 +2109,9 @@ export function generateMBX_MeteoblueHourlyTemperatureLayers(model, level, metbl
     const sourceId = `mbx_temp_hourly_${suffix}`;
 
     const url =
-      `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
+      `${MB_PROXY}/map/vector/${model}/${time}` +
       `/temperatureColortable~11~${level}~daily~max~contourSteps~-100.0~-80.0~-75.0~-70.0~-65.0~-60.0~-55.0~-50.0~-45.0~-40.0~-35.0~-32.0~-30.0~-28.0~-26.0~-24.0~-22.0~-20.0~-18.0~-16.0~-14.0~-12.0~-10.0~-8.0~-6.0~-4.0~-2.0~0.0~2.0~4.0~6.0~8.0~10.0~12.0~14.0~16.0~18.0~20.0~22.0~24.0~26.0~28.0~30.0~32.0~34.0~36.0~38.0~40.0~42.0~44.0~46.0/{z}/{x}/{y}` +
-      `?temperatureUnit=C&apikey=${metbluT}`;
+      `?temperatureUnit=C`;
 
     out.push({
       source: {
@@ -2142,7 +2163,7 @@ export function generateMBX_MeteoblueHourlyTemperatureLayers(model, level, metbl
  * 4) Meteoblue “Radar Composite” (raster x2 per step)
  *    Note: returns `sources` (plural) for composite use-case.
  ***********************************************************************/
-export function generateMBX_MeteoblueRadarCompositeLayers(metbluT) {
+export function generateMBX_MeteoblueRadarCompositeLayers() {
   const out = [];
 
   // hour = 11..0 (11h past → now)
@@ -2159,9 +2180,9 @@ export function generateMBX_MeteoblueRadarCompositeLayers(metbluT) {
     const satId = `mbx_satellite_global_${hourName}${suffix}`;
 
     const precipUrl =
-      `https://maps-api.meteoblue.com/v1/tiles/precipitation_global/${getPastHours(hour)}/{z}/{x}/{y}.png?apikey=${metbluT}`;
+      `${MB_PROXY}/tiles/precipitation_global/${getPastHours(hour)}/{z}/{x}/{y}.png`;
     const satUrl =
-      `https://maps-api.meteoblue.com/v1/tiles/satellite_global/${getPastHours(hour)}/{z}/{x}/{y}.jpg?apikey=${metbluT}`;
+      `${MB_PROXY}/tiles/satellite_global/${getPastHours(hour)}/{z}/{x}/{y}.jpg`;
 
     out.push({
       sources: [
@@ -2203,10 +2224,78 @@ export function generateMBX_MeteoblueRadarCompositeLayers(metbluT) {
   return out;
 }
 
+/**
+ * Re-point the radar and satellite sources at the frames Meteoblue actually has.
+ *
+ * `generateMBX_MeteoblueRadarCompositeLayers` builds its 12 steps from the browser's own
+ * clock, walking back an hour at a time from now. That is wrong in one specific way:
+ * Meteoblue's newest OBSERVED frame runs several hours behind real time (8 hours when this
+ * was measured on 4 Dec 2026), so the most recent steps asked for frames that do not exist.
+ * Those requests are not charged - a tile is only charged on a 200 - but they are still
+ * upstream calls against the rate limit, and they are exactly the tile errors that show up
+ * in the console.
+ *
+ * So ask the server what exists. `/api/meteoblue/frames/<tileset>/` is backed by Meteoblue's
+ * Time API history endpoint, which returns `MB-Credits-Accounted: 0`, and is cached
+ * server-side - so this costs nothing and removes the guess. The frame list comes back
+ * oldest-first with each entry's `value` already in the exact `YYYYMMDD/YYYYMMDD_HHMM` shape
+ * the tile path wants, so nothing has to be formatted here either.
+ *
+ * Called once the style is loaded; if the list cannot be fetched the layers keep the
+ * clock-derived frames they were built with, which is no worse than before.
+ */
+export async function hydrateMeteoblueRadarFrames(map) {
+  if (!map) return;
+  const TILESETS = [
+    { tileset: "precipitation_global", prefix: "mbx_radar_precip_global", ext: "png" },
+    { tileset: "satellite_global", prefix: "mbx_satellite_global", ext: "jpg" },
+  ];
+  // The ids generateMBX_MeteoblueRadarCompositeLayers makes, oldest step first, so they
+  // line up with the newest 12 frames in order.
+  const SUFFIXES = ["elevenhourpast", "tenhourpast", "ninehourpast", "eighthourpast",
+    "sevenhourpast", "sixhourpast", "fivehourpast", "fourhourpast", "threehourpast",
+    "twohourpast", "onehourpast", ""];
+
+  for (const { tileset, prefix, ext } of TILESETS) {
+    let frames;
+    try {
+      const r = await fetch(`${MB_PROXY}/frames/${tileset}/`, { credentials: "same-origin" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      frames = (await r.json()).frames;
+    } catch (err) {
+      console.warn(`[Meteoblue] could not list ${tileset} frames; keeping clock-derived ones:`, err);
+      continue;
+    }
+    if (!Array.isArray(frames) || frames.length === 0) continue;
+    // 15-minute frames thinned to roughly hourly, so the 12 steps still span about 12 hours
+    // rather than three - which is the span the step labels promise.
+    const step = 4;                                      // 4 frames of 15 min = 1 hour
+    const picked = [];
+    for (let k = 0; k < SUFFIXES.length; k++) {
+      const idx = frames.length - 1 - k * step;
+      if (idx < 0) break;
+      picked.unshift(frames[idx]);                       // oldest first
+    }
+    const first = SUFFIXES.length - picked.length;
+    picked.forEach((frame, k) => {
+      // The generator builds `${prefix}_${hourName}${suffix}`, and for the "now" step both
+      // parts are empty - so that id really does end in a trailing underscore. Match it.
+      const id = `${prefix}_${SUFFIXES[first + k]}`;
+      const src = map.getSource(id);
+      if (src && typeof src.setTiles === "function") {
+        src.setTiles([`${MB_PROXY}/tiles/${tileset}/${frame.value}/{z}/{x}/{y}.${ext}`]);
+      }
+    });
+    window.dispatchEvent(new CustomEvent("ncop:meteoblue-frames", {
+      detail: { tileset, count: frames.length, newest: frames[frames.length - 1]?.timestep },
+    }));
+  }
+}
+
 /***********************************************************************
  * 5) Meteoblue Snowfall (Hourly, vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueSnowfallHourlyLayers(model, metbluT) {
+export function generateMBX_MeteoblueSnowfallHourlyLayers(model) {
   const out = [];
 
   Array.from({ length: 12 }, (_, hourOffset) => {
@@ -2220,8 +2309,8 @@ export function generateMBX_MeteoblueSnowfallHourlyLayers(model, metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
-          `/snow~679~sfc~hourly~none~contourSteps~0.1~0.5~1~2~4~8~12~16~20~25~30~40~50~70~90~110~140/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/${model}/${time}` +
+          `/snow~679~sfc~hourly~none~contourSteps~0.1~0.5~1~2~4~8~12~16~20~25~30~40~50~70~90~110~140/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2268,7 +2357,7 @@ export function generateMBX_MeteoblueSnowfallHourlyLayers(model, metbluT) {
 /***********************************************************************
  * 6) Meteoblue CAPE (Hourly, vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueCAPEHourlyLayers(model, metbluT) {
+export function generateMBX_MeteoblueCAPEHourlyLayers(model) {
   const out = [];
 
   Array.from({ length: 12 }, (_, hourOffset) => {
@@ -2282,9 +2371,9 @@ export function generateMBX_MeteoblueCAPEHourlyLayers(model, metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
+          `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerCAPEInternal~157~180-0%20mb%20above%20gnd~hourly~none` +
-          `~contourSteps~25.0~75.0~125.0~250.0~500.0~750.0~1000.0~1250.0~1500.0~1750.0~2000.0~2250.0~2500.0~2750.0~3000.0~3250.0~3500.0~4000.0~4500.0~5000.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `~contourSteps~25.0~75.0~125.0~250.0~500.0~750.0~1000.0~1250.0~1500.0~1750.0~2000.0~2250.0~2500.0~2750.0~3000.0~3250.0~3500.0~4000.0~4500.0~5000.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2334,7 +2423,7 @@ export function generateMBX_MeteoblueCAPEHourlyLayers(model, metbluT) {
 /***********************************************************************
  * 7) Meteoblue Storm Helicity (Hourly, vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueStormHelicityHourlyLayers(model, metbluT) {
+export function generateMBX_MeteoblueStormHelicityHourlyLayers(model) {
   const out = [];
 
   Array.from({ length: 12 }, (_, hourOffset) => {
@@ -2348,10 +2437,10 @@ export function generateMBX_MeteoblueStormHelicityHourlyLayers(model, metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api-cdn.meteoblue.com/v1/map/vector/${model}/${time}` +
+          `${MB_PROXY}/map/vector/${model}/${time}` +
           `/stormhelicityColortable~190~3000-0%20m%20above%20gnd~hourly~none` +
           `~contourSteps~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1000.0/{z}/{x}/{y}` +
-          `?temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true&apikey=${metbluT}`,
+          `?temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true`,
         ],
       },
       layers: [
@@ -2390,7 +2479,7 @@ export function generateMBX_MeteoblueStormHelicityHourlyLayers(model, metbluT) {
 /***********************************************************************
  * 8) Meteoblue Snowfall (Daily, vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueDailySnowfallLayers(model, metbluT) {
+export function generateMBX_MeteoblueDailySnowfallLayers(model) {
   const out = [];
 
   Array.from({ length: 8 }, (_, dayOffset) => {
@@ -2404,8 +2493,8 @@ export function generateMBX_MeteoblueDailySnowfallLayers(model, metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
-          `/snow~679~sfc~daily~sum~contourSteps~0.1~0.5~1~2~4~8~12~16~20~30~50~75~105~150~200~270~360/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/${model}/${time}` +
+          `/snow~679~sfc~daily~sum~contourSteps~0.1~0.5~1~2~4~8~12~16~20~30~50~75~105~150~200~270~360/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2452,7 +2541,7 @@ export function generateMBX_MeteoblueDailySnowfallLayers(model, metbluT) {
 /***********************************************************************
  * 9) Meteoblue CAPE (Daily, vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueDailyCAPELayers(model, metbluT) {
+export function generateMBX_MeteoblueDailyCAPELayers(model) {
   const out = [];
 
   Array.from({ length: 8 }, (_, dayOffset) => {
@@ -2466,9 +2555,9 @@ export function generateMBX_MeteoblueDailyCAPELayers(model, metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/${model}/${time}` +
+          `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerCAPEInternal~157~180-0%20mb%20above%20gnd~daily~max` +
-          `~contourSteps~25.0~75.0~125.0~250.0~500.0~750.0~1000.0~1250.0~1500.0~1750.0~2000.0~2250.0~2500.0~2750.0~3000.0~3250.0~3500.0~4000.0~4500.0~5000.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `~contourSteps~25.0~75.0~125.0~250.0~500.0~750.0~1000.0~1250.0~1500.0~1750.0~2000.0~2250.0~2500.0~2750.0~3000.0~3250.0~3500.0~4000.0~4500.0~5000.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2519,7 +2608,7 @@ export function generateMBX_MeteoblueDailyCAPELayers(model, metbluT) {
  * 10) Official Weather Warnings (4 static buckets)
  *    Note: includes .images on the first entry (as in your source)
  ***********************************************************************/
-export function generateMBX_MeteoblueOfficialWeatherWarningsLayers(metbluT) {
+export function generateMBX_MeteoblueOfficialWeatherWarningsLayers() {
   const out = [];
   const types = ["all", "24h", "24_48h", "48h_plus"];
   const names = ["all", "24h", "24_48h", "48h_plus"];
@@ -2540,7 +2629,7 @@ export function generateMBX_MeteoblueOfficialWeatherWarningsLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://warnings-api.meteoblue.com/warnings/tiles/${urls[index]}/{z}/{x}/{y}.pbf?t=${metbluT}`,
+          `${MB_PROXY}/warn/${urls[index]}/{z}/{x}/{y}.pbf`,
         ],
       },
       layers: [
@@ -2710,7 +2799,7 @@ export function generateMBX_MeteoblueOfficialWeatherWarningsLayers(metbluT) {
 /***********************************************************************
  * 11) Forecast Warnings (Daily Risk: wind + precip risk)
  ***********************************************************************/
-export function generateMBX_MeteoblueForecastWarningsDailyLayers(model, metbluT) {
+export function generateMBX_MeteoblueForecastWarningsDailyLayers(model) {
   const out = [];
 
   Array.from({ length: 8 }, (_, dayOffset) => {
@@ -2724,10 +2813,10 @@ export function generateMBX_MeteoblueForecastWarningsDailyLayers(model, metbluT)
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api-cdn.meteoblue.com/v1/map/vector/${model}/${time}` +
+          `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerriskInternal~61~sfc~daily~sum~contourSteps~40.0~60.0~90.0` +
           `_layerWindInternal~180~sfc~daily~max~contourSteps~60.0~80.0~110.0/{z}/{x}/{y}` +
-          `?temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true&apikey=${metbluT}`,
+          `?temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true`,
         ],
       },
       layers: [
@@ -2780,15 +2869,15 @@ export function generateMBX_MeteoblueForecastWarningsDailyLayers(model, metbluT)
 /***********************************************************************
  * 12) Meteoblue LHASA2 (Latest Daily, static raster+vector)
  ***********************************************************************/
-export function generateMBX_MeteoblueLHASA2LatestLayer(metbluT) {
+export function generateMBX_MeteoblueLHASA2LatestLayer() {
   const fallbackTime = getCurrentUtcDateCompact(-1);
   const latestTime = getLatestMeteoblueTimeSync(
-    `https://maps-api-cdn.meteoblue.com/v1/time/daily/LHASA2?lang=en&apikey=${metbluT}`,
+    `${MB_PROXY}/time/daily/LHASA2?lang=en`,
     fallbackTime
   );
 
   const commonQuery =
-    `temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true&apikey=${metbluT}`;
+    `temperatureUnit=C&velocityUnit=km%2Fh&lengthUnit=metric&energyUnit=watts&internal=true`;
 
   return {
     source: {
@@ -2798,7 +2887,7 @@ export function generateMBX_MeteoblueLHASA2LatestLayer(metbluT) {
       minzoom: 0,
       maxzoom: 6,
       tiles: [
-        `https://maps-api-cdn.meteoblue.com/v1/map/raster/LHASA2/${latestTime}` +
+        `${MB_PROXY}/map/raster/LHASA2/${latestTime}` +
           `/963~sfc~daily~none~contourSteps~-0.1~rgba(251,251,242,1.0)~5.0~rgba(255,255,224,1.0)~10.0~rgba(236,252,163,1.0)~20.0~rgba(226,244,111,1.0)~30.0~rgba(227,229,67,1.0)~40.0~rgba(237,208,27,1.0)~50.0~rgba(255,179,0,1.0)~60.0~rgba(255,138,11,1.0)~70.0~rgba(253,104,32,1.0)~80.0~rgba(246,80,53,1.0)~90.0~rgba(236,71,76,1.0)~100.0~rgba(223,79,108,1.0)/{z}/{x}/{y}?${commonQuery}`,
       ],
     },
@@ -2821,7 +2910,7 @@ export function generateMBX_MeteoblueLHASA2LatestLayer(metbluT) {
  * Meteoblue CAMS - Air Quality Index (AQI) Hourly Forecast
  * 12 hourly frames
  ***********************************************************************/
-export function generateMeteoblueCAMSAirQualityHourlyLayers(metbluT) {
+export function generateMeteoblueCAMSAirQualityHourlyLayers() {
   const out = [];
 
   Array.from({ length: 12 }, (_, i) => {
@@ -2836,7 +2925,7 @@ export function generateMeteoblueCAMSAirQualityHourlyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~hourly~none~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~hourly~none~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2878,7 +2967,7 @@ export function generateMeteoblueCAMSAirQualityHourlyLayers(metbluT) {
  * Meteoblue CAMS - Air Quality Index (AQI) Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSAirQualityDailyLayers(metbluT) {
+export function generateMeteoblueCAMSAirQualityDailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -2893,7 +2982,7 @@ export function generateMeteoblueCAMSAirQualityDailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~daily~mean~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~daily~mean~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -2935,7 +3024,7 @@ export function generateMeteoblueCAMSAirQualityDailyLayers(metbluT) {
  * Meteoblue CAMS - Desert Dust Hourly Forecast
  * 12 hourly frames
  ***********************************************************************/
-export function generateMeteoblueCAMSDesertDustHourlyLayers(metbluT) {
+export function generateMeteoblueCAMSDesertDustHourlyLayers() {
   const out = [];
 
   Array.from({ length: 12 }, (_, i) => {
@@ -2950,7 +3039,7 @@ export function generateMeteoblueCAMSDesertDustHourlyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~hourly~none~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~hourly~none~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3004,7 +3093,7 @@ export function generateMeteoblueCAMSDesertDustHourlyLayers(metbluT) {
  * Meteoblue CAMS - Desert Dust Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSDesertDustDailyLayers(metbluT) {
+export function generateMeteoblueCAMSDesertDustDailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -3019,7 +3108,7 @@ export function generateMeteoblueCAMSDesertDustDailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~daily~mean~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~daily~mean~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3073,7 +3162,7 @@ export function generateMeteoblueCAMSDesertDustDailyLayers(metbluT) {
  * Meteoblue CAMS - Aerosol Optical Depth (AOD) Hourly Forecast
  * 12 hourly frames
  ***********************************************************************/
-export function generateMeteoblueCAMSAODHourlyLayers(metbluT) {
+export function generateMeteoblueCAMSAODHourlyLayers() {
   const out = [];
 
   Array.from({ length: 12 }, (_, i) => {
@@ -3088,7 +3177,7 @@ export function generateMeteoblueCAMSAODHourlyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~hourly~none~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~hourly~none~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3160,7 +3249,7 @@ export function generateMeteoblueCAMSAODHourlyLayers(metbluT) {
  * Meteoblue CAMS - Aerosol Optical Depth (AOD) Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSAODDailyLayers(metbluT) {
+export function generateMeteoblueCAMSAODDailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -3175,7 +3264,7 @@ export function generateMeteoblueCAMSAODDailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~daily~mean~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~daily~mean~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3247,7 +3336,7 @@ export function generateMeteoblueCAMSAODDailyLayers(metbluT) {
  * Meteoblue CAMS - NO2 Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSNO2DailyLayers(metbluT) {
+export function generateMeteoblueCAMSNO2DailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -3262,7 +3351,7 @@ export function generateMeteoblueCAMSNO2DailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/no2~705~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/no2~705~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3338,7 +3427,7 @@ export function generateMeteoblueCAMSNO2DailyLayers(metbluT) {
  * Meteoblue CAMS - CO Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSCODailyLayers(metbluT) {
+export function generateMeteoblueCAMSCODailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -3353,7 +3442,7 @@ export function generateMeteoblueCAMSCODailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/COColorTable~711~sfc~daily~mean~contourSteps~0.0~35.0~70.0~90.0~110.0~130.0~150.0~170.0~200.0~230.0~260.0~300.0~350.0~400.0~450.0~600.0~800.0~1000.0~1200.0~1400.0~1800.0~2200.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/COColorTable~711~sfc~daily~mean~contourSteps~0.0~35.0~70.0~90.0~110.0~130.0~150.0~170.0~200.0~230.0~260.0~300.0~350.0~400.0~450.0~600.0~800.0~1000.0~1200.0~1400.0~1800.0~2200.0/{z}/{x}/{y}`,
         ],
       },
       layers: [
@@ -3429,7 +3518,7 @@ export function generateMeteoblueCAMSCODailyLayers(metbluT) {
  * Meteoblue CAMS - SO2 Daily Forecast
  * 5 daily frames
  ***********************************************************************/
-export function generateMeteoblueCAMSSO2DailyLayers(metbluT) {
+export function generateMeteoblueCAMSSO2DailyLayers() {
   const out = [];
 
   Array.from({ length: 5 }, (_, i) => {
@@ -3444,7 +3533,7 @@ export function generateMeteoblueCAMSSO2DailyLayers(metbluT) {
         id: sourceId,
         type: "vector",
         tiles: [
-          `https://maps-api.meteoblue.com/v1/map/vector/CAMSAUTO/${timeParam}/so2~704~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}?apikey=${metbluT}`,
+          `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/so2~704~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}`,
         ],
       },
       layers: [

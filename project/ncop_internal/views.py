@@ -116,7 +116,6 @@ User = get_user_model()
 def dashboard_view(request):
     return render(request, "dashboard.html", {
         "mapbox_token": settings.MAPBOX_ACCESS_TOKEN,
-        "metblut": settings.METEOBLUE_TOKEN,  # ← add this line
         "waqi_token": settings.WAQI_API_TOKEN,  # ← add this line
     })
 

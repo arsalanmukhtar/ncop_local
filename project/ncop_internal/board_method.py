@@ -25,8 +25,12 @@ Rules for editing this file:
 CATALOG = [
     {
         "group": "Forecast models",
-        "note": "Rain is the only hazard read from more than one model. The others come from ECMWF "
-                "alone, because the open feeds of the other models do not publish the fields they need.",
+        "note": "Rain, dense fog and fire danger are read from more than one model; the rest come "
+                "from ECMWF alone, because the open feeds of the other models do not publish the "
+                "fields they need. Where a second model IS read, it is read for what it is good "
+                "for rather than as an extra vote: GFS supplies fog's cloud cover, which the IFS "
+                "open feed does not publish at all, but is deliberately not asked about humidity, "
+                "where it was measured against Pakistani stations and found dry-biased.",
         "rows": [
             {"what": "Main forecast for every weather hazard",
              "data": "ECMWF IFS open data, 0.25° (about 25 km), 00Z and 12Z runs, out to 10 days",
@@ -40,21 +44,48 @@ CATALOG = [
                        "ECMWF open data (CC BY 4.0), via Google Earth Engine"]},
             {"what": "Second opinion on rain",
              "data": "NOAA GEFS ensemble mean (bias-corrected), 0.25°; Environment Canada GDPS, 15 km; "
-                     "PMD WRF (Pakistan model, via PMD Monitor)",
-             "refresh": "GEFS and GDPS four times a day; PMD WRF twice a day",
+                     "PMD WRF (Pakistan model, via PMD Monitor); Meteoblue NEMSGLOBAL, read as bands "
+                     "from map tiles at about 10 km",
+             "refresh": "GEFS and GDPS four times a day; PMD WRF twice a day; Meteoblue once per model run",
              "formula": "Each model is read on the same rain bands as ECMWF. Each that agrees raises "
                         "confidence, each showing under 10 mm lowers it. Where ECMWF is quiet but two or "
                         "more others show Advisory or worse, the lower of their two levels is added at low "
                         "confidence rather than discarded.",
              "limits": "Agreement between models is not proof: they share observations and often share "
                        "errors, so three agreeing models can be wrong together. PMD WRF is nested inside a "
-                       "global model and inherits its errors at the boundary.",
+                       "global model and inherits its errors at the boundary. Meteoblue is the odd one out: "
+                       "its API serves no numbers at all, only pictures, so it can report which band a "
+                       "district falls in but never a district average - and it is read at about 10 km, "
+                       "which smooths narrow valleys more than the band edges suggest. Measured against "
+                       "ECMWF for 4 Dec 2026 it agreed exactly on 127 of 163 districts and to within one "
+                       "band on 161, with every disagreement in a narrow mountain district.",
              "cites": ["Zhou et al. (2022) The Development of the NCEP Global Ensemble Forecast System "
                        "Version 12, Wea. Forecasting 37, 1069",
                        "Buizza et al. (2005) A Comparison of the ECMWF, MSC and NCEP Ensemble Systems, "
                        "Mon. Wea. Rev. 133, 1076",
                        "Skamarock et al. (2019) A Description of the Advanced Research WRF Model Version 4, "
-                       "NCAR Technical Note"]},
+                       "NCAR Technical Note",
+                       "meteoblue AG, Maps API reference (maps-api.meteoblue.com/v1/map); variable codes "
+                       "per my.meteoblue.com/dataset/codes"]},
+            {"what": "Whether a forecast rain band is actually read from a number",
+             "data": "Meteoblue Maps API raster tiles, zoom 4 (two tiles cover Pakistan, about 10 km a pixel)",
+             "refresh": "Once per Meteoblue model run; the run's own `lastUpdate` is both the cache key "
+                        "and the upstream cache-purge parameter, so a tile is bought once and then read "
+                        "from disk until Meteoblue publishes a new run",
+             "formula": "The colour ramp is the encoding. NCOP asks for its own thresholds as the contour "
+                        "steps and paints band k as rgb(60k, 0, 0), so decoding is k = round(R / 60) - a "
+                        "value NCOP defined on the way in, not a colour guessed at on the way out. Any "
+                        "pixel that is not one of those exact colours, or is transparent, is discarded as "
+                        "unreadable rather than assumed to be zero.",
+             "limits": "This yields a band, never a number, so no district mean is ever reported from "
+                       "Meteoblue. It depends on Meteoblue honouring the requested ramp; if it ever stops "
+                       "doing so the pixels stop decoding and the variable reads as no coverage, which is "
+                       "the intended failure. Each tile costs 200 credits against a small daily budget, so "
+                       "variables are only fetched when the board has something for them to support.",
+             "cites": ["meteoblue AG, Maps API reference: raster layer definition "
+                       "(Code~Level~TimeResolution~Aggregation~contourSteps~step~colour...)",
+                       "NCOP rule: band thresholds are taken from district_reports.RAIN, SNOW and CAPE so "
+                       "Meteoblue is judged on the same ladder as every other model"]},
         ],
     },
     {
@@ -118,14 +149,54 @@ CATALOG = [
                         "Warning. Never Severe.",
              "limits": "CAPE is fuel, not a forecast - high CAPE with nothing to lift it gives a clear "
                        "afternoon, which is why rain has to be forecast too. What separates an ordinary "
-                       "storm from a damaging one is deep-layer wind shear, which NCOP does not carry, so "
-                       "the worst case cannot be identified and Severe is never raised.",
+                       "storm from a damaging one is deep-layer wind shear. NCOP can now ask about shear "
+                       "(Meteoblue helicity, see the row below) but only to argue against a storm "
+                       "organising, never for one, so the worst case still cannot be identified and "
+                       "Severe is never raised.",
              "cites": ["Rasmussen & Blanchard (1998) A Baseline Climatology of Sounding-Derived "
                        "Supercell and Tornado Forecast Parameters, Wea. Forecasting 13, 1148",
                        "Craven & Brooks (2004) Baseline Climatology of Sounding-Derived Parameters "
                        "Associated with Deep Moist Convection, Natl. Wea. Digest 28, 13",
                        "Riemann-Campe, Fraedrich & Lunkeit (2009) Global Climatology of CAPE and CIN in "
                        "ERA-40 Reanalysis Data, Atmos. Res. 93, 534"]},
+            {"what": "Whether there is wind shear to organise a thunderstorm",
+             "data": "Meteoblue helicity (variable code 190, m²/s²), NEMSGLOBAL, the day's maximum",
+             "refresh": "Once per Meteoblue model run, and only on days where the board already has a "
+                        "thunderstorm entry - otherwise the tiles are not bought at all",
+             "formula": "Where the day's peak helicity never reaches 100 m²/s², confidence in that "
+                        "thunderstorm entry is cut by 15%: there was no hour with the shear to organise a "
+                        "storm. A high reading is reported in the entry's note and changes nothing. The "
+                        "level is never changed in either direction.",
+             "limits": "This is the one place on the board where a reading is deliberately used in only "
+                       "one direction, and the reason is measurable. A raster tile covers a whole day, so "
+                       "the only helicity available is a daily aggregate; the 150 and 300 m²/s² figures "
+                       "in the literature describe helicity at the hour a storm forms. On 4 Dec 2026 - a "
+                       "day with almost no instability anywhere, 162 of 163 districts in the lowest CAPE "
+                       "band - the daily maximum still put 76 districts in the 300-450 m²/s² band. So a "
+                       "high value here cannot be told apart from shear at 3 a.m., while a maximum that "
+                       "never reaches 100 m²/s² is genuine evidence of none. Hourly helicity would settle "
+                       "it but costs about 24 times the credits.",
+             "cites": ["Davies-Jones (1990) Streamwise Vorticity: The Origin of Updraft Rotation in "
+                       "Supercell Storms, J. Atmos. Sci. 41, 2991",
+                       "Thompson et al. (2003) Close Proximity Soundings within Supercell Environments "
+                       "Obtained from the Rapid Update Cycle, Wea. Forecasting 18, 1243",
+                       "NCOP rule: one-directional use, from the 4 Dec 2026 measurement quoted above"]},
+            {"what": "Whether precipitation falls as snow rather than rain",
+             "data": "Meteoblue snowfall amount (code 679, cm), NEMSGLOBAL, daily total",
+             "refresh": "Once per Meteoblue model run, and only on days where the board already has an "
+                        "ECMWF snow entry",
+             "formula": "Compared against the board's own snow bands. Agreement raises confidence in the "
+                        "ECMWF snow entry by 8%; almost no snow where ECMWF expects some cuts it by 15% "
+                        "and says the precipitation may fall as rain. The level is never changed.",
+             "limits": "This is a different question from the rain cross-check, which compares total "
+                       "precipitation and so can agree exactly while disagreeing about phase. The band "
+                       "edges only line up because fresh snow is about a tenth the density of water "
+                       "(1 mm water equivalent ≈ 1 cm of snow); wind-packed or wet snow breaks that "
+                       "assumption, which is why this can only support an ECMWF snow level and never set "
+                       "one.",
+             "cites": ["Judson & Doesken (2000) Density of Freshly Fallen Snow in the Central Rocky "
+                       "Mountains, Bull. Amer. Meteor. Soc. 81, 1577",
+                       "meteoblue AG, variable codes: 679 Snowfall Amount, default unit cm"]},
         ],
     },
     {
@@ -295,6 +366,80 @@ CATALOG = [
                        "(AQI), EPA-454/B-24-002",
                        "US EPA NowCast algorithm for real-time AQI",
                        "WHO (2021) Global Air Quality Guidelines"]},
+            {"what": "Air pollution where neither a station nor the Pakistan forecast reaches",
+             "data": "Copernicus CAMS air quality index (variable code 706), global, via Meteoblue tiles",
+             "refresh": "Once per CAMS run, for the next three days",
+             "formula": "The band edges are the EPA's own category boundaries, so a band lands directly on "
+                        "the board's air ladder: AQI 100-150 Watch · 150-200 Advisory · 200-300 Warning · "
+                        "300+ Severe. Raised only for a district and day that has no Air Quality Watch "
+                        "station and no Hawanama forecast entry, at confidence 0.5 and marked beta.",
+             "limits": "CAMS is a global model at roughly 40 km with no Pakistani ground stations "
+                       "assimilated into it, so it is a worse estimate than either NCOP source it stands "
+                       "in for - which is why it only fills gaps and never overrides them. It is a full "
+                       "multi-pollutant index while the rest of the board's air levels are PM2.5 only, so "
+                       "the two are not strictly the same quantity. Read as a band from a tile, so no "
+                       "concentration in µg/m³ is ever reported from it.",
+             "cites": ["Copernicus Atmosphere Monitoring Service (CAMS) global atmospheric composition "
+                       "forecasts, ECMWF",
+                       "Inness et al. (2019) The CAMS Reanalysis of Atmospheric Composition, Atmos. Chem. "
+                       "Phys. 19, 3515",
+                       "US EPA (2024) AQI technical assistance document, for the category edges"]},
+        ],
+    },
+    {
+        "group": "Official warnings",
+        "note": "PMD is the legal warning authority for Pakistan. NCOP reads its warnings by two "
+                "independent routes, because the relay it used to depend on has failed before.",
+        "rows": [
+            {"what": "PMD's own bulletins, read as CAP documents",
+             "data": "meteoblue Official Weather Warnings API, feed `pk-pmd` (National Weather "
+                     "Forecasting Centre, CAP 1.2)",
+             "refresh": "Every 30 minutes, sampled at ten points across the provinces and regions and "
+                        "deduplicated by warning id; costs no map credits",
+             "formula": "CAP severity sets the level (Minor → Watch · Moderate → Advisory · Severe → "
+                        "Warning · Extreme → Severe) and CAP certainty sets the confidence (Observed 0.9 · "
+                        "Likely 0.8 · Possible 0.6 · Unlikely 0.35), then the board's usual lead-time decay "
+                        "is applied. Districts are taken from the names PMD itself writes in the bulletin, "
+                        "matched against NCOP's district list including the spellings and groupings PMD "
+                        "habitually uses (Dir, Kohistan, Waziristan, Potohar, Galliyat, D.I Khan, Qila "
+                        "Abdullah). The entry carries PMD's own sentence verbatim. Raised for every day "
+                        "from the alert's onset to its expiry.",
+             "limits": "The API returns no polygon for an alert, only prose, so a district is raised only "
+                       "where PMD wrote its name - a bulletin that names no district raises nothing rather "
+                       "than escalating the country. One CAP alert carries a single severity for its whole "
+                       "text, so a district PMD mentions only to say the weather will be dry would still "
+                       "be raised at that severity; the entry quotes PMD's sentence so a reader can see "
+                       "which it is. An empty result is not all clear - PMD may have issued a warning its "
+                       "CAP feed has not published yet.",
+             "cites": ["OASIS (2010) Common Alerting Protocol Version 1.2, section 3.2.1 for severity, "
+                       "urgency and certainty",
+                       "WMO Register of Alerting Authorities, entry for Pakistan Meteorological Department",
+                       "meteoblue AG, Official Weather Warnings API (warnings-api.meteoblue.com)",
+                       "NCOP rule: district attribution by the names PMD writes, with no polygon available"]},
+            {"what": "How much observed imagery there is to look back at",
+             "data": "Meteoblue tile history for `precipitation_global` (its radar and satellite "
+                     "precipitation composite) and `satellite_global` (infrared cloud tops), 15-minute "
+                     "frames over 14 days. These back the sidebar's Precipitation Radar item",
+             "refresh": "Every 30 minutes; listing the frames returns MB-Credits-Accounted: 0, so it is free",
+             "formula": "The frame list is read and reported as a count, a span and how far behind the "
+                        "newest frame is. Nothing more.",
+             "limits": "No district value is read from these at all, and that is deliberate: unlike the "
+                       "forecast tiles, these carry Meteoblue's own fixed palette, which NCOP did not "
+                       "choose, so decoding them into rain rates would be guesswork. They are an "
+                       "observed-data availability check and a frame list for the map's animation - which "
+                       "also saves calls, because the animation no longer asks for frames that do not "
+                       "exist. The newest frame is typically several hours behind real time, which is "
+                       "what made the guessing wrong in the first place. Note that the sidebar's other "
+                       "two observed layers are NOT Meteoblue despite sitting beside these: DWD Satellite "
+                       "Infrared comes from DWD's own WMS and IMERG Precipitation Rate from NASA "
+                       "Earthdata, both free and neither metered.",
+             "cites": ["meteoblue AG, Time API: /v1/time/history/{tileset}, which reports "
+                       "MB-Credits-Accounted: 0",
+                       "Deutscher Wetterdienst, GeoServer WMS (maps.dwd.de), for the separate satellite "
+                       "infrared layer",
+                       "Huffman et al. (2020) Integrated Multi-satellite Retrievals for GPM (IMERG), in "
+                       "Satellite Precipitation Measurement, Springer - for NASA's own IMERG layer, served "
+                       "to NCOP through Earthdata GIBS rather than Meteoblue"]},
         ],
     },
     {
@@ -392,6 +537,298 @@ CATALOG = [
                        "Concept and Methodology, JRC Technical Report",
                        "Pagani et al. (2020) The 2018 Version of the Global Earthquake Model, "
                        "Earthquake Spectra 36, 226"]},
+        ],
+    },
+    {
+        "group": "Dense fog",
+        "note": "Fog is the hazard Pakistan acts on most often in December and January, and the only "
+                "weather hazard in the board that can be checked against a direct measurement the same "
+                "morning. So it is built observation-first, and the forecast rule's skill is measured "
+                "rather than asserted.",
+        "rows": [
+            {"what": "Fog happening now",
+             "data": "Visibility from PMD's own SYNOP stations (via the WMO network) and airport METAR; "
+                     "57 stations were reporting visibility on 7 December 2026",
+             "refresh": "METAR every 10 minutes, SYNOP hourly",
+             "formula": "WMO calls visibility below 1 km fog. Levels follow the categories used across the "
+                        "Indo-Gangetic plain: 1-2 km Watch, 500 m-1 km Advisory, 200-500 m Warning, under "
+                        "200 m Severe. A report is only counted as fog where the air is humid enough for "
+                        "condensation (at least 80% relative humidity, or the station itself reporting fog): "
+                        "smoke, haze and dust cut visibility without being fog, and belong to the air "
+                        "hazard. On 7 December 2026 that test set aside 31 of 57 reports - Karachi airport "
+                        "reporting 1.3 km in 'mist' at 50% humidity was the city's smog, not fog.",
+             "limits": "A station measures one point. Fog pools in river valleys and low ground, so a "
+                       "clear reading at an airport does not mean the district is clear, and 57 stations "
+                       "cannot cover 141 districts. Visibility is reported in coarse steps, so a value "
+                       "near a band edge can sit either side of it. Nothing here forecasts: it is what "
+                       "is being measured now.",
+             "cites": ["WMO (2018) Guide to Instruments and Methods of Observation (WMO-No. 8), "
+                       "Volume I: definition of fog as visibility below 1 km",
+                       "India Meteorological Department fog categories (shallow, moderate, dense, "
+                       "very dense), as applied across the Indo-Gangetic plain",
+                       "PMD SYNOP (FM-12) reports via the WMO Global Telecommunication System",
+                       "NOAA Aviation Weather Center METAR feed"]},
+            {"what": "Fog in the days ahead",
+             "data": "ECMWF IFS 2 m temperature and dewpoint, 850 hPa temperature and wind, and surface "
+                     "pressure, read at the two forecast steps nearest local dawn (00 and 03 UTC); total "
+                     "cloud cover from NOAA GFS 0.25°, which the IFS open feed does not publish",
+             "refresh": "Twice a day with the IFS run; cached for three hours",
+             "formula": "The Fog Stability Index in its original Air Weather Service form, "
+                        "FSI = 4·T_sfc − 2·(T_850 + Td_sfc) + W_850, with temperatures in °C and the "
+                        "850 hPa wind in knots; published classes are above 55 low, 31-55 moderate, below "
+                        "31 high. Saturation is required FIRST: a district is only considered where dawn "
+                        "relative humidity reaches 94% (a dewpoint depression of 1 °C or less), and the "
+                        "index then grades what passes. High-chance class gives Advisory where the "
+                        "saturated air covers at least a tenth of the district, and Watch where it covers "
+                        "less, since fog pools in low ground.",
+             "limits": "The published class edges do not discriminate over Pakistan. Measured on "
+                       "7 December 2026 the index alone put 138 of the 141 districts where it applies in "
+                       "its high-chance class - perfect recall of the 9 districts then measuring fog, but "
+                       "useless for deciding where to act, because FSI is a sum and a strong winter "
+                       "inversion drives it below 31 whether or not the air is near saturated. That is "
+                       "why the 94% humidity gate exists, and that gate is measured against Pakistani "
+                       "observations, not borrowed: with it, 8 of the 9 districts measuring fog were "
+                       "caught at Watch or better while the footprint fell to 53 of 141. The one missed, "
+                       "Shaheed Benazir Abad, was measuring 1.0 km in mist. Only recall can be measured "
+                       "this way - with 57 stations over 141 districts, a district with no observed fog "
+                       "may simply have no station, so no false-alarm rate is claimed. The index is built "
+                       "for RADIATION fog on a clear, calm, cooling night and is not designed for the "
+                       "advection fog that comes off the sea at Jiwani and Gwadar. Its coefficients were "
+                       "fitted in Germany and at US Air Force stations in the late 1970s and have never "
+                       "been refitted for the Indo-Gangetic plain, where fog is thickened by crop-residue "
+                       "and vehicle smoke no meteorological index can see; a Korean study had to refit "
+                       "both coefficients and thresholds for a single airport. It is not reported at all "
+                       "where the ground sits above the 850 hPa level, because the model's 850 hPa "
+                       "temperature there is an extrapolation into rock - left unguarded, that made the "
+                       "whole Karakoram read as near-certain fog. GFS is read for cloud cover only: "
+                       "against those same 57 stations, which measured 94-100% humidity, GFS gave 40-52% "
+                       "while IFS gave 85-90%, so GFS is dry-biased here and gets no vote on humidity. "
+                       "And total cloud cover cannot confirm a clear sky where fog has already formed, "
+                       "because the fog deck is itself cloud. Finally, this is not a visibility forecast, "
+                       "and motorway closures are decided on measured visibility.",
+             "cites": ["US Air Force Handbook 15-101, Meteorological Techniques: Fog Stability Index "
+                       "formula and class thresholds",
+                       "Air Force Weather Agency TN-98/002, Meteorological Techniques (rev. 2004), "
+                       "crediting the index to H. Strauss and 2WW, Germany, late 1970s",
+                       "Air Weather Service Forecaster Memo 90/001 (1990), the original AWS reference",
+                       "Song & Kim (2012) Development of the Fog Stability Index at Incheon "
+                       "International Airport (site-specific refitting of coefficients and thresholds)",
+                       "NCOP rule: the 94% dawn humidity gate, measured against 57 Pakistani "
+                       "visibility-reporting stations on 7 December 2026"]},
+        ],
+    },
+    {
+        "group": "Fire danger",
+        "note": "Pakistan's fire season is April to June, worst in May and June. NCOP carried VIIRS "
+                "hot-spot detections, which say where something is already burning; this says where "
+                "conditions are building toward it.",
+        "rows": [
+            {"what": "How dry the fuel is and how fast a fire would spread",
+             "data": "ECMWF IFS at local noon: 2 m temperature, relative humidity derived from the 2 m "
+                     "dewpoint, 10 m wind speed and 24-hour rainfall. No new dataset is needed - these "
+                     "are fields NCOP already pulls",
+             "refresh": "Twice a day with the IFS run; the moisture codes carry forward day to day",
+             "formula": "The Canadian Forest Fire Weather Index System: three stateful moisture codes "
+                        "(Fine Fuel Moisture Code, responding within a day; Duff Moisture Code, with a "
+                        "weeks-long memory; Drought Code, with roughly a 52-day time constant), combined "
+                        "through the Initial Spread Index and Buildup Index into the FWI. Day length "
+                        "enters both the DMC and the DC, and the band is chosen per district rather than "
+                        "nationally, because Pakistan straddles a boundary in the official "
+                        "implementation: districts above 30 °N use the 46 °N table and those below it "
+                        "use the 20 °N table, while the DC's factors apply north of 20 °N, which is all "
+                        "of Pakistan.",
+             "limits": "FWI is a WEATHER index. It says the fuel is dry and the air will carry a fire; "
+                       "it does not say a fire will start, and in Pakistan nearly every forest fire is "
+                       "human-lit, which no weather field can see. Its moisture codes were calibrated in "
+                       "a mature jack pine stand in Canada, and the fuels that actually burn here - "
+                       "cured grass, scrub, chir and chilgoza pine litter - are not that fuel; cured "
+                       "grassland carries fire at a Drought Code this system would call damp. The best "
+                       "global assessment puts its discriminating power at about 0.69 by area under the "
+                       "ROC curve, rising to about 0.79 only where a country has calibrated it locally, "
+                       "and Pakistan has not. It says nothing about suppression capacity, access, or "
+                       "whether anyone is watching. Because the moisture codes are stateful, a wrong "
+                       "starting value takes weeks to wash out of the DMC and a whole season out of the "
+                       "DC.",
+             "cites": ["Van Wagner, C.E. (1987) Development and Structure of the Canadian Forest Fire "
+                       "Weather Index System, Forestry Technical Report 35, Canadian Forestry Service",
+                       "Van Wagner, C.E. and Pickett, T.L. (1985) Equations and FORTRAN Program for the "
+                       "Canadian Forest Fire Weather Index System, Forestry Technical Report 33",
+                       "Natural Resources Canada, official `cffdrs` reference implementation - every "
+                       "equation and coefficient here is taken from it rather than from a restatement",
+                       "Wotton, B.M. (2009) Interpreting and using outputs from the Canadian Forest Fire "
+                       "Danger Rating System in research applications, Environ. Ecol. Stat. 16, 107"]},
+            {"what": "Whether the fire-danger number has been checked",
+             "data": "48 consecutive days of published reference output for the FWI System, traceable to "
+                     "Van Wagner and Pickett (1985) and shipped as the test dataset with Natural "
+                     "Resources Canada's own packages",
+             "refresh": "Runs with the test suite on every change",
+             "formula": "NCOP's implementation is run over the whole 48-day series and must reproduce "
+                        "every one of FFMC, DMC, DC, ISI, BUI and FWI to the precision the reference is "
+                        "printed at. It currently matches all six on all 48 days.",
+             "limits": "This proves the ARITHMETIC is right, and nothing more. Whether the index "
+                       "predicts fire in Pakistan is a separate question, measured separately "
+                       "against the 2022 season two rows below. Taking "
+                       "the equations from the official implementation rather than the published papers "
+                       "mattered: the DMC drying-rate coefficient there is 1e-04, where the equation as "
+                       "commonly reproduced reads 10^-6, which would leave the Duff Moisture Code almost "
+                       "immobile, and the Drought Code rainfall routine and Buildup Index branch "
+                       "structure also differ in shape from their textbook forms.",
+             "cites": ["Van Wagner, C.E. and Pickett, T.L. (1985) Forestry Technical Report 33, "
+                       "tabular test data",
+                       "NCOP test: tests_fire_weather.ReferenceSeriesTests"]},
+            {"what": "Whether there is anything to burn",
+             "data": "ESA WorldCover v200 (2021) - the same 10 m land cover NCOP's flood model "
+                     "already uses - averaged up to the 0.25° forecast grid",
+             "refresh": "Measured once and cached; land cover is treated as static",
+             "formula": "The burnable fraction of each grid cell is counted from tree cover, "
+                        "shrubland, grassland, cropland, herbaceous wetland and mangrove. Bare or "
+                        "sparse ground, built-up land, snow, ice, open water and moss are not "
+                        "burnable. Where under 10% of a cell is burnable, no fire danger is "
+                        "reported there at all - the cell reads as missing, not as safe - and each "
+                        "district carries the share of itself that is fuelled.",
+             "limits": "This is the correction that makes the index usable here, and it is worth "
+                       "knowing why. The Fire Weather Index says nothing about whether there is "
+                       "anything to burn, and the Drought Code climbs without limit where it does "
+                       "not rain, so on the first full run the hyper-arid west of Balochistan came "
+                       "out at the very top of the national scale - Washuk at 57.9 and Chagai at "
+                       "56.3, both 'extreme', in December, over bare rock and sand. The index was "
+                       "behaving exactly as designed and being asked a question it cannot answer. "
+                       "The mask has its own limits: land cover from 2021 does not know about last "
+                       "year's clearance or this year's planting, a 10 m class map averaged to 25 km "
+                       "hides a wooded valley inside a bare cell, and 'burnable' says nothing about "
+                       "how much fuel there is or how cured it is - a grazed grassland and a dense "
+                       "pine stand both count as fuel here. The averaging is also done from about "
+                       "160 m rather than 10 m, because Earth Engine will not read nine million "
+                       "pixels for one grid cell; checked against the native 10 m answer over "
+                       "forest, cropland, desert and glacier test boxes, that shortcut moved the "
+                       "fraction by at most 0.03, far inside the 10% threshold it is compared with.",
+             "cites": ["Zanaga et al. (2022) ESA WorldCover 10 m 2021 v200, Zenodo",
+                       "NCOP rule: the 10% burnable-fraction floor, set after the Balochistan "
+                       "desert result described above"]},
+            {"what": "How the fire moisture codes are given a believable starting point",
+             "data": "ERA5-Land hourly reanalysis for the spin-up (2 m temperature and dewpoint, "
+                     "10 m wind, hourly precipitation, read at local noon); NOAA GFS for the gap "
+                     "between the end of the reanalysis and today",
+             "refresh": "The spun-up state is kept on disk and advanced as new reanalysis days "
+                        "appear; the gap is recomputed every build",
+             "formula": "The three moisture codes are stateful, so they are run forward day by day "
+                        "over about 75 days of reanalysis - comfortably past the Drought Code's "
+                        "roughly 52-day time constant - from the FWI System's standard season-start "
+                        "values. ERA5-Land runs about a week behind real time, so the remaining days "
+                        "to today are bridged with GFS, whose past runs stay queryable. Only the "
+                        "reanalysis part is saved; the bridge is recomputed each time, because GFS "
+                        "revises its own recent past and a saved bridge would accumulate that drift. "
+                        "The codes are carried per grid cell rather than per district, because the "
+                        "index is strongly non-linear and the index of the average weather is not "
+                        "the average of the index.",
+             "limits": "Mixing reanalysis for the past with a forecast for the future puts a seam in "
+                       "the series, and the codes carry a small discontinuity across it - least for "
+                       "the Fine Fuel Moisture Code, most for the Drought Code. A long gap in "
+                       "ERA5-Land quietly degrades the Drought Code, so the document records how far "
+                       "the state reached and how stale it is. On the first forecast day the model "
+                       "run may not reach back a full 24 hours for rainfall - a 12Z run covers only "
+                       "18 of them before the next day's noon - which under-reads rain and therefore "
+                       "biases that one day towards MORE danger, not less. Local noon is 07:00 UTC, "
+                       "which does not fall on an IFS forecast step, so it is snapped to the nearest "
+                       "three-hourly step, up to 90 minutes away. And if the saved state is deleted, "
+                       "the Drought Code is wrong until a full spin-up has run again.",
+             "cites": ["Muñoz-Sabater et al. (2021) ERA5-Land: a state-of-the-art global reanalysis "
+                       "dataset for land applications, Earth Syst. Sci. Data 13, 4349",
+                       "Van Wagner, C.E. (1987) Forestry Technical Report 35, on the moisture codes' "
+                       "time constants and standard starting values",
+                       "Field et al. (2015) Development of a Global Fire Weather Database, "
+                       "Nat. Hazards Earth Syst. Sci. 15, 1407, for the reanalysis-driven approach"]},
+            {"what": "Turning the index into a danger level",
+             "data": "Each 0.25° cell's own Fire Weather Index record for the same calendar month, "
+                     "from 3,653 days of ERA5-Land reanalysis over 2015-2024 (2022 held out); the "
+                     "EFFIS class edges are still reported as the number behind the level",
+             "refresh": "Built once offline, about nine minutes of reanalysis; land and climate "
+                        "are treated as static over the board's horizon",
+             "formula": "The level is where today's index sits in that cell's distribution for this "
+                        "month: above the median → Watch, above the 75th percentile → Advisory, "
+                        "above the 90th → Warning, above the 95th → Severe. Nothing above Watch is "
+                        "given unless the index also clears the EFFIS 'moderate' edge of 21.3, "
+                        "because an unusually dry January in a wet northern valley is worth noting "
+                        "but the fuel there is still too damp to carry fire far. Where no "
+                        "climatology exists the absolute EFFIS classes are used instead and "
+                        "confidence is cut by a quarter.",
+             "limits": "This is a relative statement and must be read as one: 'drier than nineteen "
+                       "Decembers in twenty here' is not the same claim as 'dangerous'. A record-dry "
+                       "December in Sialkot reaches Severe at an index of 24.7, which EFFIS would "
+                       "call merely 'high'; the board prints both numbers so the room can see which "
+                       "it is looking at. Nine years is enough for a monthly 90th percentile and "
+                       "thin for a 95th. And a climatology built on 2015-2024 bakes in whatever "
+                       "those ten years were - under a drying trend, 'normal for the month' is "
+                       "itself moving.",
+             "cites": ["Copernicus EFFIS, Fire Danger Forecast technical background: fire danger "
+                       "classes and the very extreme class introduced June 2021",
+                       "Assessing fire danger classes and extreme thresholds of the Canadian Fire "
+                       "Weather Index across global environmental zones: a review (2024), Environ. "
+                       "Res. Lett. - the finding that the index value marking a given danger level "
+                       "varies enormously by environmental zone",
+                       "NCOP measurement: the four classings scored on May-June 2022, below"]},
+            {"what": "Whether the index actually predicts fire in Pakistan",
+             "data": "MODIS FIRMS active fire detections at 1 km, confidence 50% and above, for "
+                     "1 May to 30 June 2022 - the country's worst recent fire season - against the "
+                     "index run from ERA5-Land over the same 61 days; reproducible with "
+                     "fire_danger.validate()",
+             "refresh": "Run once; 2022 is kept out of the calibration so the score is honest",
+             "formula": "Each district-day is one case: did the index's level separate the days a "
+                        "district had a fire detection from the days it did not? Scored as the area "
+                        "under the ROC curve over 9,638 reported district-days, of which 1,487 "
+                        "(15.4%) carried a detection. Four candidate classings were compared.",
+             "limits": "The result is the reason the calibration exists, and it is worth stating in "
+                       "full. The absolute EFFIS classes scored 0.754 nationally but sat at Warning "
+                       "or above on 66% of all district-days, and their fire rate was NOT "
+                       "monotonic - 1.8%, 8.2%, 21.0%, 26.0%, then back DOWN to 18.0% at the top. A "
+                       "scale whose worst class is less dangerous than the one below it cannot be "
+                       "put in front of a control room. The climatological classing now in use "
+                       "scores 0.724 nationally and 0.791 over districts with real tree cover, "
+                       "rises monotonically at every step (5.6%, 9.1%, 16.5%, 20.5%, 28.7%) and "
+                       "reaches Warning on 36% of district-days instead of 66%. What that costs: at "
+                       "Warning and above it catches 62% of district-days that had a fire, where "
+                       "the absolute scale caught 83% - bought by alarming two days in three. "
+                       "Beyond that: one season is one season; a satellite detection is not a fire "
+                       "report, and in May and June most Punjab detections are wheat stubble being "
+                       "burned deliberately, which no weather index can or should predict; and "
+                       "'district had a detection' says nothing about how big the fire was.",
+             "cites": ["NASA FIRMS / MODIS MCD14DL active fire product, Earth Engine collection FIRMS",
+                       "Global use of the Canadian Fire Weather Index: ROC AUC 0.69 raw, rising to "
+                       "0.79 when calibrated to the country - the figure this matches on forest "
+                       "ground",
+                       "NCOP measurement, May-June 2022, 163 districts"]},
+        ],
+    },
+    {
+        "group": "Seasons",
+        "note": "Pakistan's hazards are strongly seasonal, and a room needs to know which season it is "
+                "standing in. This never changes a level.",
+        "rows": [
+            {"what": "Whether a quiet hazard is quiet or just out of season",
+             "data": "A table of operational season windows per hazard, with the published onset figures "
+                     "behind each",
+             "refresh": "Each board build (it depends only on the date)",
+             "formula": "Each hazard carries the months it is operationally in season and the months to "
+                        "plan hardest for. A hazard out of season is labelled as such, with the date its "
+                        "season next opens, and a readiness list shows the seasons opening within four "
+                        "months. Windows are deliberately wider than the climatological mean: the monsoon's "
+                        "onset over the core monsoon region averages 1 July but varies by about 11-12 days, "
+                        "so the flood window opens in June.",
+             "limits": "Being out of season NEVER suppresses a hazard, lowers a level or hides an entry - "
+                       "it only annotates. That is not caution for its own sake: the 2022 floods, which put "
+                       "roughly a third of the country under water, began in mid-June, ahead of the mean "
+                       "onset, and a calendar-based filter would have been arguing with the water. The "
+                       "windows are operational envelopes rather than fitted climatology, and a shifting "
+                       "climate moves them.",
+             "cites": ["Monsoon onset over Pakistan's core monsoon region, 1971-2010 station analysis "
+                       "(mean 1 July, standard deviation about 11-12 days)",
+                       "Federal Flood Commission, Annual Flood Report: flood season 1 July - "
+                       "30 September, pre-flood readiness from 15 June",
+                       "PMD, Analysis of Dust Storms Frequency over Pakistan (1961-2000): pre-monsoon "
+                       "April-May peak",
+                       "Dare & McBride (2011) The Threshold Sea Surface Temperature Condition for "
+                       "Tropical Cyclogenesis, J. Climate 24, 4570",
+                       "PMD dense fog and smog advisories for the Punjab plains (December-January)"]},
         ],
     },
     {

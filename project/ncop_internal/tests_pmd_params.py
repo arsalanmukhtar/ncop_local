@@ -25,7 +25,13 @@ from django.test import Client, SimpleTestCase
 from . import decision_board as db, pmd_params as pp, situation as st
 
 PKT = timezone(timedelta(hours=5))
-NOW = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)      # 11:00 PKT
+# The reference instant for every fixture age below. It MUST follow the real clock, not be
+# pinned to a date. Most tests here pass it explicitly to pp.classify/pp.stations, so a fixed
+# instant looks harmless - but the view tests go over HTTP and the view reads the real clock.
+# Pinned to 4 December 2026, the "reported half an hour ago" station in ViewTests aged past the
+# 48-hour inactive cut-off three days later and the suite started failing on a calendar date
+# rather than on a code change.
+NOW = datetime.now(timezone.utc)
 
 
 def _stamp(hours_ago, now=NOW):
@@ -527,8 +533,20 @@ class LiveFeedTests(SimpleTestCase):
         self.assertGreater(as_pkt, 0,
                            "the typical reading is dated in the future: PMD may have fixed "
                            "the `Z` suffix, in which case pmd_params.STAMP_TZ must be UTC")
-        # And they really are shifted: read as UTC the typical reading sits hours ahead.
         as_utc = statistics.median((now - pp._parse_ts(s)).total_seconds() / 3600
                                    for s in stamps)
-        self.assertLess(as_utc, 0, "reading times no longer look shifted; re-check STAMP_TZ")
+        # The two readings of the same stamp must differ by exactly Pakistan's offset. This
+        # holds whatever the feed is doing and is the part worth asserting unconditionally.
         self.assertAlmostEqual(as_pkt - as_utc, 5.0, places=1)
+        # The "is it really shifted?" check only means something while the feed is fresher
+        # than the offset itself. Once PMD stops updating for more than 5 h - which it does,
+        # routinely, overnight - the newest reading is in the past on BOTH readings of the
+        # stamp, and staleness is indistinguishable from a timezone fix. Asserting anyway
+        # would just turn every quiet night into a red build. Measured 8 Dec 2026: newest
+        # stamp 2026-12-07T21:20Z, 12.9 h old as Pakistan time and 7.9 h as UTC.
+        newest = min((now - pp._parse_stamp(s)).total_seconds() / 3600 for s in stamps)
+        if newest >= 5.0:
+            self.skipTest(
+                f"feed is stale (newest reading {newest:.1f} h old): a 5 h shift can no "
+                "longer put it in the future, so this cannot tell staleness from a fix")
+        self.assertLess(as_utc, 0, "reading times no longer look shifted; re-check STAMP_TZ")

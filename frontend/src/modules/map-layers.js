@@ -13,6 +13,7 @@ import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from 
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
 import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
 import { WND_TYPES, createWndSource, createWndLayers, wndLegend } from "./wnd-hazards.js";
+import { boundaryTileUrl, registerBoundarySourceDef } from "./boundary-tiles.js";
 
 import {
   generateDWDSatelliteLayers,
@@ -405,7 +406,11 @@ function validCoord(lon, lat) {
 // module-load time against a GitHub raw URL.
 const __FFD_GEOJSON__ = emptyFC();
 //Meteoblue Layers constants
-const metbluT = window.metbluT;
+// The Meteoblue key is deliberately NOT read here any more. Every Meteoblue layer below
+// now goes through NCOP's own proxy at /api/meteoblue/..., which holds the key server-side,
+// serves repeats from a disk cache keyed on the model run, and refuses a call once the
+// day's credit budget is spent. Meteoblue's API reference requires that the key not be
+// exposed publicly, and before this it was readable in devtools on every tile request.
 const model = "NEMSIN";
 const modelanomaly = "SA-ENSEMBLE";
 //export let domain = "NEMSAUTO";
@@ -422,17 +427,17 @@ const ocean_salinity_layers = generateOceanSalinityLayers();
 const ocean_temperature_layers = generateOceanTemperatureLayers();
 const ocean_currents_layers = generateOceanCurrentsLayers();
 const ocean_surface_height_layers = generateOceanSurfaceHeightLayers();
-const nems_layers_weeklycloudprecip = generateMeteoblueNEMSCloudPrecipLayers(model, metbluT);
-const mbx_hourly_cloudprecip = generateMBX_MeteoblueHourlyCloudPrecipLayers(model, metbluT);
-const mbx_hourly_temp       = generateMBX_MeteoblueHourlyTemperatureLayers(model, level, metbluT);
-const mbx_radar_composite   = generateMBX_MeteoblueRadarCompositeLayers(metbluT);
-const mbx_snow_hourly       = generateMBX_MeteoblueSnowfallHourlyLayers(model, metbluT);
-const mbx_cape_hourly       = generateMBX_MeteoblueCAPEHourlyLayers(model, metbluT);
-const mbx_helicity_hourly   = generateMBX_MeteoblueStormHelicityHourlyLayers(model, metbluT);
-const mbx_snow_daily        = generateMBX_MeteoblueDailySnowfallLayers(model, metbluT);
-const mbx_cape_daily        = generateMBX_MeteoblueDailyCAPELayers(model, metbluT);
-const mbx_warn_official     = generateMBX_MeteoblueOfficialWeatherWarningsLayers(metbluT);
-const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(model, metbluT);
+const nems_layers_weeklycloudprecip = generateMeteoblueNEMSCloudPrecipLayers(model);
+const mbx_hourly_cloudprecip = generateMBX_MeteoblueHourlyCloudPrecipLayers(model);
+const mbx_hourly_temp       = generateMBX_MeteoblueHourlyTemperatureLayers(model, level);
+const mbx_radar_composite   = generateMBX_MeteoblueRadarCompositeLayers();
+const mbx_snow_hourly       = generateMBX_MeteoblueSnowfallHourlyLayers(model);
+const mbx_cape_hourly       = generateMBX_MeteoblueCAPEHourlyLayers(model);
+const mbx_helicity_hourly   = generateMBX_MeteoblueStormHelicityHourlyLayers(model);
+const mbx_snow_daily        = generateMBX_MeteoblueDailySnowfallLayers(model);
+const mbx_cape_daily        = generateMBX_MeteoblueDailyCAPELayers(model);
+const mbx_warn_official     = generateMBX_MeteoblueOfficialWeatherWarningsLayers();
+const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(model);
 // Exported (not just a local const) so landslide-model-control.js can
 // toggle this SAME, already-resolved layer definition as an in-panel
 // cross-check (methodology doc §3.2: "show the Meteoblue LHASA2 tile
@@ -442,16 +447,16 @@ const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(m
 // function does a SYNCHRONOUS network request internally
 // (getLatestMeteoblueTimeSync) to resolve the latest available time;
 // calling it twice would mean two blocking XHRs for the same layer.
-export const mbx_lhasa2_latest = generateMBX_MeteoblueLHASA2LatestLayer(metbluT);
-const cams_aqi_hourly_layers = generateMeteoblueCAMSAirQualityHourlyLayers(metbluT);
-const cams_aqi_daily_layers = generateMeteoblueCAMSAirQualityDailyLayers(metbluT);
-const cams_desert_dust_hourly_layers = generateMeteoblueCAMSDesertDustHourlyLayers(metbluT);
-const cams_desert_dust_daily_layers = generateMeteoblueCAMSDesertDustDailyLayers(metbluT);
-const cams_aod_hourly_layers = generateMeteoblueCAMSAODHourlyLayers(metbluT);
-const cams_aod_daily_layers = generateMeteoblueCAMSAODDailyLayers(metbluT);
-const cams_no2_daily_layers = generateMeteoblueCAMSNO2DailyLayers(metbluT);
-const cams_co_daily_layers = generateMeteoblueCAMSCODailyLayers(metbluT);
-const cams_so2_daily_layers = generateMeteoblueCAMSSO2DailyLayers(metbluT);
+export const mbx_lhasa2_latest = generateMBX_MeteoblueLHASA2LatestLayer();
+const cams_aqi_hourly_layers = generateMeteoblueCAMSAirQualityHourlyLayers();
+const cams_aqi_daily_layers = generateMeteoblueCAMSAirQualityDailyLayers();
+const cams_desert_dust_hourly_layers = generateMeteoblueCAMSDesertDustHourlyLayers();
+const cams_desert_dust_daily_layers = generateMeteoblueCAMSDesertDustDailyLayers();
+const cams_aod_hourly_layers = generateMeteoblueCAMSAODHourlyLayers();
+const cams_aod_daily_layers = generateMeteoblueCAMSAODDailyLayers();
+const cams_no2_daily_layers = generateMeteoblueCAMSNO2DailyLayers();
+const cams_co_daily_layers = generateMeteoblueCAMSCODailyLayers();
+const cams_so2_daily_layers = generateMeteoblueCAMSSO2DailyLayers();
 const mbx_imerg_precip_rate = generateMBX_IMERGPrecipRateLayers();
 const snow_density_weekly_layers = generateSnowDensityWeeklyLayers();
 const snow_depth_weekly_layers = generateSnowDepthWeeklyLayers();
@@ -552,7 +557,9 @@ window.pmd_pred_ext_low_temp  = generatePmdPredictionsLoader("ext_low_temp",  "p
 //   "steps"
 // );
 
-// Exact extent of each gcop:* layer on GeoServer 172.18.7.35, as its WMS capabilities report it
+// Exact extent of each boundary layer, as GeoServer's WMS capabilities report it. Verified
+// identical on both boundary servers (172.18.7.35/gcop and 172.18.7.21/admin_boundaries_global),
+// so a failover needs no change here. Original note follows:
 // (boundaries reach 79.4°E because they include Jammu & Kashmir). Mapbox then only requests tiles
 // that GeoWebCache actually holds: a tile even slightly outside a layer's own extent is refused
 // (404 / 400), so the extents must not be padded or shared between layers.
@@ -579,9 +586,9 @@ export const ncop_menu_items = {
             type: "vector",
             scheme: "tms",
             bounds: GCOP_TILE_BOUNDS.national_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:national_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("national_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -619,9 +626,9 @@ export const ncop_menu_items = {
             type: "vector",
             scheme: "tms",
             bounds: GCOP_TILE_BOUNDS.provincial_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:provincial_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("provincial_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -658,9 +665,9 @@ export const ncop_menu_items = {
             type: "vector",
             scheme: "tms",
             bounds: GCOP_TILE_BOUNDS.district_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:district_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("district_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -697,9 +704,9 @@ export const ncop_menu_items = {
             type: "vector",
             scheme: "tms",
             bounds: GCOP_TILE_BOUNDS.tehsil_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:tehsil_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("tehsil_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -4508,3 +4515,15 @@ export const ncop_menu_items = {
   },
 };
 window.ncop_menu_items = ncop_menu_items;
+
+// The boundary layers' tile URLs above were resolved when this module was imported, which is
+// before anything has had a chance to discover that a GeoServer is down. Sources are added
+// lazily - the first time a sidebar toggle is switched on - so these definitions are read long
+// after import, and a failover that only re-pointed the sources already on the map would send
+// every layer switched on afterwards straight back to the dead server. Registering them lets
+// the election rewrite them in place. See boundary-tiles.js.
+for (const [layer, item] of Object.entries(
+  ncop_menu_items.gis_layers["Administrative Boundaries"].toggle
+)) {
+  registerBoundarySourceDef(layer, item.source);
+}
