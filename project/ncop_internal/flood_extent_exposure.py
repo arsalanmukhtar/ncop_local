@@ -82,6 +82,12 @@ VERSION = 1
 # answer moves by well under a per-cent, which is far inside the honest accuracy
 # of a 2.7 km grid, and the rasterisation still costs about 0.1-0.4 s per extent.
 # tests_flood_extents.py pins this so a future change of SUB has to re-argue it.
+# NOTE (8 Dec 2026): the counts in the table below were measured against
+# GPW v4.11 2020, the population source at the time. The population layer is
+# now WorldPop R2025A 2025 scaled to the 2023 census, so those absolute
+# numbers no longer reproduce - Kabul Low is 189,949 people, not 151,466. The
+# convergence they establish is unaffected: it is a property of sub-pixel
+# sampling, not of which population raster is sampled.
 SUB = 10
 
 # Where the extents live. NOTE the workspace: these moved from `hydrology_pak`

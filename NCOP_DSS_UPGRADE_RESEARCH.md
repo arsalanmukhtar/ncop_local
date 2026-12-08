@@ -288,6 +288,87 @@ hold.
 
 ---
 
+## 7A. Audit of the supplied GEE data catalogue (8 Dec 2026)
+
+A separate catalogue document was supplied recommending 25 Earth Engine assets
+across four implementation phases. **It was checked asset by asset against the
+codebase, not taken on trust. 20 of the 25 are already in NCOP.** The catalogue
+describes most of its own Phases 1-3 as work to be done; that work exists.
+
+Already present (file where it is used):
+
+| Asset | Where |
+|---|---|
+| `COPERNICUS/S1_GRD` | `flood_sar.py` (UN-SPIDER method, own thresholding) |
+| `NASA/GPM_L3/IMERG_V07` | `flood_eo.py`, `pmd_nwfc.py` |
+| `UCSB-CHC/CHIRPS/*` | 19 files |
+| `MERIT/Hydro/v1_0_1` | `flood_suscept.py` (HAND, drainage) |
+| `JRC/GSW1_4/GlobalSurfaceWater` | `flood_hydraulic.py`, `flood_sar.py` |
+| `GLOBAL_FLOOD_DB/MODIS_EVENTS/V1` | `accuracy_assessment.py`, now `flood_history.py` |
+| `JRC/CEMS_GLOFAS/FloodHazard` | `flood_atlas.py`, `mhvra.py` |
+| `JRC/GHSL/P2023A/GHS_POP`, `GHS_BUILT_S` | `flood_atlas.py`, `district_reports.py`, `mhvra.py` |
+| `ESA/WorldCover/v200` | 5 files |
+| `NASA/SMAP/*` | 6 files |
+| `ECMWF/ERA5_LAND/HOURLY` | `fire_danger.py`, `views.py` |
+| `MODIS/061/MOD10A1`, `MOD11A1`, `MCD64A1`, `MOD13Q1` | `flood_eo.py`, `views.py` |
+| `USGS/SRTMGL1_003`, `COPERNICUS/DEM/GLO30`, `COPERNICUS/S2_SR_HARMONIZED` | `flood_model.py`, `views.py` |
+
+Five were absent. All five were probed over Pakistan and all five exist and
+have coverage, including the three the catalogue itself marked "candidate -
+verify the asset ID":
+
+| Asset | Probe result over Pakistan | Verdict |
+|---|---|---|
+| `OPERA/DSWX/L3_V1/S1` | 86,736 scenes all-time, 14,541 in Jun-Sep 2025; bands incl. `CONF_Confidence` | **Worth adding.** The one real gap. |
+| `OPERA/DSWX/L3_V1/HLS` | 407,036 scenes all-time | Optional second opinion; optical, so weak in monsoon. |
+| `GOOGLE/DYNAMICWORLD/V1` | 285,071 scenes; has a `flooded_vegetation` band | Worth adding for flooded cropland. |
+| `IAHS/GFPLAIN250/v0` | exists, band `flood` | Low value - duplicates HAND work already in `flood_suscept.py`. |
+| `MERIT/DEM/v1_0_3` | exists, band `dem` | **Recommend against.** NCOP already uses FABDEM, Copernicus GLO30 and SRTM. |
+| `NASA/VIIRS/002/VNP14A1` | 5,351 scenes, 122 in Jun-Sep 2025 | Marginal - 375 m vs MODIS 1 km, but NCOP already has MOD14A1/MYD14A1. |
+
+**Recommendation.** Add OPERA DSWx-S1 as a second, independent observed-water
+source next to `flood_sar.py`'s own Sentinel-1 thresholding - it is
+preprocessed and carries a confidence band, so it costs almost no processing
+and is the cheapest honest cross-check available for an operational flood map.
+Add Dynamic World's `flooded_vegetation` only if flooded-cropland exposure is
+wanted. Skip MERIT DEM, GFPLAIN and VIIRS: each duplicates something NCOP
+already has, and every added asset is another thing to keep current.
+
+The catalogue's architectural advice - keep Earth Engine out of the request
+path, cache offline, keep observed / forecast / susceptibility / historical /
+scenario / exposure strictly separate - is **already how NCOP is built**, and
+is the right rule. It is restated here because it is the part most easily lost.
+
+## 7B. Historical flood intelligence - built, with one uncomfortable result
+
+`flood_history.py` (new, 8 Dec 2026) reduces the Global Flood Database to
+Pakistan: 44 events, 2003-2018, each with a date, cause, severity, deaths
+and displacement, plus a per-district recurrence grid. One Earth Engine pass
+(44 events summed server-side before a single fetch), 469 s once, 19 kB file.
+
+It is deliberately **not** positioned as a better extent map. NCOP's own 2010
+SUPARCO extent is ~76,000 km2; the Global Flood Database sees 10,866 km2 of
+the same flood, because MODIS is optical and the monsoon is cloudy. Its value
+is the years NCOP has no extent for (2003-2009, 2016-2018 - the national set
+skips 2016-2021 and 2024), the event attributes NCOP has nowhere else, and
+that it does not depend on the GeoServer at 172.18.7.35, which is down.
+
+**The result that should change a design decision.** Pakistan was observed
+flooding over 50,946 km2 in that period. All twenty river envelopes together
+cover 29,839 km2, and only 13,886 km2 of the observed flooding falls inside
+one - **27%**. The seven-river envelopes describe what the rivers do;
+they do not describe how Pakistan floods. The remainder is hill torrents,
+urban drainage failure and Balochistan flash flooding. This is direct,
+measured support for the hill-torrent and flash-flood work in
+`MULTI_HAZARD_EXPANSION_PLAN.md`, and an argument that the Decision Board's
+flood lane should not be built on river severity alone.
+
+A second finding worth acting on: the **Ravi and Sutlej envelopes have been
+observed under water across only 8-33% of their area, against 51-67% on the
+Indus and Chenab.** Both are rivers whose flow is largely diverted upstream.
+Their envelopes should not carry the same confidence as an Indus envelope, and
+the board should not present them as if they do.
+
 ## 8. More open data worth adding
 
 - **Copernicus EMS Rapid Mapping** and **UNOSAT** flood delineations — authoritative observed
@@ -329,6 +410,72 @@ Ordered by (value to a control room) ÷ (cost and production risk).
 Items 1–5 add no new external dependency and no new web-path compute.
 
 ---
+
+## 9A. Delivered 8 Dec 2026 (work order items 4, 7 and two unplanned)
+
+**Item 7, capacity and dissemination (EW4All pillars 3-4) - DONE.**
+`response_capacity.py`: 52,425 mobile base stations and 39 PDMA/DDMA offices
+from `.21`, reduced per district. 5 s, 11 kB, no Earth Engine. The base-station
+layer carries its own per-site hazard scores, so it answers which part of the
+warning channel may fail in the event it is needed for: 65.7% of sites scored
+in the top two bands for heatwave, 61.5% smog, 12.0% earthquake, 1.9% riverine
+flood. 3 districts (Haveli, Neelam Valley, Tor Ghar) are served by a single
+operator - no fallback for a cell-broadcast warning. 123 of 162 districts have
+no disaster-authority office in this layer. District assignment is from point
+coordinates on NCOP's grid and agrees with the layer's own district text on
+96.8% of sites. **The MHVRA risk index is deliberately untouched**; the LCC
+extension is proposed, not applied, because it would move every published risk
+score.
+
+**Flood history on the board - DONE, gated.** `flood_history.context()` attaches
+a district's observed flood history to a board entry **only where a flood level
+is actually raised** (Watch or above). While FFD, GloFAS and the rest read
+normal there is nothing to contextualise and the board stays quiet. The season
+sets prominence, never the gate - the board's standing rule is that a raised
+hazard is never hidden for being early, and 2022's floods began in mid-June.
+
+**Hazard-season citations - CORRECTED.** An audit found several windows resting
+on evidence that did not support them: Dahal & Hasegawa (2008) is a *Nepal*
+rainfall-threshold study, used for Pakistan's landslide season; European
+Avalanche Warning Services tables, used for the Karakoram; Dare & McBride
+(2011), a global SST threshold, used for Arabian Sea cyclone seasonality; the
+US EPA's AQI reporting document, used for Pakistan's smog season; ICIMOD's
+Nepal GLOF work; and three "citations" naming no checkable document. Replaced
+with verified Pakistan/region literature (npj Natural Hazards 2026 on HKH
+GLOFs; ESPR 2022 on Pakistani landslides 2003-2019; Oceans 5(4):48 on Arabian
+Sea cyclones 1982-2021; Weather and Climate Dynamics 6, 43 (2025) on western
+disturbances; Urban Climate 2023 on Indo-Gangetic fog; Scientific Reports 13
+(2023) on Punjab PM2.5; NDMA's own fire and avalanche windows). Every hazard
+now declares a `basis` of peer-reviewed / official / both, and any window
+resting on practice rather than published work must fill in `gap`. Two windows
+changed on the evidence: avalanche peak 2-3 -> 2-4 (NDMA puts highest incidence
+February-April), and the removed citations cannot return - a test bans them by
+name.
+
+**Population - REPLACED.** GPW v4.11 2020 (~1 km) -> WorldPop R2025A 2025
+(100 m), scaled to the 2023 census provincial totals. Latest release, ten times
+finer, inside Earth Engine so nothing is downloaded. Measured first: WorldPop
+2023 summed to 0.82-0.96 of the census by province (0.85 nationally), so raw
+counts would have understated every exposure figure by a sixth. All five
+census-approved provinces now reconcile exactly. National 223.9 M -> 247.4 M;
+**median district moved 22%**, Balochistan most (Chaman +359%, Quetta +227%).
+AJK and Gilgit-Baltistan are absent from the census table on purpose - their
+2023 results were not CCI-approved, so there is no official total and one was
+not invented.
+
+Known limits, both pinned by tests: Gilgit-Baltistan comes out at 1.11 M against
+its 2017 census 1.49 M (GPW was also low at 1.15 M, so this is a pre-existing
+limitation of global rasters over the disputed north, and it matters because GB
+is where the GLOF hazard is); and IIOJK drops from 15.0 M to 42,000 because
+WorldPop's Pakistan raster does not cover India-administered territory, which is
+operationally irrelevant since NCOP excludes that district from ranking.
+
+**A design lesson worth keeping.** The first attempt bumped `EXPOSURE_VERSION`,
+which keys the whole exposure file - including schools, health, bridges and
+roads, all fetched from `.35`, which is down. That made the entire exposure
+layer unbuildable rather than just the part being improved. Population is now
+versioned separately as its own Earth-Engine-only overlay, so it can be
+improved without `.35` and leaves the previous file valid underneath.
 
 ## 10. What I recommend against
 

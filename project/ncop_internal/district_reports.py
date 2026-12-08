@@ -12,7 +12,7 @@
 #   - One district raster (0.025°, from gcop:district_boundary, the layer the
 #     map draws) is kept on disk; every grid is sampled through it with numpy,
 #     so a district value is an area-weighted mean over the real polygon.
-#   - Exposure is computed ONCE (population from GPW v4.11 via Earth Engine;
+#   - Exposure is computed ONCE (population from WorldPop R2025A 2025, scaled to the 2023 census, via Earth Engine;
 #     infrastructure from NCOP's GeoServer WFS) and stored per fine pixel as
 #     sparse arrays (~2-3 MB in memory). A frame's exposure is then a few
 #     bincounts, no geometry work at request time.
@@ -80,7 +80,32 @@ EXTRA = {
 }
 EXPOSURE_KEYS = ["population", *ASSETS, *EXTRA]
 EXPOSURE_VERSION = 2                 # bumped whenever an exposure class is added
-POP_SOURCE = "CIESIN GPW v4.11 UN WPP-adjusted population density, 2020 (~1 km) x pixel area, via Google Earth Engine"
+POP_COLLECTION = "WorldPop/GP/100m/R2025A/v1/pop"
+POP_YEAR = 2025
+POP_SOURCE = ("WorldPop R2025A population, 2025 (100 m), scaled to the 2023 census provincial "
+              "totals, via Google Earth Engine")
+
+# PBS 7th Population and Housing Census 2023, final results approved by the Council
+# of Common Interests. These five sum to 241,499,431.
+#
+# Azad Kashmir and Gilgit-Baltistan are deliberately ABSENT: their census results
+# had not been approved by the CCI, so there is no official total to scale to and
+# inventing one would be worse than not having it. Those two get the national
+# factor from the five below, and that is recorded in _POP_SCALE. Indian Illegally
+# Occupied Jammu and Kashmir is never scaled - NCOP excludes it from its ranking.
+CENSUS_2023 = {
+    "Punjab": 127_688_922,
+    "Sindh": 55_696_147,
+    "Khyber Pakhtunkhwa": 40_856_097,
+    "Balochistan": 14_894_402,
+    "Federal Capital": 2_363_863,
+}
+CENSUS_PENDING = ("Azad Kashmir", "Gilgit Baltistan")
+CENSUS_NEVER = ("Indian_Illegally_Occupied_Jammu_Kashmir",)
+
+# Filled in when the population layer is built, so the scaling is inspectable
+# rather than invisible: {province: factor applied}.
+_POP_SCALE = {}
 
 
 def _root():
@@ -324,11 +349,66 @@ def _per_km2_to_totals(arr):
     return p[keep].astype(np.int32), v[keep].astype(np.float32)
 
 
+def _scale_to_census(pix, wts):
+    """Scale each province's people to its 2023 census total.
+
+    WorldPop gives the SHAPE of the distribution; the census gives the TOTALS.
+    Summed inside each province, WorldPop 2023 came to 0.82-0.96 of the census
+    count and 0.85 nationally - measured, by province, before this was written -
+    so the raw counts would understate every exposure figure by about a sixth.
+    """
+    R = raster()
+    d = R["d"][pix]
+    prov = [m["province"] for m in R["meta"]]
+    per_district = np.bincount(d, weights=wts, minlength=R["n"])
+    raw = {}
+    for i, name in enumerate(prov):
+        raw[name] = raw.get(name, 0.0) + float(per_district[i])
+
+    known = {name: CENSUS_2023[name] / raw[name]
+             for name in CENSUS_2023 if raw.get(name, 0.0) > 0}
+    if not known:
+        log.warning("population: no province matched the census table; left unscaled")
+        return pix, wts
+    national = (sum(CENSUS_2023[name] for name in known)
+                / sum(raw[name] for name in known))
+
+    factor = np.ones(R["n"], np.float64)
+    applied = {}
+    for i, name in enumerate(prov):
+        if name in known:
+            factor[i] = known[name]
+        elif name in CENSUS_PENDING:
+            factor[i] = national            # no CCI-approved total; see CENSUS_2023
+        elif name in CENSUS_NEVER:
+            continue                        # left at 1.0 on purpose
+        applied[name] = round(float(factor[i]), 4)
+    _POP_SCALE.clear()
+    _POP_SCALE.update(applied)
+    _POP_SCALE["_national_factor_for_pending"] = round(float(national), 4)
+    log.info("population scaled to the 2023 census: %s", applied)
+    return pix, (wts * factor[d]).astype(np.float32)
+
+
 def _population():
-    """People per district pixel, from GPW population density (people/km²)."""
-    return _per_km2_to_totals(_fine_grid(
-        lambda ee: ee.ImageCollection("CIESIN/GPWv411/GPW_UNWPP-Adjusted_Population_Density")
-        .filter(ee.Filter.calendarRange(2020, 2020, "year")).first().select(0)))
+    """People per district pixel, from WorldPop R2025A, scaled to the 2023 census.
+
+    Replaces GPW v4.11 2020 (~1 km). Two reasons, both measured: WorldPop is ten
+    times finer, which matters on a 0.025° grid where a flood corridor is often
+    narrower than one cell, and it is the latest release rather than a 2020 one.
+    The census anchoring is what keeps the national and provincial totals right -
+    see _scale_to_census.
+    """
+    def build(ee):
+        im = ee.Image(ee.ImageCollection(POP_COLLECTION).filter(
+            ee.Filter.And(ee.Filter.eq("year", POP_YEAR),
+                          ee.Filter.eq("country", "PAK"))).first())
+        # People per 100 m pixel -> people per km², so _fine_grid's area-weighted
+        # mean and _per_km2_to_totals' true-area multiply both stay exact.
+        return im.select("population").divide(ee.Image.pixelArea().divide(1e6))
+
+    pix, wts = _per_km2_to_totals(_fine_grid(build, max_pixels=1024, strips=12))
+    return _scale_to_census(pix, wts)
 
 
 def _built_up_km2():
@@ -356,6 +436,57 @@ def _exposure_path():
     return os.path.join(_root(), f"_district_exposure_v{EXPOSURE_VERSION}.npz")
 
 
+# ----------------------------------------------------------------- population
+# Population is versioned SEPARATELY from the rest of the exposure, and this is
+# deliberate. The other classes - schools, health facilities, bridges, roads -
+# come from the GeoServer at 172.18.7.35, so bumping EXPOSURE_VERSION makes the
+# whole file unbuildable whenever that host is down, as it was through December
+# 2026. Population comes from Earth Engine alone, so as its own small overlay it
+# can be improved at any time, needs nothing from .35, and leaves the previous
+# exposure file valid underneath as a fallback.
+POP_VERSION = 1
+
+
+def _population_path():
+    return os.path.join(_root(), f"_district_population_v{POP_VERSION}.npz")
+
+
+def build_population(path=None):
+    """Build the population overlay from Earth Engine. Needs no GeoServer."""
+    path = path or _population_path()
+    pix, wts = _population()
+    tmp = f"{path}.tmp{uuid.uuid4().hex[:6]}.npz"
+    np.savez_compressed(tmp, population_pix=pix, population_w=wts,
+                        scale=np.array(json.dumps(_POP_SCALE)),
+                        source=np.array(POP_SOURCE), built_at=np.array([time.time()]))
+    os.replace(tmp, path)
+    log.info("district population overlay built: %s", path)
+    return pix, wts
+
+
+def _read_population():
+    """The population overlay, or None when it has never been built."""
+    path = _population_path()
+    if not os.path.exists(path):
+        return None
+    try:
+        with np.load(path, allow_pickle=True) as z:
+            return z["population_pix"], z["population_w"]
+    except Exception:                                            # noqa: BLE001
+        log.warning("population overlay unreadable: %s", path, exc_info=True)
+        return None
+
+
+def _read_exposure(path):
+    """The exposure file, with the population overlay substituted in when present."""
+    with np.load(path) as z:
+        out = {k: (z[f"{k}_pix"], z[f"{k}_w"]) for k in EXPOSURE_KEYS if f"{k}_pix" in z}
+    pop = _read_population()
+    if pop is not None:
+        out["population"] = pop
+    return out
+
+
 def exposure(block=False):
     """{key: (pixels, weights)} or None while it is being prepared (built in the background)."""
     if _E["data"] is not None:
@@ -363,8 +494,7 @@ def exposure(block=False):
     path = _exposure_path()
     fresh = os.path.exists(path) and time.time() - os.path.getmtime(path) < EXPOSURE_MAX_AGE_S
     if os.path.exists(path) and (fresh or _E["building"]):
-        with np.load(path) as z:
-            _E["data"] = {k: (z[f"{k}_pix"], z[f"{k}_w"]) for k in EXPOSURE_KEYS if f"{k}_pix" in z}
+        _E["data"] = _read_exposure(path)
         if fresh:
             return _E["data"]
     if _E["building"] or time.time() - _E["failed_at"] < FAIL_S:
@@ -373,8 +503,7 @@ def exposure(block=False):
     def run():
         try:
             _build_exposure(path)
-            with np.load(path) as z:
-                _E["data"] = {k: (z[f"{k}_pix"], z[f"{k}_w"]) for k in EXPOSURE_KEYS if f"{k}_pix" in z}
+            _E["data"] = _read_exposure(path)
             _E["error"] = None
         except Exception as e:
             _E["failed_at"], _E["error"] = time.time(), f"{type(e).__name__}: {str(e)[:160]}"

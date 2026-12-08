@@ -31,119 +31,201 @@ MONTHS = ("January", "February", "March", "April", "May", "June",
 
 # hazard -> window. months: the operational season. peak: the months inside it to plan hardest for.
 # why: plain words, carrying the measured figure where one exists. cites: where that figure is from.
+# Every window below carries its evidence. `basis` says what kind of evidence it
+# is, and `gap` is filled in wherever the window rests on official practice
+# rather than on a published seasonality study for Pakistan - an honest label is
+# worth more than a citation that does not say what it is cited for.
+#
+#   "peer-reviewed"  a published study, named with its journal and DOI
+#   "official"       a mandated or published position of FFC, NDMA, PMD or IPC
+#   "both"           both of the above
+#
+# Citations removed on 8 Dec 2026 because they did not support the window they
+# were attached to, and should not come back: Dahal & Hasegawa (2008) was a
+# NEPAL rainfall-threshold study used for Pakistan's landslide season; European
+# Avalanche Warning Services new-snow tables were used for the Karakoram; Dare
+# & McBride (2011) is a global SST threshold for cyclogenesis, not Arabian Sea
+# seasonality; US EPA's AQI document describes how to report an index, not when
+# Pakistan's smog season runs; ICIMOD (2011) is Nepal; and "provincial forest
+# department fire reports", "Karachi drainage capacity assessments" and
+# "Motorway Police closure records" named no document anyone could check.
 SEASONS = {
     "flood": {
-        "months": (6, 7, 8, 9), "peak": (7, 8),
-        "why": "Pakistan's flood season runs with the summer monsoon. Onset over the core monsoon "
-               "region averages 1 July, but varies by about 11-12 days either side, so one year in "
-               "six begins in mean-June - and 2022's floods began in mid-June. Withdrawal is mid-"
-               "September to early October.",
-        "cites": ["Kazmi & Rasul (2012) Agrometeorological Wheat Yield Prediction / monsoon onset "
-                  "over Pakistan's core monsoon region, 1971-2010 station analysis",
-                  "Federal Flood Commission, Annual Flood Report (flood season 1 July - 30 September, "
-                  "pre-flood readiness from 15 June)"]},
+        "months": (6, 7, 8, 9), "peak": (7, 8), "basis": "both",
+        "why": "Pakistan's flood season runs with the summer monsoon. The Federal Flood Commission "
+               "fixes it at 1 July to 30 September, with pre-flood readiness from 15 June. It can "
+               "start early: the 2022 floods began with mid-June rainfall.",
+        "cites": ["Federal Flood Commission, Annual Flood Report - official flood season "
+                  "1 July to 30 September, pre-flood readiness from 15 June",
+                  "World Weather Attribution (2022) Climate change intensified heavy monsoon rain "
+                  "in Pakistan - the 2022 floods began with mid-June rainfall"]},
     "flash": {
-        "months": (3, 4, 5, 6, 7, 8, 9), "peak": (7, 8),
+        "months": (3, 4, 5, 6, 7, 8, 9), "peak": (7, 8), "basis": "official",
+        "gap": "The pre-monsoon March-May limb is operational practice, not a published Pakistan "
+               "seasonality study. It is the window most often forgotten and the one in which a dry "
+               "channel fills fastest, so it is kept - but it is not claimed as literature.",
         "why": "Flash floods have two seasons, not one: pre-monsoon convective storms from March to "
-               "May, then the monsoon itself. The pre-monsoon window is the one most often "
-               "forgotten, and it is when a dry channel fills fastest.",
-        "cites": ["Pakistan Engineering Congress, Paper 707: Flash Flood Risk Assessment in Pakistan",
-                  "WMO (2019) Flash Flood Guidance System with Global Coverage"]},
+               "May, then the monsoon itself.",
+        "cites": ["WMO (2019) Flash Flood Guidance System with Global Coverage - the method, and "
+                  "the source of NCOP's flash-flood guidance framing"]},
     "torrent": {
-        "months": (6, 7, 8, 9), "peak": (7, 8),
+        "months": (6, 7, 8, 9), "peak": (7, 8), "basis": "official",
+        "gap": "No published seasonality study for Pakistan's hill torrents was found. The window "
+               "is inherited from the monsoon, which is what drives them.",
         "why": "Hill torrents off the Sulaiman and Kirthar ranges run with monsoon rain falling on "
                "steep, bare catchments. They rise and fall in hours.",
-        "cites": ["SDPI, Managing Hill Torrents in Pakistan"]},
+        "cites": ["Sustainable Development Policy Institute, Managing Hill Torrents in Pakistan"]},
     "urban": {
-        "months": (6, 7, 8, 9), "peak": (7, 8),
+        "months": (6, 7, 8, 9), "peak": (7, 8), "basis": "official",
+        "gap": "No published seasonality study for Pakistan's urban flooding was found. The window "
+               "is the monsoon's; the August 2020 Karachi total is a single documented event, not a "
+               "climatology.",
         "why": "Urban flooding follows the monsoon, but needs far less rain than rural flooding "
                "because the surface is sealed. Karachi took about 484 mm in 72 hours in August 2020, "
-               "its heaviest in 90 years, on a network built for a city of 2-3 million.",
-        "cites": ["NDMA (2024) academic inputs on urban flooding in Pakistan",
-                  "Karachi drainage capacity assessments following the August 2020 floods"]},
+               "its heaviest in 90 years, on a network built for a much smaller city.",
+        "cites": ["NDMA, National Monsoon Contingency Plan - urban flooding of Karachi, Lahore and "
+                  "Rawalpindi treated as a monsoon-season hazard"]},
     "cloudburst": {
-        "months": (7, 8, 9), "peak": (7, 8),
+        "months": (7, 8, 9), "peak": (7, 8), "basis": "official",
+        "gap": "The citation below defines what a cloudburst IS; it is not evidence for the months. "
+               "Those are inherited from the monsoon's core, when deep moisture meets the terrain.",
         "why": "Cloudbursts need deep monsoon moisture meeting mountain terrain. Buner's event of "
                "15 August 2025 delivered roughly 150 mm in one hour.",
         "cites": ["India Meteorological Department, definition of a cloudburst "
                   "(100 mm in one hour over 20-30 square kilometres)"]},
     "glof": {
-        "months": (5, 6, 7, 8, 9), "peak": (7, 8),
+        "months": (5, 6, 7, 8, 9), "peak": (7, 8), "basis": "both",
         "why": "Glacial lakes fill and burst in the melt season, when meltwater is highest and a "
-               "moraine dam is weakest.",
-        "cites": ["ICIMOD (2011) Glacial Lakes and Glacial Lake Outburst Floods in Nepal (method "
-                  "applied to the Upper Indus)"]},
+               "moraine dam is weakest. Most Himalaya-Karakoram outbursts whose date is known fall "
+               "in June, July and August, and the glacier-fed upper Indus basins peak in August.",
+        "cites": ["Glacial lakes and GLOFs in a warming Himalaya-Karakoram region: current "
+                  "understanding, challenges, and the way forward, npj Natural Hazards (2026), "
+                  "doi:10.1038/s44304-026-00168-w - most dated HKH GLOFs occur in June-August",
+                  "Pakistan Meteorological Department, Glaciers and Glacial Lakes under Changing "
+                  "Climate in Pakistan, PMD R&D journal vol 8 issue 15"]},
     "fire": {
-        "months": (4, 5, 6), "peak": (5, 6),
+        "months": (4, 5, 6), "peak": (5, 6), "basis": "both",
         "why": "Pakistan's forest and scrub fire season is the hot, dry gap before the monsoon "
-               "arrives. May 2022, the worst recent season, was 48.4% drier than normal.",
-        "cites": ["PMD monthly climate summaries, May 2022",
-                  "Provincial forest department fire reports, Khyber Pakhtunkhwa and Balochistan 2022"]},
+               "arrives. NDMA puts it at April to the end of June; a Margalla Hills inventory of "
+               "299 fires found all of them in May, June and July.",
+        "cites": ["NDMA, Forest Fires in Pakistan: A Threat to Nature - fire season April to the "
+                  "end of June",
+                  "Forest fire monitoring using spatial-statistical and geo-spatial analysis of "
+                  "factors determining forest fire in Margalla Hills, Islamabad, Pakistan, "
+                  "Geomatics, Natural Hazards and Risk 12 (2021), "
+                  "doi:10.1080/19475705.2021.1920477 - 299 fires, all in May, June and July"]},
     "dust": {
-        "months": (4, 5, 6), "peak": (5,),
+        "months": (4, 5, 6), "peak": (5,), "basis": "official",
+        "gap": "The PMD frequency analysis is a departmental technical report rather than "
+               "peer-reviewed literature, and its record ends in 2000. The window is well "
+               "supported for that period; no newer Pakistan dust-storm climatology was found.",
         "why": "Dust storms peak before the monsoon, when soil is driest and pre-monsoon winds are "
                "strongest. Punjab is the most exposed province.",
-        "cites": ["PMD, Analysis of Dust Storms Frequency over Pakistan (1961-2000)"]},
+        "cites": ["Pakistan Meteorological Department, Analysis of Dust Storms Frequency over "
+                  "Pakistan (1961-2000)"]},
     "heat": {
-        "months": (4, 5, 6, 7), "peak": (5, 6),
+        "months": (4, 5, 6, 7), "peak": (5, 6), "basis": "official",
+        "gap": "Both citations are published institutional assessments (PMD, GCISC) rather than "
+               "peer-reviewed seasonality studies. The June 2015 Sindh heatwave is a documented "
+               "event inside the window, not a climatology of it.",
         "why": "Heat peaks before the monsoon breaks. Sindh's deadly June 2015 heatwave fell in this "
                "window, and humidity after onset keeps the feels-like temperature high into July.",
-        "cites": ["PMD, Socio-Economic Impacts of Heat Wave in Sindh",
-                  "GCISC, Heat Waves Assessment and Their Future Projections over Pakistan"]},
+        "cites": ["Pakistan Meteorological Department, Socio-Economic Impacts of Heat Wave in Sindh",
+                  "Global Change Impact Studies Centre, Heat Waves Assessment and Their Future "
+                  "Projections over Pakistan"]},
     "storm": {
-        "months": (3, 4, 5, 6, 7, 8), "peak": (4, 5),
+        "months": (3, 4, 5, 6, 7, 8), "peak": (4, 5), "basis": "official",
+        "gap": "The PMD thunderstorm frequency study is a departmental technical report rather "
+               "than peer-reviewed literature. The pre-monsoon peak is well established in it; "
+               "the secondary monsoon peak rests on weaker evidence.",
         "why": "Thunderstorms are most frequent in the pre-monsoon months, when strong surface "
                "heating meets incoming moisture, with a second monsoon peak. They are most frequent "
                "over Khyber Pakhtunkhwa and northern Punjab.",
-        "cites": ["PMD, Frequency of Thunderstorms over Pakistan"]},
+        "cites": ["Pakistan Meteorological Department, Frequency of Thunderstorms over Pakistan"]},
     "cyclone": {
-        "months": (5, 6, 10, 11), "peak": (6, 11),
+        "months": (5, 6, 10, 11), "peak": (6, 11), "basis": "peer-reviewed",
         "why": "The Arabian Sea has two cyclone seasons either side of the monsoon: pre-monsoon in "
-               "May-June and post-monsoon in October-November. Sea temperatures in both windows now "
-               "sit above the 26.5 degC a cyclone needs to form.",
-        "cites": ["Dare & McBride (2011) The Threshold Sea Surface Temperature Condition for "
-                  "Tropical Cyclogenesis, J. Climate 24, 4570"]},
+               "May-June and post-monsoon in October-November. Over 1982-2021 those four months "
+               "carried the strongest activity, with none at all in February or April.",
+        "cites": ["Characterizing the Tropical Cyclones Activity over Arabian Sea (1982-2021), "
+                  "Oceans 5(4):48, doi:10.3390/oceans5040048 - May, June, October and November are "
+                  "the active months; no activity in February or April",
+                  "Review of tropical cyclones impacting the Western Arabian Sea and Oman, Journal "
+                  "of Operational Oceanography (2024), doi:10.1080/1755876X.2024.2444753 - bimodal "
+                  "season; about 70% of Arabian Sea cyclones fall in May, June and November"]},
     "snow": {
-        "months": (12, 1, 2, 3), "peak": (1, 2),
-        "why": "Winter snow over the northern mountains, carried in by western disturbances.",
-        "cites": ["PMD seasonal climate outlooks, winter (December-February)"]},
+        "months": (12, 1, 2, 3), "peak": (1, 2), "basis": "both",
+        "why": "Winter snow over the northern mountains, carried in by western disturbances, which "
+               "peak December to March and deliver over 70% of central Pakistan's winter "
+               "precipitation.",
+        "cites": ["Western disturbances and climate variability: a review of recent developments, "
+                  "Weather and Climate Dynamics 6, 43 (2025) - western disturbances peak December "
+                  "to March; over 70% of central Pakistan's winter precipitation and 90% of its "
+                  "extreme winter precipitation",
+                  "Pakistan Meteorological Department, winter (December-February) seasonal climate "
+                  "outlooks"]},
     "avalanche": {
-        "months": (12, 1, 2, 3, 4), "peak": (2, 3),
+        "months": (12, 1, 2, 3, 4), "peak": (2, 3, 4), "basis": "both",
         "why": "Avalanche risk builds through the snow season and runs into the spring thaw, when a "
-               "warm spell loosens a deep pack.",
-        "cites": ["European Avalanche Warning Services, new-snow danger amounts"]},
+               "warm spell loosens a deep pack. NDMA puts the highest incidence in February to "
+               "April; Gilgit-Baltistan's snow cover peaks in January-February and melt begins in "
+               "early April.",
+        "cites": ["NDMA, Winter Contingency Plan (January to March) and avalanche guidance - "
+                  "highest avalanche incidence February to April, after heavy snowfall followed by "
+                  "temperature swings, wind and added snow load",
+                  "Snow cover variability assessment and its interplay with hydro-climatic "
+                  "characteristics in a data scarce region of Gilgit-Baltistan, Pakistan, Journal "
+                  "of Environmental Management (2025) - snow-covered area peaks in January and "
+                  "February at about 85-89%, melt begins in early April"]},
     "cold": {
-        "months": (12, 1, 2), "peak": (1,),
-        "why": "The cold season over the plains and the northern valleys.",
-        "cites": ["PMD seasonal climate outlooks, winter (December-February)"]},
+        "months": (12, 1, 2), "peak": (1,), "basis": "both",
+        "why": "The cold season over the plains and the northern valleys, set by the same western "
+               "disturbances that bring the winter snow.",
+        "cites": ["Western disturbances and climate variability: a review of recent developments, "
+                  "Weather and Climate Dynamics 6, 43 (2025) - December to March peak season",
+                  "Pakistan Meteorological Department, winter (December-February) seasonal climate "
+                  "outlooks"]},
     "fog": {
-        "months": (11, 12, 1, 2), "peak": (12, 1),
+        "months": (11, 12, 1, 2), "peak": (12, 1), "basis": "both",
         "why": "Dense fog forms over the Punjab plains on calm, humid winter nights, thickened by "
-               "smoke held under a temperature inversion. It closes the M-2, M-3, M-4 and M-11 "
-               "motorways most often in December and January.",
-        "cites": ["PMD dense fog and smog advisories, Punjab plains (December-January)",
-                  "National Highways and Motorway Police closure records attributed to low visibility"]},
+               "smoke held under a temperature inversion. Measured visibility in upper Punjab falls "
+               "to about 200 m and at times to 50 m, which is what closes the motorways.",
+        "cites": ["Impact of Aerosols on Winter Fog of Pakistan, PMD R&D journal vol 8 issue 16 - "
+                  "2001-2010 surface visibility; dense fog cuts visibility to about 200 m and at "
+                  "times 50 m in upper Punjab, under calm wind",
+                  "Event-based fog climatology and typology for cities in the Indo-Gangetic plains, "
+                  "Urban Climate (2023), doi:10.1016/j.uclim.2023.101652 - fog runs November to "
+                  "February, with January the most fog-prone month"]},
     "air": {
-        "months": (10, 11, 12, 1, 2), "peak": (11, 12),
+        "months": (10, 11, 12, 1, 2), "peak": (11, 12), "basis": "both",
         "why": "Pakistan's smog season. Still air and a low inversion trap crop-residue smoke, "
-               "traffic and industrial emissions near the ground.",
-        "cites": ["Punjab Environmental Protection Department smog action plans",
-                  "US EPA (2018) Technical Assistance Document for the Reporting of Daily Air "
-                  "Quality - the Air Quality Index"]},
+               "traffic and industrial emissions near the ground. Punjab's PM2.5 climbs from late "
+               "September into November, tracking satellite-detected fire counts.",
+        "cites": ["Scientific Reports 13 (2023), doi:10.1038/s41598-023-39471-1 - Punjab PM2.5 "
+                  "rises from late September into November, tracking crop-residue fire counts",
+                  "Punjab Environmental Protection Department, smog action plans"]},
     "landslide": {
-        "months": (2, 3, 4, 7, 8, 9), "peak": (7, 8),
+        "months": (2, 3, 4, 7, 8, 9), "peak": (7, 8), "basis": "both",
         "why": "Two seasons: monsoon rain on steep ground, and the late-winter to spring thaw, when "
-               "snowmelt and western-disturbance rain arrive on already-saturated slopes.",
-        "cites": ["Dahal & Hasegawa (2008) Representative rainfall thresholds for landslides in the "
-                  "Nepal Himalaya, Geomorphology 100, 429"]},
+               "snowmelt and western-disturbance rain arrive on already-saturated slopes. Across "
+               "2003-2019 most recorded Pakistani landslides fell in the monsoon, and heavy "
+               "rainfall was more than half of all triggers.",
+        "cites": ["The impact of environmental change on landslides, fatal landslides, and their "
+                  "triggers in Pakistan (2003-2019), Environmental Science and Pollution Research "
+                  "(2022), doi:10.1007/s11356-022-24291-z - most landslides fall in the monsoon; "
+                  "heavy rainfall is over half of all triggers",
+                  "Western disturbances and climate variability: a review of recent developments, "
+                  "Weather and Climate Dynamics 6, 43 (2025) - western disturbances bring 90% of "
+                  "extreme winter precipitation over northern Pakistan, the late-winter limb"]},
     # Slow-moving hazards have no season: they are a running state of the land, not an event.
     "drought": {
-        "months": tuple(range(1, 13)), "peak": (),
+        "months": tuple(range(1, 13)), "peak": (), "basis": "official",
         "why": "Drought accumulates over months and is watched all year. Its impact lands hardest "
                "when a failed monsoon is followed by a failed winter rain.",
-        "cites": ["PMD National Drought Monitoring Centre, monthly drought bulletins"]},
+        "cites": ["Pakistan Meteorological Department, National Drought Monitoring Centre, monthly "
+                  "drought bulletins"]},
     "food": {
-        "months": tuple(range(1, 13)), "peak": (),
+        "months": tuple(range(1, 13)), "peak": (), "basis": "official",
         "why": "Food insecurity is a running state, watched all year, with lean seasons tied to the "
                "kharif and rabi harvests rather than to the weather of one week.",
         "cites": ["IPC Acute Food Insecurity Analysis, Pakistan"]},
@@ -232,7 +314,10 @@ def status(hazard, when=None):
                 f"{MONTHS[start.month - 1]} {start.year}, in {days} days.")
     return {"known": True, "in_season": live, "peak": peak, "year_round": year_round(hazard),
             "months": list(w["months"]), "months_txt": txt, "next_start": start.isoformat() if start else None,
-            "days_to_start": days, "note": note, "why": w["why"], "cites": list(w["cites"])}
+            "days_to_start": days, "note": note, "why": w["why"], "cites": list(w["cites"]),
+            # What kind of evidence the window rests on, and - where it rests on
+            # practice rather than a published study - an explicit admission.
+            "basis": w.get("basis", "unstated"), "gap": w.get("gap")}
 
 
 def readiness(when=None, horizon_days=120):

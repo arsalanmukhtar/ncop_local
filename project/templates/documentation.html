@@ -842,6 +842,9 @@
                 <a href="#fire-danger" class="sidebar-link">Forest and scrub fire danger <em>(new)</em></a>
                 <a href="#boundary-fallback" class="sidebar-link">When the boundary server goes down <em>(new)</em></a>
                 <a href="#flood-extents" class="sidebar-link">What the flood extents actually cover <em>(new)</em></a>
+                <a href="#flood-history" class="sidebar-link">Pakistan&rsquo;s observed flood history <em>(new)</em></a>
+                <a href="#population-source" class="sidebar-link">Population: WorldPop 2025, census-anchored <em>(new)</em></a>
+                <a href="#warning-reach" class="sidebar-link">Who a warning reaches <em>(new)</em></a>
                 <a href="#meteoblue" class="sidebar-link">Meteoblue: proxied, budgeted, on the board <em>(new)</em></a>
                 <a href="#data-sources" class="sidebar-link">Data Sources</a>
                 <a href="#temporal-layers" class="sidebar-link">Temporal Layers</a>
@@ -2898,6 +2901,7 @@ PMD_MONITOR_PASS  (rotate via .env / systemd Environment=)</code></pre>
                         <tr><td>20</td><td>150,530</td><td>0.55%</td></tr>
                     </tbody>
                 </table>
+                <p class="db-note"><em>Vintage note:</em> the counts in that table were measured against GPW v4.11 2020, the population source at the time. Population is now WorldPop R2025A 2025 scaled to the 2023 census, so the absolute figures no longer reproduce &mdash; the Kabul Low extent holds 189,949 people, not 151,466. What the table establishes is unaffected: convergence is a property of sub-pixel sampling, not of which population raster is sampled.</p>
                 <p>5 was the first guess and it was 3% out. Past 10 the answer moves by well under a per cent, which is far inside the honest accuracy of a 2.7 km grid, and rasterising still costs about 0.1&ndash;0.4 s per extent.</p>
 
                 <h3 class="subsection-title">What it found</h3>
@@ -2912,6 +2916,76 @@ PMD_MONITOR_PASS  (rotate via .env / systemd Environment=)</code></pre>
                 <h3 class="subsection-title">Two guards worth knowing</h3>
                 <p>A shapefile whose coordinates fall outside Pakistan is <strong>refused rather than rasterised</strong>. The realistic failure is a layer served in EPSG:3857, whose coordinates are in the millions; rasterised onto a degree grid it would silently produce a nonsense extent rather than an error. And a GeoServer failure returned as HTTP 200 carrying an XML exception report is detected by looking for the shapefile inside the archive, so the next source is tried instead of the error page being parsed as data.</p>
                 <p>One correction recorded here deliberately: these layers live in the <code>hydrological_global</code> workspace on 172.18.7.21, not <code>hydrology_pak</code> on 172.18.7.35 as this page said until today. The stale entry caused a real wrong conclusion &mdash; a review decided these layers were blank during the December 2026 outage and proposed fixing an outage that did not exist. The old location is kept as an unverified fallback, tried only if the first fails.</p>
+            </section>
+            <section id="flood-history">
+                <h2 class="section-title">Pakistan&rsquo;s observed flood history <em>(new)</em> <span class="section-anchor">#</span></h2>
+
+                <h3 class="subsection-title">Why a global record, when NCOP owns better maps</h3>
+                <p>NCOP already holds the best flood extents there are for Pakistan &mdash; SUPARCO and NDMA satellite mapping for 2010&ndash;2015, 2022, 2023 and 2025, read by the flood atlas. Nothing global improves on them: NCOP&rsquo;s own 2010 extent covers about <strong>76,000 km&sup2;</strong>, where the Global Flood Database sees <strong>15,007 km&sup2;</strong> of the same flood. This was <em>not</em> added to improve on them. It was added for three things they cannot do.</p>
+                <p>First, <strong>the years NCOP has no extent for</strong>. The national set skips 2016&ndash;2021 and 2024 and has nothing before 2010. This covers <strong>2003&ndash;2018</strong>, filling 2003&ndash;2009 and 2016&ndash;2018. Second, <strong>an event register</strong>: NCOP&rsquo;s extents are polygons with no event attached, while each of the <strong>44 events</strong> here carries a date, a cause, a severity class, deaths and displacement, so a district&rsquo;s past reads as events rather than as a shaded area. Third, <strong>independence</strong>: the national extents live only on the GeoServer at 172.18.7.35, and while that host is unreachable &mdash; as it is today &mdash; they cannot be rebuilt. This comes from Earth Engine and keeps working.</p>
+
+                <h3 class="subsection-title">One Earth Engine pass, not forty-four</h3>
+                <p>95 database footprints touch Pakistan, but most are Indian or Afghan floods whose basin-wide footprint merely clips the border; requiring at least 50 km&sup2; of water <em>inside</em> Pakistan leaves 44 real events. Those are then summed <strong>server-side into a single image</strong> and fetched once over the district grid as three bands &mdash; ever flooded, flooded in three or more separate events, and the mean event count. Aggregating per event would have cost 44 chains instead of one. <strong>Measured: 469 seconds once, producing a 19 kB file.</strong> The comparison against NCOP&rsquo;s own extents is local GDAL and spends no Earth Engine at all. Nothing here runs in a web request, and the collection is closed, so it is built once: <code>manage.py build_flood_history</code>.</p>
+
+                <h3 class="subsection-title">The result that matters</h3>
+                <p>Pakistan was observed flooding over <strong>50,946 km&sup2;</strong> between 2003 and 2018. All twenty of NCOP&rsquo;s river envelopes together cover <strong>29,839 km&sup2;</strong>, and only <strong>13,886 km&sup2;</strong> of the observed flooding falls inside one &mdash; <strong>27%</strong>. The seven-river envelopes are a good description of what the rivers do, and a poor description of how Pakistan floods: the rest is hill torrents, urban drainage failure and Balochistan flash floods, none of which any river envelope can see. A flood lane built only on river severity is blind to most of it.</p>
+                <p>Per envelope, the share ever observed under water:</p>
+                <table class="data-table">
+                    <thead><tr><th>Envelope</th><th>Area (km&sup2;)</th><th>Observed flooded (km&sup2;)</th><th>Share</th></tr></thead>
+                    <tbody>
+                        <tr><td>Upper Indus High</td><td>4,898</td><td>2,818</td><td>57%</td></tr>
+                        <tr><td>Upper Indus Medium</td><td>4,257</td><td>2,637</td><td>62%</td></tr>
+                        <tr><td>Upper Indus Low</td><td>3,018</td><td>1,919</td><td>64%</td></tr>
+                        <tr><td>Lower Indus High</td><td>11,996</td><td>6,545</td><td>55%</td></tr>
+                        <tr><td>Lower Indus Medium</td><td>11,372</td><td>6,375</td><td>56%</td></tr>
+                        <tr><td>Lower Indus Low</td><td>5,730</td><td>3,850</td><td>67%</td></tr>
+                        <tr><td>Jhelum High</td><td>2,328</td><td>1,340</td><td>58%</td></tr>
+                        <tr><td>Jhelum Low</td><td>1,302</td><td>840</td><td>64%</td></tr>
+                        <tr><td>Chenab High</td><td>5,714</td><td>2,893</td><td>51%</td></tr>
+                        <tr><td>Chenab Medium</td><td>4,607</td><td>2,577</td><td>56%</td></tr>
+                        <tr><td>Chenab Low</td><td>3,602</td><td>2,228</td><td>62%</td></tr>
+                        <tr><td>Ravi High</td><td>2,163</td><td>459</td><td>21%</td></tr>
+                        <tr><td>Ravi Medium</td><td>1,458</td><td>401</td><td>28%</td></tr>
+                        <tr><td>Ravi Low</td><td>1,010</td><td>331</td><td>33%</td></tr>
+                        <tr><td>Sutlej High</td><td>3,229</td><td>250</td><td>8%</td></tr>
+                        <tr><td>Sutlej Medium</td><td>2,469</td><td>237</td><td>10%</td></tr>
+                        <tr><td>Sutlej Low</td><td>1,707</td><td>198</td><td>12%</td></tr>
+                        <tr><td>Kabul High</td><td>256</td><td>118</td><td>46%</td></tr>
+                        <tr><td>Kabul Medium</td><td>193</td><td>99</td><td>51%</td></tr>
+                        <tr><td>Kabul Low</td><td>121</td><td>68</td><td>56%</td></tr>
+                    </tbody>
+                </table>
+                <p>Two readings of that table. The <strong>Ravi and Sutlej stand apart</strong> &mdash; 8&ndash;12% of the Sutlej envelopes and 21&ndash;33% of the Ravi&rsquo;s have ever been seen under water, against 51&ndash;67% on the Indus and Chenab. Both are rivers whose flow is largely diverted upstream, so their envelopes describe a flood that has rarely arrived in the satellite record. They should not carry the same confidence as an Indus envelope. And on <strong>every one of the seven rivers</strong> the tighter Low envelope is better observed than the High one, which is what should happen if the polygons hug the channel correctly &mdash; nothing in the build enforces it, so it is now a test.</p>
+                <p>The districts the record ranks worst are the ones every flood report in Pakistan names, which is the strongest available check that the grid, the border clip and the reduction are all aligned: Sujawal (51% of its area ever observed flooded), Badin (52%), Qambar Shahdadkot (42%), Muzaffargarh, Rajanpur, Jacobabad (62%), Kashmore (50%), Dera Ismail Khan and Dera Ghazi Khan. 142 of 163 districts have been observed flooding at least once.</p>
+
+                <h3 class="subsection-title">What this is not</h3>
+                <p>It is <strong>historical observation</strong> &mdash; not a forecast, not an extent product, and not a complete record. MODIS is optical, so flooding under monsoon cloud is missed or under-measured, which is most of why the 2010 footprint is a seventh of NCOP&rsquo;s own. The collection <strong>ends in 2018</strong>, so the 2022 flood &mdash; the largest in Pakistan&rsquo;s recorded history &mdash; is absent entirely. A place with no record here <em>was not observed flooded</em>, which is not the same as not flooding, and it must never be read as safe. Permanent water is removed using the collection&rsquo;s own river-and-lake band, so the Indus itself is not counted as a flood. Those four limits are stored in the file beside the numbers and are asserted by tests, so they cannot be dropped quietly.</p>
+            </section>
+            <section id="population-source">
+                <h2 class="section-title">Population: WorldPop 2025, anchored to the census <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <h3 class="subsection-title">What changed and why</h3>
+                <p>Every people figure NCOP publishes &mdash; the board&rsquo;s exposed-population counts, the flood-extent exposure, the MHVRA&rsquo;s vulnerability, base stations per 100,000 people &mdash; rested on <strong>CIESIN GPW v4.11 for 2020 at about 1 km</strong>. Two problems. It predates the 2023 census, which recorded 3.2% a year of growth in Balochistan alone; and on a 0.025&deg; (2.7 km) grid a 1 km population raster is barely finer than the grid it is being reduced onto, while a flood corridor is often narrower than one cell.</p>
+                <p>Population now comes from <strong>WorldPop R2025A for 2025 at 100 m</strong> &mdash; ten times finer, the latest release, and available inside Earth Engine, so nothing is downloaded. <code>manage.py build_district_population</code>.</p>
+                <h3 class="subsection-title">WorldPop supplies the shape; the census supplies the totals</h3>
+                <p>Measured before anything was changed: summed inside each province, WorldPop&rsquo;s 2023 layer came to <strong>0.82&ndash;0.96 of the 2023 census count</strong>, and 0.85 nationally. Raw counts would therefore have understated every exposure figure by about a sixth. So each province is scaled to its own census total: WorldPop decides <em>where</em> the people are, the census decides <em>how many</em>. All five census-approved provinces now reconcile exactly, to four decimal places.</p>
+                <p>Azad Kashmir and Gilgit-Baltistan are <strong>deliberately absent from the census table</strong>. Their 2023 census results were not approved by the Council of Common Interests, so there is no official total to scale to, and inventing one would be worse than not having one. They take the national factor instead, and that is recorded in the file rather than left invisible.</p>
+                <h3 class="subsection-title">It moved real numbers, so here is the size of it</h3>
+                <p>The national total went from <strong>223.9 million to 247.4 million</strong>, and the <strong>median district moved 22%</strong>. The largest rises are in Balochistan &mdash; Chaman +359%, Quetta +227%, Kharan +161% &mdash; which is what a province that grew 3.2% a year looks like when a 2020 raster is replaced by a 2025 one anchored to a 2023 census. Any report quoting an exposed-population figure from before 8 December 2026 is quoting the old basis.</p>
+                <p>Two honest limits. <strong>Gilgit-Baltistan comes out at 1.11 million</strong> against its 2017 census count of 1.49 million &mdash; global population rasters under-cover the disputed north, and GPW was low here too (1.15 million), so this is a pre-existing limitation rather than something the switch introduced. It is pinned by a test so it cannot quietly get worse, and it matters because Gilgit-Baltistan is where the glacial-lake hazard lives. And <strong>Indian Illegally Occupied Jammu and Kashmir drops from 15.0 million to 42,000</strong>, because WorldPop&rsquo;s Pakistan raster does not cover India-administered territory. NCOP already excludes that district from its ranking, so nothing operational depends on it.</p>
+                <h3 class="subsection-title">A design lesson, recorded because it cost something</h3>
+                <p>The first attempt bumped <code>EXPOSURE_VERSION</code>, which keys the whole exposure file. That file also holds schools, health facilities, bridges and roads, all fetched from the GeoServer at 172.18.7.35 &mdash; which is down. Invalidating the cache therefore made the entire exposure layer unbuildable, not just the part being improved. Population is now versioned <strong>separately</strong>, as its own small overlay built from Earth Engine alone: it can be improved at any time, needs nothing from .35, and leaves the previous exposure file valid underneath.</p>
+            </section>
+            <section id="warning-reach">
+                <h2 class="section-title">Who a warning actually reaches <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <h3 class="subsection-title">The half of an early-warning system NCOP had never measured</h3>
+                <p>NCOP measures hazards well and exposure well. What it had never measured is whether a warning can <em>reach</em> anyone, or whether anyone is positioned to act on it. The Early Warnings for All framework names those as separate pillars &mdash; 1 risk knowledge, 2 observation and forecasting, 3 dissemination and communication, 4 preparedness and response &mdash; and a system strong on 1 and 2 and silent on 3 and 4 is not an early-warning system. Both inputs were already on NCOP&rsquo;s own network, unread: <strong>52,425 mobile base stations</strong> and <strong>39 PDMA/DDMA offices</strong>, both on 172.18.7.21. <code>manage.py build_response_capacity</code>, 5 seconds, 11 kB, no Earth Engine.</p>
+                <h3 class="subsection-title">What it found</h3>
+                <p>The base-station layer carries something better than a count: <strong>its own per-site hazard scores</strong>. That says which part of the warning channel may fail in the very event it is needed for. Nationally, sites scored at the top two bands: <strong>heatwave 34,427 (66%)</strong>, smog 32,231, drought 7,505, earthquake 6,291, landslide 3,680, riverine flood 1,018.</p>
+                <p><strong>3 districts are served by a single operator</strong> &mdash; Haveli, Neelam Valley and Tor Ghar &mdash; so a cell-broadcast warning there has no fallback network. Thinnest reach per head: South Waziristan at 5.4 base stations per 100,000 people, Tor Ghar 6.0, Orakzai 7.1, Kurram 7.8, Haveli 8.5. And <strong>123 of 162 districts have no disaster-authority office on record</strong>, which is a statement about this 39-point layer as much as about the country.</p>
+                <h3 class="subsection-title">How the district assignment was checked</h3>
+                <p>Assigning 52,470 points to districts is the one thing here that could be silently wrong. Districts are taken from each point&rsquo;s <em>coordinates</em> on NCOP&rsquo;s district grid, never from the layer&rsquo;s own district text &mdash; and then the two are compared. They agree on <strong>96.8%</strong> of sites, which is the strongest independent check available. 45 sites fall outside every district and are reported rather than snapped to the nearest one.</p>
+                <h3 class="subsection-title">What this is not</h3>
+                <p>A base station is a <strong>site, not coverage</strong>. These are tower counts; no signal is modelled and no coverage radius is assumed, because none could be validated against anything NCOP holds. A district with towers can still have holes. And this <strong>does not change the MHVRA risk index</strong>: adding these to INFORM&rsquo;s Lack of Coping Capacity dimension would move every district&rsquo;s published risk score and the national quintile boundaries with it, which is a methodology change for NDMA to approve, not one to slip in. The indicators are built and reported; the proposed extension is written up.</p>
             </section>
             <section id="meteoblue">
                 <h2 class="section-title">Meteoblue &mdash; proxied, budgeted, and on the board <em>(new)</em> <span class="section-anchor">#</span></h2>

@@ -421,6 +421,7 @@ export class DecisionBoardControl {
         <div class="db-hzmeta">${esc(e.v)} · ${esc(whenTxt(e.day))} · ${esc(e.src)} · confidence ${CONF_WORD(e.conf).toLowerCase()}${e.stale ? " · <b>source is stale</b>" : ""}${e.beta ? ' · <b class="db-beta" title="Low-confidence gridded fill where no measured source covers the district; not counted in people figures">beta</b>' : ""}</div>
         ${infraLine(e, doc.infra_labels)}
         ${e.note ? `<div class="db-hznote">${esc(e.note)}</div>` : ""}
+        ${e.hist ? `<div class="db-hzhist${e.hist.prominent ? " db-hzhist-peak" : ""}"><b>Past floods here:</b> ${esc(e.hist.sentence)} <small>${esc(e.hist.src)} · ${esc(e.hist.caveat)}</small></div>` : ""}
         ${e.msg ? `<details><summary>PMD message</summary><p>${esc(e.msg)}</p></details>` : ""}</div>`).join("");
     const why = r.parts.length ? `<details class="db-why"><summary>Why this rank</summary>
         <p>Worst level <b>${esc(doc.ladder[r.worst])}</b>; ${r.nWarn} hazard(s) at Warning or worse; people in the affected area ${people(r.exposed)}; soonest ${esc(whenTxt(r.lead))}; confidence ${CONF_WORD(r.conf).toLowerCase()}.</p>

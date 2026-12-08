@@ -51,6 +51,7 @@ from django.views import View
 
 from . import board_method
 from . import district_reports as dr
+from . import flood_history as fh
 
 log = logging.getLogger(__name__)
 
@@ -566,11 +567,12 @@ _FLOOD = {"doc": None}
 
 def _watches(entries, status, inbox):
     idx = _name_index()
-    from . import flood_ews, foodsec_watch
+    from . import flood_ews, foodsec_watch, hazard_season as hseason
     # Flood Watch
     try:
         doc = flood_ews.watch()
         _FLOOD["doc"] = doc
+        flood_season = bool(hseason.in_season("flood"))
         age = doc.get("age_s")
         ttl = flood_ews.TTL_S if (doc.get("season") or {}).get("open") else flood_ews.TTL_OFF_S
         stale = age is not None and age > 2 * ttl
@@ -581,8 +583,17 @@ def _watches(entries, status, inbox):
             if i is None or not d.get("level"):
                 continue
             why = "; ".join(f"{h.get('hazard')}: {h.get('why', '')}".strip(": ") for h in (d.get("hazards") or [])[:2])
-            entries.append((i, {"h": "flood", "lvl": int(d["level"]), "day": 0, "v": why or flood_ews.LEVELS[int(d["level"])],
-                                "src": "National Flood Watch (FFD first)", "conf": 0.6 if stale else 0.9, "people": None, "stale": stale}))
+            e = {"h": "flood", "lvl": int(d["level"]), "day": 0, "v": why or flood_ews.LEVELS[int(d["level"])],
+                 "src": "National Flood Watch (FFD first)", "conf": 0.6 if stale else 0.9, "people": None, "stale": stale}
+            # Observed flood history, attached ONLY where a flood level is
+            # actually raised. While FFD, GloFAS and the rest read normal there
+            # is nothing to put in context, and a quiet day should not be
+            # handed a flood map. The season sets prominence, never the gate:
+            # a raised hazard is shown whatever the month (2022 began in June).
+            hist = fh.context(i, int(d["level"]), in_season=flood_season)
+            if hist:
+                e["hist"] = hist
+            entries.append((i, e))
         nat = doc.get("national") or {}
         if nat.get("level"):
             inbox.append({"t": doc.get("generated_at"), "src": "Flood Watch", "lvl": int(nat["level"]),
