@@ -278,6 +278,10 @@ project/media/foodsec/sources/
 project/media/foodsec/eo_v1.npz
 project/media/foodsec/issues.json
 project/media/foodsec/backtest.json
+# The 6-hour digest cache (foodsec_watch.TTL_S). It was tracked by accident and rewrote
+# itself on every rebuild; a missing file is already handled - the view answers 202 and the
+# story polls Retry-After for up to 90 s while the first digest builds.
+project/media/foodsec/watch.json
 
 # Flood Watch early-warning runtime stores (flood_store / flood_eo / flood_atlas / flood_ews),
 # rebuilt by `manage.py flood_watch_data --backfill --atlas`
