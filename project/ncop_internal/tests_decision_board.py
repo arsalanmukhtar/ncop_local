@@ -401,7 +401,13 @@ class HazardSourceDependencies(SimpleTestCase):
     """
 
     def _emitted_source_ids(self):
-        """Every id the board can put in `sources`, read out of the module."""
+        """Every id the board can put in `sources`, read out of the module.
+
+        The PMD sidebar feeds live in board_pmd_layers.py and build their rows through a
+        helper, so their ids are declared there as SOURCE_IDS rather than being visible to
+        this scan; tests_board_pmd_layers keeps that declaration honest.
+        """
+        from . import board_coastal as bc, board_pmd_layers as bpl
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "decision_board.py"), encoding="utf-8").read()
         tree = ast.parse(src)
@@ -415,12 +421,14 @@ class HazardSourceDependencies(SimpleTestCase):
                     ids.add(v.value)
         # The ECMWF loop uses the report key as the id, so those come from the
         # literal tuple it iterates rather than from a dict.
+        # Matched on CONTENT, not on how many keys the tuple happens to hold: pinning the
+        # length meant that adding ecmwf_min_temp made every ECMWF id look unemitted.
         for node in ast.walk(tree):
-            if isinstance(node, ast.Tuple) and len(node.elts) == 9:
+            if isinstance(node, ast.Tuple):
                 vals = [e.value for e in node.elts if isinstance(e, ast.Constant)]
                 if "ecmwf_total_precip" in vals and "hawanama_pm25_forecast" in vals:
                     ids.update(vals)
-        return ids
+        return ids | set(bpl.SOURCE_IDS) | set(bc.SOURCE_IDS)
 
     def test_every_hazard_declares_where_it_comes_from(self):
         missing = sorted(set(db.HAZARDS) - set(db.HAZARD_SOURCES))
@@ -482,3 +490,70 @@ class HazardSourceDependencies(SimpleTestCase):
                                 "decision_board.py"), encoding="utf-8").read()
         self.assertIn('"hazard_sources": HAZARD_SOURCES', src)
         self.assertIn('"not_ready_states": list(NOT_READY_STATES)', src)
+
+
+class GaugePositionSourceTests(SimpleTestCase):
+    """Which feed the glacier-lake gap list places its gauges from.
+
+    This is the bug that made the test: reading GCOP's 185-station glof-obs relay
+    instead of the live Parameters API put Ghizer and Shigar on the "no gauge we know
+    of" list while 18 and 15 live gauges stand in them - and while the board was
+    showing a GLOF Warning in Ghizer, raised by one of them. The live list is the
+    network `_glof` itself reads, so the two rows can no longer contradict each other.
+    """
+
+    LIVE = {"type": "FeatureCollection",
+            "features": [{"type": "Feature",
+                          "geometry": {"type": "Point", "coordinates": [74.0, 36.0]},
+                          "properties": {"name": "live_gauge"}}]}
+    RELAY = {"type": "FeatureCollection",
+             "features": [{"type": "Feature",
+                           "geometry": {"type": "Point", "coordinates": [75.0, 37.0]},
+                           "properties": {"name": "relay_gauge"}}]}
+
+    def _run(self, stations, relay=None):
+        """_gauge_positions() with both feeds stubbed. `stations` may raise."""
+        from . import pmd_params
+        fn = (mock.Mock(side_effect=stations) if isinstance(stations, Exception)
+              else mock.Mock(return_value=stations))
+        with mock.patch.object(pmd_params, "stations", fn), \
+             mock.patch.object(db, "_pl_fetch",
+                               mock.Mock(return_value=self.RELAY if relay is None else relay)):
+            return db._gauge_positions()
+
+    def _names(self, fc):
+        return [(f.get("properties") or {}).get("name")
+                for f in (fc or {}).get("features") or []]
+
+    def test_the_live_parameters_api_is_what_it_reads(self):
+        self.assertEqual(self._names(self._run(self.LIVE)), ["live_gauge"])
+
+    def test_the_relay_is_never_merged_in(self):
+        """Measured 9 Dec 2026: merging it closes no district and inflates 248 to 414."""
+        self.assertNotIn("relay_gauge", self._names(self._run(self.LIVE)),
+                         "the relay's positions must not join the live ones")
+
+    def test_it_returns_one_collection_not_a_list_on_the_normal_path(self):
+        out = self._run(self.LIVE)
+        self.assertIsInstance(out, dict)
+        self.assertEqual(out.get("type"), "FeatureCollection")
+
+    def test_the_relay_is_the_fallback_when_the_live_list_raises(self):
+        """A slightly worse gap list beats losing the row."""
+        self.assertEqual(self._names(self._run(RuntimeError("parameters api down"))),
+                         ["relay_gauge"])
+
+    def test_the_relay_is_the_fallback_when_the_live_list_is_empty(self):
+        """An empty live list means 'not known', not 'no gauges anywhere'."""
+        empty = {"type": "FeatureCollection", "features": []}
+        self.assertEqual(self._names(self._run(empty)), ["relay_gauge"])
+
+    def test_when_both_feeds_fail_the_board_loses_one_row_and_not_the_build(self):
+        """It may raise; `_glof_and_lakes` is what must turn that into an 'unavailable' row."""
+        from . import pmd_params
+        with mock.patch.object(pmd_params, "stations", mock.Mock(side_effect=RuntimeError("down"))),              mock.patch.object(db, "_pl_fetch", mock.Mock(side_effect=RuntimeError("relay down"))),              mock.patch.object(db, "_glof", mock.Mock()):
+            entries, status = [], []
+            db._glof_and_lakes(entries, status)      # must not raise out of the part
+        row = [r for r in status if r["id"] == "glacier_lakes"]
+        self.assertEqual(len(row), 1, "a failed gap check must still report itself")
+        self.assertEqual(row[0]["state"], "unavailable")

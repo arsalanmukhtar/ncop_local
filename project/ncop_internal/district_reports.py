@@ -635,6 +635,30 @@ T850 = {"unit": "°C", "bounds": None, "value": "mean", "what": "Air temperature
 # A daily MEAN of 5 degC is already a cold day for Pakistan - Lahore's December mean is about 12 -
 # while 0 and below means standing water freezes all day. The 10% area rule still applies, so a
 # plains district is not flagged for a few cold pixels on its northern hills.
+# Lowest 2 m temperature of the day. This is the field a frost decision needs: the day's
+# AVERAGE runs a median 5.3 deg C warmer than its minimum over Pakistan's districts (measured
+# 9 Dec 2026 on one IFS run, 163 districts), so an average of +4 deg C can hide a -4 deg C dawn.
+# On that run the minimum put 33 districts below freezing on day 2 where the average saw 20.
+#
+# The bands are held negated, like TEMP2M, because colder is worse (see frame_record). They read:
+#   <= +4 deg C  Cold night    IMD's absolute cold-wave threshold for plain stations, the
+#                              convention PMD shares; also the point frost becomes possible
+#                              overnight at shelter height.
+#   <=  0 deg C  Frost         Water freezes. The US NWS / WRCC "light freeze" class (29-32 F):
+#                              tender plants killed, little harm to the rest.
+#   <= -2 deg C  Hard frost    WRCC "moderate freeze" (25-28 F): widely destructive to most
+#                              vegetation, heavy damage to fruit blossom and semi-hardy plants.
+#   <= -4 deg C  Severe frost  WRCC "severe freeze" (<= 24 F): heavy damage to most plants.
+#                              IMD's severe cold wave for the plains sits at <= 2 deg C, which is
+#                              a human-impact threshold rather than a crop one; the colder band is
+#                              kept because the board already reports people separately.
+# Shelter-height air temperature is what both schemes are defined on, which is what the IFS
+# 2 m field is. Frost damage also depends on how long the cold lasts, on whether the crop has
+# hardened and on local terrain - none of which a daily minimum carries. That is in "limits".
+MINTEMP = {"unit": "°C", "bounds": [-4, 0, 2, 4], "cold": True, "value": "mean",
+           "labels": ["Mild", "Cold night", "Frost", "Hard frost", "Severe frost"],
+           "colors": ["#f3f4f6", "#c6dbef", "#6baed6", "#3182bd", "#08519c"], "exposure_from": 2,
+           "what": "Lowest air temperature 2 m above the ground, over the day"}
 TEMP2M = {"unit": "°C", "bounds": [-5, 0, 5, 10], "cold": True, "value": "mean",
           "labels": ["Mild", "Cold", "Very cold", "Severe cold", "Extreme cold"],
           "colors": ["#f3f4f6", "#c6dbef", "#6baed6", "#3182bd", "#08519c"], "exposure_from": 2,
@@ -673,7 +697,7 @@ CLOUD = {"unit": "", "bounds": [1, 7], "labels": ["Clear", "Cloudy", "Deep rain 
 
 ECMWF = {"heat_index_fc": HEAT, "ecmwf_temperature_850hPa": T850, "ecmwf_total_precip": RAIN, "ecmwf_snowfall": SNOW,
          "ecmwf_cyclone": STORM, "ecmwf_precip_type": PTYPE, "ecmwf_cloud_cover": CLOUD,
-         "ecmwf_temp_2m": TEMP2M, "ecmwf_cape": CAPE, "ecmwf_runoff": RUNOFF,
+         "ecmwf_temp_2m": TEMP2M, "ecmwf_min_temp": MINTEMP, "ecmwf_cape": CAPE, "ecmwf_runoff": RUNOFF,
          "ecmwf_soil_moisture": SOIL}
 # 0.25° cells centred on multiples of 0.25 over the district window (ECMWF's own grid points).
 _EC = {"west": 60.25, "north": 37.75, "res": 0.25, "cols": 73, "rows": 59}
@@ -723,6 +747,15 @@ def _ecmwf_images(ee, key, frames, run_dt):
             # which is the degree-day method's input. Already deg C in this collection.
             img = col.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a),
                                            ee.Filter.lte("forecast_hours", b))).select("temperature_2m_sfc").mean()
+        elif key == "ecmwf_min_temp":
+            # The IFS publishes a minimum over each step window, so the day's minimum is the
+            # smallest of them. The band is named per step - "last_3h" out to 144 h, then
+            # "last_6h" - so it is matched by pattern, exactly as ews_layers.build_cold does it;
+            # naming the 3 h one outright fails at step 150 h. Already deg C in this collection,
+            # and the same run and window as ecmwf_temp_2m, so the two are like for like.
+            img = col.filter(ee.Filter.And(ee.Filter.gt("forecast_hours", a),
+                                           ee.Filter.lte("forecast_hours", b))).map(
+                lambda im: im.select("min_2m_temperature.*").rename("t")).min()
         elif key == "ecmwf_snowfall":
             total = ee.Image(0)
             for k in range(4):

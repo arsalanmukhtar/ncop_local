@@ -494,7 +494,8 @@ export class DecisionBoardControl {
       this.#nothingPicked() && ranked ? this.#pickPrompt()
         : tab === "situation" ? this.#situation(rows) : tab === "week" ? this.#week(rows)
           : tab === "outlook" ? this.#outlook() : tab === "inbox" ? this.#inbox()
-          : tab === "lit" ? this.#literature() : this.#method()}</div>`;
+          : tab === "lit" ? this.#literature()
+          : tab === "accuracy" ? this.#accuracy() : this.#method()}</div>`;
     this.#syncMap();
     this.#syncFrame();
   }
@@ -658,7 +659,9 @@ export class DecisionBoardControl {
       ["week", "7 days", 0, "Level per district for each of the next seven days"],
       ["outlook", "Outlook", ol, "The week in plain language: what is expected, where, what it does and what to do"],
       ["inbox", "Inbox", n, "Alerts issued by PMD, NDMA and the Flood Forecasting Division"],
-      ["method", "Sources", 0, "Sources & method"], ["lit", "Literature", 0, "Data & literature"]]
+      ["method", "Sources", 0, "Sources & method"],
+      ["accuracy", "Accuracy", 0, "How often the board has been right, measured — and which lanes nobody has checked"],
+      ["lit", "Literature", 0, "Data & literature"]]
       .map(([k, l, c, tip]) => `<button type="button" role="tab" aria-selected="${t === k}" class="${t === k ? "on" : ""}" data-db-tab="${k}" title="${esc(tip)}">${esc(l)}${c ? `<span class="db-pill">${c}</span>` : ""}</button>`).join("")}</div>`;
   }
 
@@ -974,6 +977,66 @@ export class DecisionBoardControl {
       measured, from which dataset, by what rule, where that rule was published, and what it cannot tell you.
       Rules marked “NCOP rule” were set here and are not drawn from a published standard; the 0–4 ladder itself
       is an NCOP proposal that NDMA has not approved.</p>${body}`;
+  }
+
+  // How accurate the board actually is. Every other tab says what the board THINKS; this one
+  // says how often it has been right, and names the lanes nobody has checked. The base rate
+  // sits beside every hit rate on purpose: a "99.97% correct" rain score in a dry month is
+  // what you get for forecasting nothing everywhere, and it means nothing.
+  #accuracy() {
+    const a = this.#doc.accuracy;
+    if (!a) return `<p class="db-note">The accuracy record is not in this board build.</p>`;
+    const doc = this.#doc;
+    const pct = (v) => `${(v * 100).toFixed(0)}%`;
+    const STATE = { measured: ["Measured", "ok"], published: ["Published only", "check"], "not-checked": ["Not checked", "unavailable"] };
+    const n = a.lanes.reduce((m, l) => ({ ...m, [l.status]: (m[l.status] || 0) + 1 }), {});
+
+    const tests = a.tests.map((t) => `
+      <h5>${esc(t.name)}</h5>
+      <p class="db-note">${esc(t.sample)}. Event scored: ${esc(t.event)}.</p>
+      <table class="db-table db-src"><thead><tr>
+        <th title="Days ahead">Lead</th>
+        <th title="Pearson correlation between forecast and reanalysis">r</th>
+        <th title="Mean forecast minus mean reanalysis: positive means the forecast runs high">Bias (${esc(t.unit)})</th>
+        <th title="Mean absolute error">MAE (${esc(t.unit)})</th>
+        <th title="Forecast and reanalysis landed in the same NCOP band">Same band</th>
+        <th title="How often the event actually happened. Every rate to its right is meaningless without this.">Base rate</th>
+        <th title="Probability of detection: share of real events the forecast caught">POD</th>
+        <th title="False-alarm ratio: share of alerts that did not verify">FAR</th>
+        <th title="Peirce skill score: 0 is no better than chance, 1 is perfect">PSS</th>
+      </tr></thead><tbody>${t.skill.map((k) => `<tr>
+        <td>${k.lead} ${k.lead === 1 ? "day" : "days"}</td><td>${k.r.toFixed(2)}</td>
+        <td>${k.bias > 0 ? "+" : ""}${k.bias.toFixed(2)}</td><td>${k.mae.toFixed(2)}</td>
+        <td>${pct(k.exact)}</td><td>${pct(k.base)}</td>
+        <td>${pct(k.pod)}</td><td>${pct(k.far)}</td><td>${k.pss.toFixed(2)}</td></tr>`).join("")}</tbody></table>
+      <p class="db-note"><b>What this says.</b> ${esc(t.verdict)}</p>
+      <p class="db-note db-warn"><b>The worst number here.</b> ${esc(t.worst)}</p>`).join("");
+
+    const lanes = a.lanes.map((l) => {
+      const [word, cls] = STATE[l.status] || [l.status, "check"];
+      return `<tr><td>${esc(doc.hazards[l.h] || l.h)}</td>
+        <td><span class="db-state st-${cls}">${esc(word)}</span></td>
+        <td>${esc(l.on)}</td><td>${esc(l.says)}</td><td>${esc(l.gap)}</td></tr>`;
+    }).join("");
+
+    return `<h4>How accurate is this board?</h4>
+      <p class="db-note">${esc(a.headline)}</p>
+      <div class="db-ladder"><span class="db-state st-ok">${n.measured || 0} measured</span>
+        <span class="db-state st-check">${n.published || 0} published only</span>
+        <span class="db-state st-unavailable">${n["not-checked"] || 0} never checked</span></div>
+
+      <h4>Measured skill</h4>
+      <p class="db-note">${esc(a.how)} Last run ${esc(a.measured_on)}.</p>
+      ${tests}
+
+      <h4>Every lane, and what is known about it</h4>
+      <table class="db-table db-src"><thead><tr><th>Hazard</th><th>Checked?</th><th>Built on</th>
+        <th>What the check says</th><th>The gap</th></tr></thead><tbody>${lanes}</tbody></table>
+
+      <h4>How to read all of this</h4>
+      <p class="db-note"><b>Truth is a reanalysis, not a rain gauge.</b> ${esc(a.truth_note)}</p>
+      <p class="db-note"><b>Scored on the grid, not per district.</b> ${esc(a.grid_note)}</p>
+      <ul class="db-notes">${a.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
   }
 
   #method() {

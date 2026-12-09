@@ -122,18 +122,75 @@ CATALOG = [
              "cites": ["Rothfusz (1990) The Heat Index Equation, NWS Technical Attachment SR 90-23",
                        "Steadman (1979) The Assessment of Sultriness, J. Appl. Meteorol. 18, 861",
                        "NOAA NWS heat index chart"]},
-            {"what": "Cold", "data": "ECMWF 2 m temperature, averaged over the day",
+            {"what": "Cold", "data": "ECMWF 2 m temperature, the LOWEST of the day (the day's average "
+                     "is kept only as a fallback if that report fails)",
              "refresh": "Twice a day",
-             "formula": "Daily mean air temperature: 5 °C or below Watch · 0 or below Advisory · -5 or "
-                        "below Warning · -10 or below Severe, for the band covering at least 10% of the "
-                        "district.",
-             "limits": "Free air temperature, not a frost forecast for a particular field: shelter, slope "
-                       "and ground cover shift it by several degrees. Cold kills mainly through housing and "
-                       "fuel poverty, which this does not measure.",
+             "formula": "Lowest air temperature of the day: 4 °C or below Watch (a cold night) · 0 or "
+                        "below Advisory (frost) · -2 or below Warning (hard frost) · -4 or below Severe "
+                        "(severe frost), for the band covering at least 10% of the district. The four "
+                        "thresholds are published ones, not NCOP's: 4 °C is IMD's absolute cold-wave "
+                        "threshold for plain stations, the South Asian convention PMD shares, and 0, -2 "
+                        "and -4 °C are the US National Weather Service / WRCC light, moderate and severe "
+                        "freeze classes (29-32 °F, 25-28 °F, 24 °F and below), defined on what each does "
+                        "to vegetation. Both schemes are defined on shelter-height air temperature, which "
+                        "is what the 2 m field is. Reported to one decimal place, because whole degrees "
+                        "cannot say which side of freezing a district is on.",
+             "limits": "Until 9 December 2026 this row read the day's AVERAGE temperature, which is the "
+                       "wrong field for frost: measured on one IFS run over 163 districts, the average "
+                       "runs a median 5.3 °C warmer than the minimum of the same day and run (max 9.5 °C), "
+                       "and on day 2 of that run the minimum put 33 districts below freezing where the "
+                       "average saw 20. Reading the minimum moved 82 district-days up into hard or severe "
+                       "frost (154 to 236 over seven days) and made the payload 3.6% smaller, because one "
+                       "honest row replaced two. Still free air temperature and not a frost forecast for a "
+                       "particular field: shelter, slope and ground cover shift it by several degrees, and "
+                       "damage also depends on how long the cold lasts and on whether the crop has "
+                       "hardened - none of which a daily minimum carries. Cold kills mainly through "
+                       "housing and fuel poverty, which this does not measure. PMD's own 24-hour low "
+                       "(GDFS/TMIN2M) was tested as a second source and REJECTED: the product is floored "
+                       "at zero - not one negative cell in any of the 80 steps of the 00Z run, coldest "
+                       "district 0.0-0.3 °C while ECMWF had 21, 20 and 30 districts below freezing on days "
+                       "0, 1 and 2. Above freezing it tracks ECMWF closely (r = 0.86-0.91, median bias "
+                       "-0.3 to +0.6 °C), so it is a real temperature field that simply cannot express "
+                       "frost, and wiring it in would have produced confident false negatives.",
              "cites": ["WMO (2015) Guidelines on the Definition and Monitoring of Extreme Weather and "
                        "Climate Events",
                        "Snyder & de Melo-Abreu (2005) Frost Protection, FAO Environment and Natural "
-                       "Resources Series 10"]},
+                       "Resources Series 10",
+                       "India Meteorological Department, Cold Wave / Severe Cold Wave criteria for plain "
+                       "stations (minimum temperature 4 °C and 2 °C) - the South Asian convention, at "
+                       "internal.imd.gov.in/section/nhac/dynamic/faq.pdf",
+                       "Western Regional Climate Center / US National Weather Service, Freeze and Frost "
+                       "classes: light 29-32 °F, moderate 25-28 °F, severe 24 °F and below, at "
+                       "wrcc.dri.edu/Climate/Education/freeze_frost.php",
+                       "ECMWF IFS documentation, Part IV: the min_2m_temperature field is the minimum over "
+                       "each step window, so the day's minimum is the smallest of them"]},
+            {"what": "What is falling (rain, wet snow, snow, freezing rain)",
+             "data": "ECMWF precipitation type, a sidebar layer the district-reports page already read",
+             "refresh": "Twice a day, with the run. Nothing new is fetched - this reads a report the "
+                        "board was already paying for",
+             "formula": "The worst form seen in the day is written as a sentence onto the rain, snow and "
+                        "cold readings already made for that district and day: a mix of rain and wet snow, "
+                        "snow or ice pellets, or freezing rain. A lane is never told the form it already "
+                        "means - a snow row is not told that it is snowing, and nothing is told that it is "
+                        "raining - but a snow row IS told about freezing rain, because snow and ice are "
+                        "not the same road. The day takes its worst form, so a dawn of freezing rain is "
+                        "not cancelled by an afternoon of plain rain.",
+             "limits": "RAISES NO LEVEL, and this is a limit of the data rather than caution: a "
+                       "precipitation TYPE is not a quantity. 'Freezing rain' says nothing about how much "
+                       "is falling, so it cannot sit on a 0-4 ladder that means severity; the amount is "
+                       "already on the rain and snow rows. It exists because the board could say 'rain' "
+                       "and 'snow' but had no way to say freezing rain - the one winter condition that "
+                       "glazes a road with ice and that neither lane expresses. Measured 9 December 2026 "
+                       "over 163 districts: rain 35-97 districts a frame, snow or ice pellets 18-25, mixed "
+                       "wet snow 1-2, freezing rain 1 district on 1 frame. The dangerous forms are rare, "
+                       "which is why a lane counting only millimetres never surfaces them - and rare is "
+                       "not the same as unimportant.",
+             "cites": ["ECMWF IFS documentation, Part IV: Physical Processes - the precipitation_type_sfc "
+                       "code table (1 rain, 3 freezing rain, 5 snow, 6 wet snow, 7 rain and snow, 8 ice "
+                       "pellets, 12 freezing drizzle)",
+                       "WMO-No. 306 Manual on Codes, present-weather coding of freezing precipitation",
+                       "Call (2010) Changes in Ice Storm Impacts over Time, Weather, Climate and Society "
+                       "2, 23-35 - why freezing rain is treated as its own road hazard"]},
             {"what": "Strong wind", "data": "ECMWF maximum 10 m wind gust",
              "refresh": "Twice a day",
              "formula": "Strongest gust of the day: 62-89 km/h Watch (gale) · 89-118 Advisory (storm) · "
@@ -359,13 +416,54 @@ CATALOG = [
              "formula": "US EPA AQI category of PM2.5: Unhealthy for sensitive groups → Watch · Unhealthy → "
                         "Advisory · Very unhealthy → Warning · Hazardous → Severe. Today uses the stations' "
                         "24-hour mean; days 1-4 use the station-corrected forecast.",
-             "limits": "Only PM2.5 is measured at scale in Pakistan, so the AQI here is a PM2.5 AQI, not the "
-                       "full multi-pollutant index. The gridded forecast is beta, carries low confidence and "
-                       "is left out of people totals.",
+             "limits": "Only PM2.5 is MEASURED at scale in Pakistan, so this row is a PM2.5 AQI. Since "
+                       "9 December 2026 the other pollutants are read from the model in the row below, "
+                       "which is where that gap is now covered. The gridded forecast is beta, carries low "
+                       "confidence and is left out of people totals.",
              "cites": ["US EPA (2024) Technical Assistance Document for the Reporting of Daily Air Quality "
                        "(AQI), EPA-454/B-24-002",
                        "US EPA NowCast algorithm for real-time AQI",
                        "WHO (2021) Global Air Quality Guidelines"]},
+            {"what": "Air pollution driven by something other than PM2.5 (ozone, NO2, SO2, CO, PM10)",
+             "data": "The Air Quality Watch's own `pollutants` block: CAMS global composition forecast via "
+                     "Open-Meteo, all six pollutants fetched in the SAME request the PM2.5 forecast already "
+                     "makes. Nothing new is fetched or computed - this block was being built and discarded",
+             "refresh": "With the Air Quality Watch snapshot, at most hourly",
+             "formula": "The US EPA defines the AQI as the HIGHEST sub-index across pollutants, not the "
+                        "PM2.5 one, each with its own averaging period: PM 24-hour mean · ozone maximum "
+                        "8-hour (and 1-hour where defined) · CO maximum 8-hour · SO2 maximum 1-hour · NO2 "
+                        "maximum 1-hour. A reading is added only where the worst pollutant is NOT PM2.5 and "
+                        "its sub-index BEATS the station PM2.5 figure, so the better-measured lane always "
+                        "wins a tie. The pollutant is named, with its concentration and averaging period, "
+                        "and what PM2.5 alone would have read. Ozone also carries different advice: it peaks "
+                        "in afternoon sunlight, so the instruction is to shift outdoor work to early morning "
+                        "rather than to stay indoors.",
+             "limits": "CONFIDENCE IS FIXED AT 0.45, below the PM2.5 forecast's worst measured lead (0.61), "
+                       "and every reading says why: no ground station in Pakistan measures ozone, NO2, SO2, "
+                       "CO or PM10, so these are raw CAMS values with no station correction and no local "
+                       "backtest, where the PM2.5 numbers have both. CAMS runs at about 45 km, so a city is "
+                       "a few grid cells. Measured 9 December 2026 over 12 cities: across 30 days of winter, "
+                       "PM2.5 is the worst pollutant on 97.9% of city-days and the EPA category never "
+                       "changes (0 of 420) - but across 92 days reaching back to September, ozone is worst "
+                       "on 25.6% of city-days and the category changes on 11.9% (139 of 1,164), with the "
+                       "PM2.5-only number understating the AQI by a median of 22 points and up to 95. The "
+                       "winter answer and the year-round answer differ, and the winter one is the misleading "
+                       "one: Lahore on 8 September 2026 reads ozone AQI 212 (very unhealthy) against PM2.5 "
+                       "162 (unhealthy), which is Warning against Advisory. This is not a model artefact - "
+                       "CAMS's own 2026 assessment ranks Lahore among the cities with 'extremely poor' "
+                       "ground-level ozone - but it is unvalidated locally, which is why it is allowed to "
+                       "raise a level and never to carry the confidence of a measurement.",
+             "cites": ["US EPA (2024) Technical Assistance Document for the Reporting of Daily Air Quality "
+                       "(AQI), EPA-454/B-24-002 - the overall AQI is the maximum of the sub-indices, and the "
+                       "averaging period and breakpoints for each pollutant",
+                       "WHO (2021) Global Air Quality Guidelines - the 8-hour ozone guideline of 100 µg/m³",
+                       "Copernicus Atmosphere Monitoring Service (CAMS) global atmospheric composition "
+                       "forecast, served via Open-Meteo, CC BY 4.0",
+                       "Copernicus Atmosphere Monitoring Service (2026) air quality assessment, which places "
+                       "Lahore among the cities with extremely poor ground-level ozone",
+                       "Monks et al. (2015) Tropospheric ozone and its precursors, Atmospheric Chemistry and "
+                       "Physics 15, 8889-8973 - why ozone peaks with heat and sunlight rather than with the "
+                       "winter smog season"]},
             {"what": "Air pollution where neither a station nor the Pakistan forecast reaches",
              "data": "Copernicus CAMS air quality index (variable code 706), global, via Meteoblue tiles",
              "refresh": "Once per CAMS run, for the next three days",
@@ -440,6 +538,298 @@ CATALOG = [
                        "Huffman et al. (2020) Integrated Multi-satellite Retrievals for GPM (IMERG), in "
                        "Satellite Precipitation Measurement, Springer - for NASA's own IMERG layer, served "
                        "to NCOP through Earthdata GIBS rather than Meteoblue"]},
+        ],
+    },
+    {
+        "group": "Where the glacial lakes are, and which valleys are unwatched",
+        "note": "The board reads PMD's glacier-lake gauges live, and its own limit on that row "
+                "says a lake can burst above a gauge that never sees it coming. This row answers "
+                "which valleys those are. It is the only source on the board that reports a gap in "
+                "NCOP's own coverage rather than a condition in the weather.",
+        "rows": [
+            {"what": "Districts holding glacial lakes with no gauge in them",
+             "data": "Glacier Lake Inventory: a static 2018-21 satellite survey served by GCOP from "
+                     "PMD Monitor's GeoServer (binghu18-21), with gauge POSITIONS taken from the "
+                     "live PMD Parameters API - the same 251 gauges the GLOF row above raises its "
+                     "levels from. Both are sidebar layers",
+             "refresh": "Once a day. Only the derived per-district summary is kept; the 6 MB of lake "
+                        "polygons are dropped as soon as it is built, and a second build in the same "
+                        "day costs nothing",
+             "formula": "Each lake polygon is reduced to its centroid and placed in a district; lake "
+                        "count, total and largest area and the highest lake are totalled per district. "
+                        "Gauge positions are placed the same way, after several sensors standing "
+                        "within about 110 m of each other are counted as the one place they are - "
+                        "the Sosat site alone carries three within 59 m. A district the survey shows "
+                        "holding lakes, with no gauge in it, is reported as a monitoring gap, worst "
+                        "first. Measured on 9 December 2026: 1,178 lakes across 23 districts against "
+                        "248 gauge positions, and 8 districts with lakes and no gauge at all - Neelam "
+                        "Valley (30 lakes), Tangir (23), Mansehra (13), Gilgit (9), Kolai Palas (8), "
+                        "Lower Kohistan (4), Batagram (2), Shangla (1). The best-watched lake "
+                        "districts are Hunza (51 lakes, 24 gauges), Ghizer (48, 18) and Shigar "
+                        "(45, 15).",
+             "limits": "This raises no level, for two separate reasons. It is a survey from 2018-21, "
+                       "and a lake that existed in 2020 is not a flood in 2026 - glacial lakes grow, "
+                       "drain and appear between surveys. And the feed is TRUNCATED: it returns exactly "
+                       "5000 features and ignores limit, count, maxFeatures and even bbox, with 3,444 "
+                       "of those lakes outside Pakistan, so more than half the cap is spent on lakes no "
+                       "Pakistani district lies below. Every count here is therefore a lower bound of "
+                       "unknown slack and is worded with 'at least' in front of it. What survives both "
+                       "limits is the gap list itself: a district this partial survey already shows "
+                       "holding lakes, with no gauge, is a real gap, and more data could only lengthen "
+                       "that list, never shorten it. Note also that a lake in the district is not the "
+                       "same as a lake upstream of its people - the drainage direction is not followed "
+                       "here. The gap list is also only as good as the gauge positions behind it, "
+                       "which is why it is worded 'no gauge WE KNOW OF' and not 'no gauge': an earlier "
+                       "version of this row read positions from GCOP's 185-station glof-obs relay "
+                       "instead, and told the room no gauge stood in Ghizer while the board was "
+                       "showing a GLOF Warning there, raised by one of the 18 that do. That relay is "
+                       "now the fallback only and is never merged in: measured on 9 December 2026 it "
+                       "closes no district the live list leaves open and adds a gauge to no district "
+                       "at all, while its positions sit a median of 371 m from the live ones, so "
+                       "merging it would have inflated the count from 248 to 414 in duplicates. Gauge "
+                       "alert labels are ignored whichever feed arrives - this row is read for WHERE "
+                       "a gauge stands and nothing else.",
+             "cites": ["Wang et al. (2020) A new global glacial lake dataset for 1990-2018, Earth "
+                       "System Science Data 12, 2169-2182 - the survey family this inventory belongs to",
+                       "RGI Consortium (2017) Randolph Glacier Inventory v6.0, GLIMS - the rgi_id each "
+                       "lake carries",
+                       "Veh et al. (2020) Unchanged frequency of moraine-dammed glacial lake outburst "
+                       "floods in the Himalaya, Nature Climate Change 10, 379-383 - why a lake "
+                       "inventory is not a GLOF forecast",
+                       "NCOP measurement, 9 December 2026: the feed caps at 5000 features, ignores "
+                       "every paging and bounding-box parameter, and 3,444 of them fall outside "
+                       "Pakistan",
+                       "NCOP rule: a truncated static survey may report a gap in NCOP's own coverage "
+                       "but may not put a number on the hazard ladder"]},
+        ],
+    },
+    {
+        "group": "The rest of the PMD sidebar group",
+        "note": "Seven layers sit in the sidebar's PMD group. Two have been on the board from the "
+                "start - the weather stations and the warning polygons. The other five were "
+                "measured on 9 December 2026 before being wired in, and three of them carry less "
+                "than their titles suggest. What each is allowed to do follows from that "
+                "measurement, which is recorded in the limits below.",
+        "rows": [
+            {"what": "Second opinion on heat",
+             "data": "Open-Meteo forecast API, current conditions at 40 Pakistani cities "
+                     "(the sidebar's Heatwave Monitoring layer)",
+             "refresh": "Every 10 minutes on the board, behind the layer's own cache; free tier",
+             "formula": "Open-Meteo's own tiers of the current 2 m temperature put the city on the "
+                        "ladder: 36 °C Watch · 40 Advisory · 44 Warning · 48 Severe. The city is "
+                        "placed in the district its coordinates fall in. On its own the entry is "
+                        "held to Advisory however hot the reading, and the entry says so.",
+             "limits": "This is one model's CURRENT value, not a station reading, and the tier is cut "
+                       "on that single number rather than on the day's maximum - which is what PMD "
+                       "actually warns on. That is why it is capped: the same restraint the board puts "
+                       "on NASA LHASA-2 for landslides. Open-Meteo's own blend includes ECMWF IFS, so "
+                       "it is a different provider but not a fully independent model, and agreement "
+                       "between the two is worth less than it looks. Forty cities cannot speak for 162 "
+                       "districts: a district with no city in it gets nothing from this source.",
+             "cites": ["Zippenfenig, P. (2023) Open-Meteo.com Weather API, Zenodo, "
+                       "DOI 10.5281/zenodo.7970649",
+                       "WMO (2015) Guidelines on the Definition and Monitoring of Extreme Weather and "
+                       "Climate Events, for the practice of tiering heat on a temperature threshold",
+                       "NCOP rule: an Advisory cap on a second opinion that is a model's current "
+                       "value rather than a measurement"]},
+            {"what": "City-level detail under the forecast hazards",
+             "data": "NCOP's own city forecast: ECMWF IFS 0.25° open data at 49 cities, in 12-hour "
+                     "steps to 5 days, with temperature corrected from the model's ground height to "
+                     "the city's own height from SRTM (the sidebar's City 12-Step Forecast layer)",
+             "refresh": "Every 30 minutes on the board, shared in process with the map layer's cache, "
+                        "so a board build costs no extra upstream call",
+             "formula": "For each district and day the worst step is taken - highest 12-hour maximum, "
+                        "lowest minimum, largest rainfall, strongest gust (converted from m/s to km/h), "
+                        "and for fog the humidity of the step that covers dawn - and attached as a note "
+                        "to a hazard reading the board has ALREADY made. Where the city's height differs "
+                        "from the model's ground by 250 m or more the note also says how far the plain "
+                        "grid is off, at 6.5 °C per kilometre: Skardu sits 2,429 m below the model's "
+                        "ground, which is worth about 15.8 °C.",
+             "limits": "This raises no level and never will. It is the SAME ECMWF model and the same "
+                       "run the board has already banded into district levels, so a level from here "
+                       "would be the board agreeing with itself and counting one forecast twice; it is "
+                       "also why it cannot be used as model agreement. Measured over all 490 forecast "
+                       "steps, visibility and cloud cover are 100% null in this feed, so there is no "
+                       "visibility forecast here despite the layer carrying the field - the humidity "
+                       "note is a precondition reading, not a forecast of fog. It never annotates an "
+                       "observed entry either: a measured visibility under 100 m put beside a model's "
+                       "46% humidity reads as though the measurement were wrong. Forty-nine cities "
+                       "reach 48 districts; the other 114 get no city detail at all.",
+             "cites": ["ECMWF (2024) IFS Documentation CY49R1, Part IV: Physical Processes",
+                       "ICAO (1993) Manual of the ICAO Standard Atmosphere, Doc 7488, for the 6.5 °C "
+                       "per kilometre lapse rate used to correct to the city's height",
+                       "Farr et al. (2007) The Shuttle Radar Topography Mission, Reviews of Geophysics "
+                       "45, RG2004 - the heights the correction is made to",
+                       "NCOP rule: a feed that shares a model run with one already on the board may "
+                       "sharpen it but may not raise a level of its own"]},
+            {"what": "PMD monsoon warnings",
+             "data": "PMD Monitor monsoon warnings, relayed by GCOP (the sidebar's Monsoon Warnings "
+                     "layer): province, level, a 24-hour rainfall reading and a short forecast",
+             "refresh": "Every 10 minutes on the board",
+             "formula": "The warning's own colour or wording becomes the level (blue/low Watch · "
+                        "yellow/moderate Advisory · orange/warning Warning · red/severe Severe) and is "
+                        "applied as a rain entry to every district of the province PMD names, with "
+                        "PMD's rainfall figure and sentence carried through. A level this board does "
+                        "not recognise is left out and counted, never guessed at.",
+             "limits": "These warnings are issued per PROVINCE, so every district in the province gets "
+                       "the same level - including districts the rain will miss. The feed was empty "
+                       "when measured, which in December is correct, but an empty list cannot be told "
+                       "apart from GCOP failing to reach PMD Monitor, and that relay has stalled before "
+                       "(it was down from 31 October 2026); so an empty result is reported as something "
+                       "to check, not as all clear. Outside the monsoon months nothing is expected here "
+                       "at all.",
+             "cites": ["WMO Register of Alerting Authorities, entry for Pakistan Meteorological "
+                       "Department - PMD is the legal warning authority",
+                       "WMO (2021) Guidelines on Multi-hazard Impact-based Forecast and Warning "
+                       "Services, Part II (WMO-No. 1150)",
+                       "NCOP rule: an empty relay is reported as unverified rather than as all clear"]},
+            {"what": "Lightning actually detected",
+             "data": "PMD lightning detection for the last hour, relayed by GCOP (the sidebar's "
+                     "Lightning Strikes layer)",
+             "refresh": "Every 3 minutes on the board - the shortest cycle of any source, because an "
+                        "hour-old strike is history",
+             "formula": "Strikes are counted per district: one or more gives Advisory, ten or more in "
+                        "the hour gives Warning. The entry says 'observed, not forecast'.",
+             "limits": "This is the only MEASUREMENT the thunderstorm lane has - everything else about "
+                       "storms on the board is forecast fuel plus forecast rain - but it is still never "
+                       "Severe, because what makes a Pakistani thunderstorm dangerous is the rain, wind "
+                       "or hail it brings, and each of those has its own lane with its own numbers. It "
+                       "says nothing about the next hour: a storm detected now may already be moving "
+                       "away. The feed was empty when measured, which the layer's own description calls "
+                       "the normal case, so an empty sky is reported as a true answer rather than a "
+                       "failure. It depends on the same GCOP relay as the monsoon warnings. This is "
+                       "PMD's detection network and has nothing to do with the sidebar's separate EFFIS "
+                       "lightning raster, which the board does not read.",
+             "cites": ["WMO (2018) Guide to Instruments and Methods of Observation (WMO-No. 8), "
+                       "Volume III, on lightning detection",
+                       "WMO Register of Alerting Authorities, entry for Pakistan Meteorological "
+                       "Department",
+                       "NCOP rule: the Advisory and Warning strike counts, and the refusal to go "
+                       "Severe on a storm whose damage is counted in other lanes"]},
+            {"what": "PMD NWFC station observations",
+             "data": "PMD's National Weather Forecasting Centre station feed, 56 stations (the "
+                     "sidebar's NWFC Station Observations layer)",
+             "refresh": "Every 30 minutes on the board - deliberately slow, because while PMD's own "
+                        "site is unreachable this source contributes no level and each attempt costs "
+                        "about 2.5 seconds waiting for a Cloudflare challenge",
+             "formula": "When PMD's own NWFC answers, measured 24-hour rainfall is put on the board's "
+                        "rain bands, but only for stations the weather-station row does not already "
+                        "carry, matched by coordinate to two decimal places. While the endpoint is "
+                        "serving NCOP's fallback instead, it raises nothing and reports why.",
+             "limits": "Measured on 9 December 2026, this feed was a STRICT SUBSET of what the board "
+                       "already had: all 56 stations matched a station already on the board by name and "
+                       "55 of 55 by coordinate, with identical source strings. The reason is in the "
+                       "feed's own metadata - weather.gov.pk is challenging this server with Cloudflare, "
+                       "so the endpoint falls back to NCOP's own SYNOP and METAR collection, which the "
+                       "weather-station row already reads. Letting it raise levels would count the same "
+                       "observations twice and inflate confidence in them. If the board has not yet "
+                       "learned which stations it already holds, this source adds nothing rather than "
+                       "risk the duplication, because an empty comparison means 'not known', not "
+                       "'no overlap'. Asking PMD to allow NCOP's address would turn this into a real "
+                       "second route to PMD's own observations.",
+             "cites": ["WMO (2018) Guide to Instruments and Methods of Observation (WMO-No. 8), "
+                       "Volume I, for the surface observations these stations report",
+                       "WMO Register of Alerting Authorities, entry for Pakistan Meteorological "
+                       "Department",
+                       "NCOP measurement, 9 December 2026: 56 of 56 stations by name and 55 of 55 by "
+                       "coordinate already present in the board's station row",
+                       "NCOP rule: a source that duplicates another raises nothing, and an unknown "
+                       "overlap is treated as total"]},
+        ],
+    },
+    {
+        "group": "Pakistan's coast",
+        "note": "Pakistan has about 1,050 km of coastline and the Karachi divisions alone hold "
+                "roughly 24 million people, but until December 2026 the board watched no coastal "
+                "hazard at all. Two were added, both from feeds NCOP already had or that cost "
+                "nothing. A third candidate - detecting cyclones forming out in the Arabian Sea - "
+                "was measured and deliberately not built; the row below says why.",
+        "rows": [
+            {"what": "Rough seas off the coast",
+             "data": "Open-Meteo Marine forecast: highest wave of the day at eight points just "
+                     "offshore, from Gwadar round to Sir Creek, seven days ahead",
+             "refresh": "Each board build. All eight points come back in ONE request, so the whole "
+                        "lane costs a single call; the service is free and needs no key or quota.",
+             "formula": "Wave height is put on the ladder using the WMO sea state code, not a local "
+                        "choice: 1.25-2.5 m moderate → Watch · 2.5-4 m rough → Advisory · 4-6 m very "
+                        "rough → Warning · over 6 m high → Severe. Each point speaks for the districts "
+                        "whose shoreline it sits off. A cyclone far out in the Arabian Sea raises these "
+                        "waves days before any landfall, which is what this lane is for.",
+             "limits": "A wave forecast at a point a few kilometres offshore, not a surge height at a "
+                       "particular jetty, and it says nothing about what the sea does once it is over "
+                       "land. Districts that do not front the sea are not reported at all, even where a "
+                       "bounding box would place them in the south. Measured across all eight points on "
+                       "9 December 2026 the whole week sat at 0.2-1.3 m, which is Normal to Watch - the "
+                       "ladder does not fire spuriously out of season.",
+             "cites": ["WMO-No. 306, Manual on Codes Vol. I.1, Code table 3700 (state of the sea) - "
+                       "slight 0.5-1.25 m, moderate 1.25-2.5, rough 2.5-4, very rough 4-6, high 6-9",
+                       "Open-Meteo Marine Weather API (CC BY 4.0), marine-api.open-meteo.com"]},
+            {"what": "The sea pushing up into the Indus delta",
+             "data": "How much water the Indus passes below Kotri barrage, the last barrage above the "
+                     "delta. Already fetched twice a day for the river-flood lane, so it costs nothing.",
+             "refresh": "Twice a day with the rest of the Flood Forecasting Division feed",
+             "formula": "Today's outflow against 13,813 cusecs, which is what a steady 10 MAF a year "
+                        "works out to: below it → Watch · under 5,000 cusecs → Advisory · under 1,000 "
+                        "→ Warning · nothing at all → Severe. In the dry season, when barrages "
+                        "routinely pass nothing downstream, the level is held at Advisory. Reported "
+                        "for Thatta, Sujawal and Badin.",
+             "limits": "THE REQUIREMENT IS DISPUTED AND IS NOT PRESENTED AS SETTLED. Published "
+                       "estimates of what the delta needs run from 8.7 MAF a year (the 2005 escapages "
+                       "study) through 10 (Sindh's position) to 35 (IUCN Pakistan), and the 1991 Water "
+                       "Apportionment Accord recognises a need for minimum escapages without fixing "
+                       "any figure. 10 MAF is used as a benchmark and named as one. This is also a "
+                       "flow measurement standing in for a salt measurement: NCOP has no salinity "
+                       "gauge in the delta, so it reports the cause and not the effect. Measured on "
+                       "9 December 2026 at 06:00 PKT: inflow 7,755 cusecs and falling, outflow ZERO.",
+             "cites": ["Final Report of the International Panel of Experts (IPOE) for Review of "
+                       "Studies on Water Escapages Below Kotri Barrage (2005)",
+                       "Pakistan Water Apportionment Accord (1991), para 7 - recognises minimum "
+                       "escapages below Kotri without fixing a quantity",
+                       "PMD Flood Forecasting Division, daily barrage inflow and outflow"]},
+            {"what": "Why there is no cyclone-formation hazard",
+             "data": "NOAA Optimum Interpolation SST v2.1, 0.25° daily, shown as a map layer only",
+             "refresh": "Daily, about 3 days behind real time",
+             "formula": "None. Sea temperature is drawn on the map with the 26.5 °C line marked and "
+                        "is given no level on the ladder.",
+             "limits": "Warm water is fuel, not a forecast. The sea off Pakistan measured 26.91 °C on "
+                       "6 December 2026 - already above the genesis threshold in midwinter - so a "
+                       "level driven by sea temperature would read Warning on most days of the year "
+                       "and warn of nothing. Genesis also needs light wind shear aloft, moist air at "
+                       "mid-levels and a spin to start from. A real offshore cyclone tracker would "
+                       "have to be validated against storms, and there was none to validate against, "
+                       "so it was not built on guesswork. The board's offshore signal is the wave "
+                       "forecast above instead. HYCOM sea-surface salinity was also tested as a "
+                       "direct intrusion measurement and rejected: its newest image is 5 September "
+                       "2024, 825 days old.",
+             "cites": ["Gray (1968) Global View of the Origin of Tropical Disturbances and Storms, "
+                       "Mon. Wea. Rev. 96, 669 - the 26.5 °C empirical genesis threshold",
+                       "Dare & McBride (2011) Mon. Wea. Rev. 139, 3798 - the global SST threshold "
+                       "re-tested against 40 years of best-track data"]},
+            {"what": "How low the coast lies, and what defends it",
+             "data": "FABDEM terrain model at 30 m for ground height; MODIS MOD44W and the JRC Global "
+                     "Surface Water record to remove sea and creeks; year-2000 global mangrove map",
+             "refresh": "Static. These change over years, not days.",
+             "formula": "Map layers only, with no level on the ladder: land is drawn in bands under "
+                        "1 m, 1-2 m, 2-5 m and 5-10 m above sea level, and mangrove forest is drawn "
+                        "over the same coast. About 62% of the Indus delta sits within 5 m of sea "
+                        "level and about half of it within 2 m.",
+             "limits": "Ground height is not a flood map: it says which land is low, never which land "
+                       "will be wet. Sea level rise is shown this way rather than as a hazard level "
+                       "because it is a trend of about 1-2 mm a year at Karachi (3.6 mm a year by "
+                       "satellite) with the ground subsiding by a similar amount - decades of change "
+                       "that a twice-daily 0-4 ladder cannot express. The mangrove map is a YEAR-2000 "
+                       "baseline and not current extent; a newer survey is not in NCOP's Earth Engine "
+                       "catalogue, so losses since are not shown. The sea has to be masked in two "
+                       "steps because the terrain model reports a valid 0 m over open ocean: using "
+                       "the surface-water record alone left 97% of a box of open sea painted as land "
+                       "under 1 m.",
+             "cites": ["McGranahan, Balk & Anderson (2007) The rising tide: assessing the risks of "
+                       "climate change and human settlements in low elevation coastal zones, "
+                       "Environment and Urbanization 19, 17 - defines the low-elevation coastal zone",
+                       "Hawker et al. (2022) A 30 m global map of elevation with forests and "
+                       "buildings removed, Environ. Res. Lett. 17, 024016 - the FABDEM terrain model",
+                       "Giri et al. (2011) Status and distribution of mangrove forests of the world "
+                       "using earth observation satellite data, Global Ecol. Biogeogr. 20, 154"]},
         ],
     },
     {

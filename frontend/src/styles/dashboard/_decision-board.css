@@ -304,6 +304,9 @@
 .decision-board .db-state.st-preparing { color: #d97706; }
 .decision-board .db-state.st-unavailable { color: var(--ndma-red); }
 .decision-board .db-note { color: var(--text-secondary); font-size: 11.5px; margin: 4px 0 8px; }
+/* The Accuracy tab's "worst number here" line: the one figure on a verification table
+   an operator must not skim past, so it carries the same red the unavailable state uses. */
+.decision-board .db-note.db-warn { color: var(--ndma-red); }
 .decision-board .db-notes { color: var(--text-secondary); font-size: 11px; padding-left: 18px; }
 .decision-board .db-empty { padding: 24px; text-align: center; color: var(--text-secondary); }
 .decision-board .db-spin {

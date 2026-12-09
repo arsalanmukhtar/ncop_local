@@ -11,7 +11,7 @@ import { hawanamaToggleItems, hawanamaTemporalItems, registerHawanamaTemporalLoa
 import { roadToggleItems } from "./road-layers.js";
 import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from "./iwmi-flood-layers.js";
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
-import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
+import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, ewsCoastalItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
 import { WND_TYPES, createWndSource, createWndLayers, wndLegend } from "./wnd-hazards.js";
 import { boundaryTileUrl, registerBoundarySourceDef } from "./boundary-tiles.js";
 
@@ -898,6 +898,11 @@ export const ncop_menu_items = {
         },
         // Road network: GCOP's NHA motorway / highway tables + the weekly OpenStreetMap network (road-layers.js)
         ...roadToggleItems,
+        // Google Open Buildings v3 via Earth Engine (ews-data-layers.js). It sits here rather
+        // than in a category of its own because it answers the same question as the roads and
+        // settlements above it - what is actually on the ground - so an operator finds the
+        // built environment in one place.
+        ...withThumbs(ewsExposureItems),
         // evacuation_points: {
         //     label: "Evacuation Points",
         //     type: "geojson",
@@ -1718,10 +1723,6 @@ export const ncop_menu_items = {
         },
       },
     },
-    // Google Open Buildings v3 via Earth Engine (ews-data-layers.js)
-    "Exposure — Buildings — new": {
-      static: withThumbs(ewsExposureItems),
-    },
   },
 
   // =======================================================================
@@ -1955,7 +1956,7 @@ export const ncop_menu_items = {
       return { toggle };
     })(),
     // Drought signals from Earth Engine: rain vs normal, vegetation condition, soil wetness (ews-data-layers.js)
-    "Drought & Soil Moisture — new": {
+    "Drought & Soil Moisture": {
       static: withThumbs(ewsDroughtItems),
     },
   },
@@ -2219,6 +2220,11 @@ export const ncop_menu_items = {
         ...withThumbs(ewsHeatItems),
         ...withThumbs(ewsEcmwfItems),
       },
+    },
+    // Pakistan's coast: cyclone fuel, how low the land lies, what defends it (ews-data-layers.js).
+    // Placed next to "Cyclone & Storm Winds" above, which is the layer operators reach for first.
+    "Coastal & Sea": {
+      static: withThumbs(ewsCoastalItems),
     },
     "Meteoblue Forecast": {
       temporal: {
@@ -3689,7 +3695,7 @@ export const ncop_menu_items = {
       toggle: hawanamaToggleItems,
     },
     // Satellite smog sources via Earth Engine: VIIRS fires, Sentinel-5P NO2 and smoke/dust (ews-data-layers.js)
-    "Smog Sources from Satellite — new": {
+    "Smog Sources from Satellite": {
       temporal: withThumbs(ewsSmogItems),
     },
     "Meteoblue Air-Quality Forecast": {

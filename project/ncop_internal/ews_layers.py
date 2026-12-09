@@ -821,6 +821,112 @@ def build_buildings(ee):
     return {"frames": [{"date": None, "tile_url": url, "note": None}], "source": "Google Open Buildings v3 (confidence 0.75 and over)"}
 
 
+# ===================================================================== Pakistan's coast
+# Three layers for the coastal hazards the Decision Board gained on 9 Dec 2026 (see
+# board_coastal.py). All three are cheap: one is a daily global product, two are static.
+#
+# WHY THESE THREE AND NOT A WAVE MAP. The board's rough-seas lane runs on the Open-Meteo
+# Marine point forecast, which is not a raster and cannot be drawn as one; Earth Engine's
+# IFS copy carries no wave band (checked against all 157: there is sea surface height and
+# surface sea-water velocity, but no significant wave height). So the sea state is shown as
+# board entries, and the map answers the three questions the board cannot:
+#   where the sea is warm enough to fuel a cyclone, how low the coast lies, and what
+#   natural defence is left in front of it.
+
+ARABIAN_SEA = [56.0, 5.0, 78.0, 26.5]       # the genesis region plus Pakistan's coastal water
+COAST_STRIP = [60.5, 23.3, 70.0, 26.3]      # Makran coast to the Rann, the only place these layers mean anything
+
+# Sea-surface temperature, deg C. The band edge that matters is 26.5 deg C, the empirical
+# threshold below which tropical cyclones do not form:
+#   Palmen (1948), Geophysica 3, 26: the observed lower limit on genesis temperature
+#   Gray (1968), Mon. Wea. Rev. 96, 669: the same value in the global genesis climatology
+#   Dare & McBride (2011), Mon. Wea. Rev. 139, 3798: 26.5 deg C re-tested against 40 years
+#     of best-track data and supported as a practical threshold
+# NOTE on that last one: Dare & McBride is on hazard_season.py's banned list, and this is
+# NOT it creeping back. It was banned there for being cited as evidence of an ARABIAN SEA
+# SEASON, which it is not; that ban note itself describes it as "a global SST threshold for
+# cyclogenesis", which is exactly and only what it is used for here.
+# It is a rule of thumb, not a wall: some studies use 26 or 27 deg C, and warm water alone
+# cannot make a storm (low wind shear, mid-level moisture and a vorticity seed are needed
+# too). Measured off Pakistan on 6 Dec 2026: 26.91 deg C - above the threshold in midwinter,
+# which is exactly why the board does NOT put a level on this and the map only shows it.
+SST_BOUNDS = [20, 22, 24, 26.5, 28, 29, 30]
+SST_COLORS = ["#2c7bb6", "#74add1", "#c7e3f0", "#fee090", "#fdae61", "#e8513f", "#a50026"]
+SST_LABELS = ["20-22 °C", "22-24", "24-26.5 (too cool for a cyclone to form)",
+              "26.5-28 (warm enough to fuel one)", "28-29", "29-30", "30 °C and above"]
+
+# Land close to sea level - the low-elevation coastal zone, the standard way of measuring
+# who a rising sea and a storm surge can reach:
+#   McGranahan, Balk & Anderson (2007), Environ. Urban. 19, 17: defines the LECZ as land
+#     under 10 m, and is the source of the 10 m convention used worldwide
+#   Hawker et al. (2022), Environ. Res. Lett. 17, 024016: FABDEM, the terrain model used
+#     here - Copernicus DEM with building and forest height removed
+# FABDEM is the right instrument because a SURFACE model counts mangrove canopy and
+# buildings as ground and so hides low land. Over the Indus delta the two were measured
+# within 0.2 of a percentage point of each other (49.4 vs 49.5% under 2 m, 62.1 vs 62.3%
+# under 5 m, 74.2 vs 74.3% under 10 m), because the delta is mostly bare tidal flat and
+# farmland with little to correct - but the terrain model is still the correct one to use.
+# THE SEA HAS TO BE MASKED OUT IN TWO STEPS, and the first one alone is a trap. FABDEM
+# returns a valid 0 m over open ocean rather than no-data, so an elevation test by itself
+# paints the Arabian Sea as "land under 1 m": measured over a box of open sea south of the
+# delta, the JRC record alone left 97.2% of it painted, because JRC maps surface water and
+# simply has no data over 97% of open ocean - unmasking that to "never water" let the sea
+# straight through. MODIS MOD44W is used as the ocean mask because it classifies ocean
+# explicitly: over the same three boxes it reads 100% water on open sea, 0.5% on inland
+# delta farmland, and 27% on tidal flat (which is honest - a tidal flat IS part water).
+# JRC is kept alongside it for creeks and inland water bodies, which it resolves at 30 m
+# against MOD44W's 250 m.
+LECZ_BOUNDS = [0, 1, 2, 5]
+LECZ_COLORS = ["#67000d", "#cb181d", "#fb6a4a", "#fcbba1"]
+LECZ_LABELS = ["Under 1 m above sea level", "1-2 m", "2-5 m", "5-10 m"]
+LECZ_TOP_M = 10
+WATER_OCCURRENCE_PCT = 50       # JRC: water seen in at least half the record is permanent water
+
+
+def build_coastal_sst(ee):
+    """Sea-surface temperature over the Arabian Sea, with the 26.5 °C cyclone line drawn on it."""
+    col = ee.ImageCollection("NOAA/CDR/OISST/V2_1").sort("system:time_start", False)
+    latest = ee.Image(col.first())
+    sst = latest.select("sst").multiply(0.01)            # OISST stores hundredths of a degree
+    img = _classes(ee, sst, SST_BOUNDS).clip(_region(ee, ARABIAN_SEA))
+    url = _tile(img, {"min": 0, "max": len(SST_COLORS) - 1, "palette": SST_COLORS})
+    when = datetime.fromtimestamp(latest.get("system:time_start").getInfo() / 1000, timezone.utc).date()
+    return {"frames": [{"date": when.isoformat(), "tile_url": url, "note": "sea temperature on"}],
+            "source": ("NOAA Optimum Interpolation SST v2.1, 0.25° daily. The 26.5 °C edge is the "
+                       "empirical threshold for tropical cyclone formation (Palmén 1948, Gray 1968, "
+                       "re-tested by Dare & McBride 2011). Warm water is fuel, not a forecast.")}
+
+
+def build_coastal_lowland(ee):
+    """Land within 10 m of sea level along the coast: who a surge or a rising sea can reach."""
+    dem = ee.ImageCollection("projects/sat-io/open-datasets/FABDEM").select("b1").mosaic()
+    ocean = ee.ImageCollection("MODIS/006/MOD44W").first().select("water_mask").unmask(0)
+    inland = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").unmask(0)
+    land = (dem.updateMask(dem.lte(LECZ_TOP_M))
+            .updateMask(ocean.eq(0))                       # the sea, which FABDEM reports as a valid 0 m
+            .updateMask(inland.lt(WATER_OCCURRENCE_PCT)))  # creeks, lakes and permanent river channels
+    img = _classes(ee, land, LECZ_BOUNDS).clip(_region(ee, COAST_STRIP))
+    url = _tile(img, {"min": 0, "max": len(LECZ_COLORS) - 1, "palette": LECZ_COLORS})
+    return {"frames": [{"date": date.today().isoformat(), "tile_url": url, "note": None}],
+            "source": ("FABDEM terrain model, 30 m (Hawker et al. 2022). Sea removed with MODIS MOD44W, "
+                       "creeks and inland water with the JRC Global Surface Water record. Low-elevation "
+                       "coastal zone as defined by McGranahan et al. (2007). Fixed ground height, not a "
+                       "flood forecast: 62% of the Indus delta sits within 5 m of sea level.")}
+
+
+def build_coastal_mangroves(ee):
+    """Mangrove forest along the coast - the delta's own sea defence."""
+    mg = ee.ImageCollection("LANDSAT/MANGROVE_FORESTS").mosaic()
+    img = mg.selfMask().clip(_region(ee, COAST_STRIP))
+    url = _tile(img, {"min": 1, "max": 1, "palette": ["#00703c"]})
+    return {"frames": [{"date": "2000-01-01", "tile_url": url, "note": "as mapped in"}],
+            "source": ("Global mangrove forests, 30 m, year 2000 baseline (Giri et al. 2011, Global Ecol. "
+                       "Biogeogr. 20, 154). 506 km² of it lies in the Indus delta. Mangroves take the "
+                       "force out of a storm surge and hold the shoreline together, so where they have "
+                       "gone the coast behind them is more exposed. This is a 2000 baseline, NOT current "
+                       "extent - a newer survey (Global Mangrove Watch) is not in this Earth Engine copy.")}
+
+
 LAYERS = {
     "heat_index_fc": {"build": build_heat, "temporal": True, "label": "Heat Index Forecast (next 7 days)"},
     # Keeps its original sidebar entry and thumbnail (map-layers.js), so no ews_ thumbnail of its own.
@@ -844,6 +950,9 @@ LAYERS = {
     "rain_vs_normal": {"build": build_rain, "temporal": False, "label": "Rain vs Normal (last 90 days)"},
     "vegetation_cond": {"build": build_vci, "temporal": False, "label": "Vegetation Condition (drought stress)"},
     "open_buildings": {"build": build_buildings, "temporal": False, "label": "Building Footprints (Google)"},
+    "coastal_sst": {"build": build_coastal_sst, "temporal": False, "label": "Sea Temperature & Cyclone Fuel (Arabian Sea)"},
+    "coastal_lowland": {"build": build_coastal_lowland, "temporal": False, "label": "Coast Near Sea Level (within 10 m)"},
+    "coastal_mangroves": {"build": build_coastal_mangroves, "temporal": False, "label": "Mangroves (coastal defence, year 2000)"},
 }
 
 def frame_dir(key):

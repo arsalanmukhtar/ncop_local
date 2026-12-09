@@ -49,7 +49,7 @@ from django.conf import settings
 from django.http import HttpResponseNotModified, JsonResponse
 from django.views import View
 
-from . import board_method
+from . import board_accuracy, board_method
 from . import district_reports as dr
 from . import flood_history as fh
 
@@ -72,10 +72,11 @@ HAZARDS = {
     "fog": "Dense fog", "fire": "Forest and scrub fire danger",
     "flood": "River floods", "glof": "Glacial-lake floods",
     "food": "Food insecurity", "drought": "Drought", "pmd": "PMD warning",
+    "coastal": "Rough seas", "intrusion": "Seawater in the delta",
 }
 # Background lane: slow-changing context shown in the district card, not used to rank
 # districts unless the operator switches it on.
-LANES = {"food": "background", "drought": "background"}
+LANES = {"food": "background", "drought": "background", "intrusion": "background"}
 # Which sources a hazard is actually computed from, so the board can disable the
 # chips whose data is not in yet and leave the rest alone.  Read as "any one of
 # these GROUPS, all of whose sources are ready" - a list of alternatives, each a
@@ -90,15 +91,30 @@ LANES = {"food": "background", "drought": "background"}
 #  - landslide and snow-slide come off ecmwf_total_precip / ecmwf_snowfall's
 #    `area_hazard`, with LHASA-2 as an independent second route for landslide.
 HAZARD_SOURCES = {
-    "rain":      [["ecmwf_total_precip"], ["stations"]],
+    "rain":      [["ecmwf_total_precip"], ["stations"], ["pmd_monsoon"], ["nwfc_obs"]],
     "snow":      [["ecmwf_snowfall"], ["meteoblue"]],
-    "heat":      [["heat_index_fc"]],
-    "cold":      [["ecmwf_temp_2m"]],
+    "heat":      [["heat_index_fc"], ["heat_watch"]],
+    # The day's LOWEST temperature is what a frost decision needs; the day's average is kept as
+    # an alternative so the chip still has a source if the minimum report fails. See
+    # district_reports.MINTEMP for the bands and the literature behind them.
+    #
+    # PMD's own "24h Extreme Low Temperature" (GDFS/TMIN2M) was measured as a third source on
+    # 9 Dec 2026 and REJECTED: the product is floored at zero. Across all 80 steps of the
+    # 00Z run there is not one negative cell in the grid, and the coldest district reads
+    # 0.0-0.3 deg C on days 0-2 while ECMWF puts 21, 20 and 30 districts below freezing on
+    # those same days. Above freezing it tracks ECMWF closely (r = 0.86-0.91, median bias
+    # -0.3 to +0.6 deg C), so it is a real temperature field - it simply cannot express frost,
+    # which is the only thing this lane needed it for. Wiring it in would have created silent
+    # false negatives: a confident "0 deg C, no frost" over a district at -6 deg C.
+    "cold":      [["ecmwf_min_temp"], ["ecmwf_temp_2m"]],
     "wind":      [["ecmwf_cyclone"]],
-    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["meteoblue"]],
+    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["meteoblue"], ["pmd_lightning"]],
     "landslide": [["ecmwf_total_precip"], ["lhasa2"]],
     "avalanche": [["ecmwf_snowfall"]],
-    "air":       [["aq"], ["hawanama_pm25_forecast"], ["meteoblue"]],
+    # "aq_pollutants" is the same snapshot read for ozone, NO2, SO2, CO and PM10 - the EPA
+    # AQI is the highest sub-index across pollutants, not the PM2.5 one. Measured over 92 days:
+    # ozone is the worst pollutant on 25.6% of city-days and changes the EPA category on 11.9%.
+    "air":       [["aq"], ["aq_pollutants"], ["hawanama_pm25_forecast"], ["meteoblue"]],
     "fog":       [["fog_obs"], ["fog_fsi"]],
     "fire":      [["fire_fwi"], ["fire_gfs"]],
     "flood":     [["flood"]],
@@ -106,6 +122,14 @@ HAZARD_SOURCES = {
     "food":      [["food"]],
     "drought":   [["drought"]],
     "pmd":       [["pmd"], ["mb_cap"]],
+    # Pakistan's coast. Rough seas come from the Open-Meteo Marine wave forecast (free, no
+    # key, all eight offshore points in ONE request). Seawater intrusion is read from the
+    # Kotri barrage row NCOP already fetches for the flood lane, so it costs nothing.
+    # Cyclone genesis from sea-surface temperature was measured and NOT wired in: the north
+    # Arabian Sea reads 26.91 deg C in December, already above the ~26.5 deg C genesis
+    # threshold, so an SST level would warn almost every day of the year. See board_coastal.
+    "coastal":   [["sea_state"]],
+    "intrusion": [["intrusion"]],
 }
 # A source in one of these states cannot produce entries yet.  "stale" is NOT
 # here: stale data exists and the board uses it, marking the entry instead.
@@ -116,13 +140,15 @@ MAPPINGS = {
     "rain": ("Daily rain (ECMWF, snow removed), the highest band covering at least 10% of the district: 10-25 mm Watch · 25-50 mm Advisory · 50-100 mm Warning · 100 mm+ Severe. "
              "Three other models are read on the same bands (PMD WRF, Canada's GDPS, NOAA GEFS): each that agrees raises confidence, each showing under 10 mm "
              "lowers it; where ECMWF is quiet but two or more others show Advisory or worse, the lower of their two levels is added with low confidence. "
-             "PMD station rain (observed, last 24 h) counts for today when a station has reported in the last 3 hours"),
+             "PMD station rain (observed, last 24 h) counts for today when a station has reported in the last 3 hours. PMD monsoon warnings, when any are in force, are put on the ladder by their own colour and applied to the province they name. The NWFC station feed adds measured 24-hour rain only for stations the station row does not already carry, and nothing at all while it is serving NCOP's own fallback"),
     "snow": "Daily new snow (ECMWF), the highest band covering at least 10% of the district: 2-5 cm Watch · 5-10 cm Advisory · 10-20 cm Warning · 20 cm+ Severe",
-    "heat": "Afternoon heat index (ECMWF): 27-32 °C Watch · 32-41 Advisory · 41-54 Warning · 54+ Severe (NOAA heat index bands)",
-    "cold": ("Average air temperature over the day (ECMWF 2 m), the coldest band covering at least 10% of the district: "
-             "5 °C or below Watch · 0 or below Advisory · -5 or below Warning · -10 or below Severe. A daily MEAN of 5 °C is "
-             "already a cold day for Pakistan (Lahore's December mean is about 12 °C); at 0 and below, standing water freezes "
-             "all day. This is free air temperature, not a frost forecast for a particular field"),
+    "heat": ("Afternoon heat index (ECMWF): 27-32 °C Watch · 32-41 Advisory · 41-54 Warning · 54+ Severe (NOAA heat index bands). A second opinion comes from the Open-Meteo city heat watch, a different provider, on its own tiers of the current temperature: 36 °C Watch · 40 Advisory · 44 Warning · 48 Severe. Because that is one model's current value and not a station reading, on its own it is held to Advisory at most - the same restraint the board puts on NASA LHASA-2 for landslides"),
+    "cold": ("LOWEST air temperature of the day (ECMWF 2 m minimum), the coldest band covering at least 10% of the "
+             "district: 4 °C or below Watch · 2 or below Advisory · 0 or below Warning · -4 or below Severe. The bands are "
+             "the published freeze classes - light freeze 29-32 °F, moderate 25-28 °F, severe 24 °F and below (NWS/WRCC) - "
+             "with the Watch set at India's cold-wave criterion for the plains. The day's AVERAGE is kept only as a fallback "
+             "source, on its own wider bands, for when the minimum report fails. This is free air temperature, not a frost "
+             "forecast for a particular field: a sheltered hollow freezes before an open one"),
     "wind": "Strongest gust of the day (ECMWF): 62-89 km/h Watch · 89-118 Advisory · 118-150 Warning · 150+ Severe",
     "glof": ("PMD's own alert state at a glacier-lake gauge, read live from PMD's Parameters API: "
              "Warning (state 40-69) Advisory · Pre-alarm (70-89) Warning · Alarm (90+) Severe. Only the gauge "
@@ -134,7 +160,7 @@ MAPPINGS = {
     "storm": ("Thunderstorm fuel (ECMWF most-unstable CAPE, the day's peak) WITH at least 10 mm of rain forecast the same day: "
               "1,000-2,500 J/kg Watch · 2,500-4,000 Advisory · 4,000+ Warning. Never Severe: what makes a thunderstorm "
               "damaging rather than ordinary is deep-layer wind shear, which NCOP does not carry, so the worst case cannot be "
-              "told apart here. CAPE without rain is not reported at all - it is fuel, not a forecast"),
+              "told apart here. CAPE without rain is not reported at all - it is fuel, not a forecast. Observed lightning is the one measurement this lane has: strikes detected inside a district in the last hour give Advisory, ten or more give Warning. Still never Severe - the rain, wind and hail a storm brings are each on their own lane"),
     "landslide": ("NCOP landslide rule (rain over 1-3 days vs the Kashmir Himalaya curve, on slopes that slide easily): possible → Advisory · high chance → Warning. "
                   "NASA LHASA2 nowcast (today) is a second opinion: where it agrees (50%+ probability over at least 10% of the district) confidence goes up, "
                   "where it shows nothing (all under 20%) confidence goes down; on its own it gives Watch (50%+) or Advisory (80%+) at most, low confidence, "
@@ -170,6 +196,23 @@ MAPPINGS = {
              "index measures fire WEATHER: it says the fuel is dry and the air will carry a fire, never that "
              "one will start, and almost every forest fire in Pakistan is human-lit"),
     "pmd": "PMD warning colour covering at least a tenth of the district: blue → Watch · yellow → Advisory · orange → Warning · red → Severe",
+    "coastal": ("Highest wave of the day just offshore (Open-Meteo Marine forecast), on the WMO sea state code "
+                "(WMO-No. 306, Code table 3700): 1.25-2.5 m moderate → Watch · 2.5-4 m rough → Advisory · 4-6 m very "
+                "rough → Warning · over 6 m high → Severe. Rough sea is the threshold that matters for Pakistan's "
+                "fishing fleet, which is mostly small craft. Eight points just offshore each speak for the districts "
+                "they sit off; districts that do not front the sea are not reported. A cyclone out in the Arabian Sea "
+                "lifts these wave heights days before any landfall, which is what this lane is for - NCOP does not "
+                "attempt to detect cyclone formation itself, because sea-surface temperature off Pakistan is above the "
+                "genesis threshold most of the year and would warn of nothing"),
+    "intrusion": ("How much water the Indus is passing to the sea below Kotri barrage, the last barrage above the "
+                  "delta, against the 13,813 cusecs a steady 10 MAF a year would mean: below that → Watch · under "
+                  "5,000 cusecs → Advisory · under 1,000 → Warning · nothing at all → Severe. The requirement is "
+                  "DISPUTED, not settled: published estimates of what the delta needs run from 8.7 MAF a year "
+                  "(the 2005 escapages study) to 35 MAF (IUCN Pakistan), and the 1991 Water Accord recognises a need "
+                  "for minimum escapages without fixing any figure, so 10 MAF is used as a benchmark and named as "
+                  "one. In the dry season, when barrages routinely pass nothing downstream, the level is held at "
+                  "Advisory - the intrusion is real but it is not an emergency of that day. Reported for Thatta, "
+                  "Sujawal and Badin, the delta districts the sea actually reaches"),
 }
 
 _STATE = {"doc": None, "at": 0.0, "building": False, "error": None, "progress": None, "progress_at": 0.0,
@@ -193,13 +236,17 @@ TASKS = [
     ("fire", "Fire danger: Fire Weather Index, spun up on reanalysis"),
     ("watches", "National Flood Watch and Food Security Watch"),
     ("pmd", "PMD district warnings"),
+    ("pmd_layers", "PMD city forecast, heat watch, monsoon warnings, lightning, NWFC stations"),
     ("inbox", "World Natural Disasters alert inbox"),
+    ("coastal", "Coast: offshore wave forecast and the Indus below Kotri"),
     ("situation", "Situation awareness: knock-on effects"),
     ("rank", "Ranking districts, comparing with yesterday"),
 ]
 _TASK_OF = {"_ecmwf": "ecmwf", "_models": "models", "_lhasa2": "lhasa2", "_drought": "drought",
-            "_stations": "stations", "_glof": "glof", "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire",
-            "_watches": "watches", "_pmd": "pmd"}
+            "_stations": "stations", "_glof": "glof", "_glof_and_lakes": "glof",
+            "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire",
+            "_watches": "watches", "_pmd": "pmd",
+            "_pmd_layers": "pmd_layers", "_coastal": "coastal"}
 
 
 def _progress_init():
@@ -326,12 +373,16 @@ def _ecmwf(entries, status):
     _DOCS.clear()
     docs = _DOCS
     for key in ("ecmwf_total_precip", "ecmwf_snowfall", "heat_index_fc", "ecmwf_cyclone", "ecmwf_temp_2m",
-                "ecmwf_cape", "ecmwf_runoff", "ecmwf_soil_moisture", "hawanama_pm25_forecast"):
+                "ecmwf_min_temp", "ecmwf_cape", "ecmwf_runoff", "ecmwf_soil_moisture",
+                "ecmwf_precip_type", "hawanama_pm25_forecast"):
         code, doc = dr.report(key)
         docs[key] = doc if code == 200 else None
         status.append({"id": key, "label": {"ecmwf_total_precip": "ECMWF rain", "ecmwf_snowfall": "ECMWF snow",
                                             "heat_index_fc": "ECMWF heat index", "ecmwf_cyclone": "ECMWF wind",
-                                            "ecmwf_temp_2m": "ECMWF temperature", "ecmwf_cape": "ECMWF thunderstorm fuel",
+                                            "ecmwf_temp_2m": "ECMWF temperature",
+                                            "ecmwf_min_temp": "ECMWF lowest temperature of the day",
+                                            "ecmwf_precip_type": "ECMWF precipitation type",
+                                            "ecmwf_cape": "ECMWF thunderstorm fuel",
                                             "ecmwf_runoff": "ECMWF surface runoff", "ecmwf_soil_moisture": "ECMWF soil wetness",
                                             "hawanama_pm25_forecast": "Hawanama PM2.5 forecast"}[key],
                        "state": "ok" if code == 200 else "preparing" if code == 202 else "unavailable",
@@ -363,9 +414,18 @@ def _ecmwf(entries, status):
                                         "src": "ECMWF IFS", "conf": _conf_forecast(lead), "people": people,
                                         "x": _infra(rec, i) if people is not None else None}))
     for key, code, unit in (("ecmwf_snowfall", "snow", "cm new snow"), ("heat_index_fc", "heat", "°C feels-like (peak)"),
-                            ("ecmwf_cyclone", "wind", "km/h gust (peak)"), ("ecmwf_temp_2m", "cold", "°C average for the day")):
+                            ("ecmwf_cyclone", "wind", "km/h gust (peak)"),
+                            ("ecmwf_min_temp", "cold", "°C at its coldest"),
+                            ("ecmwf_temp_2m", "cold", "°C average for the day")):
         doc = docs[key]
         if not doc:
+            continue
+        # Cold is read from ONE field, not two. The day's minimum is strictly the better one
+        # for frost, so the average is a FALLBACK and is skipped whenever the minimum is there.
+        # Emitting both put two rows on every district - "-1.0 C at its coldest" beside
+        # "+6.2 C average for the day" for the same district and day, which is confusing rather
+        # than corroborating - and grew the payload 47% (832 -> 1225 kB, measured 9 Dec 2026).
+        if key == "ecmwf_temp_2m" and docs.get("ecmwf_min_temp"):
             continue
         frm = doc["spec"].get("exposure_from")
         for fi, f in enumerate(doc["frames"]):
@@ -377,7 +437,10 @@ def _ecmwf(entries, status):
             for i, lvl in enumerate(rec.get("level") or []):
                 if lvl >= 1:
                     people = (rec.get("exposed") or {}).get("population", {}).get(str(i)) if frm is not None and lvl >= frm else None
-                    txt = f"{val[i]:.0f} {unit}" if val[i] is not None else ""
+                    # Cold is the one ladder that crosses zero, where whole degrees cannot say
+                    # which side of freezing a district is on: -0.4 and +0.4 both print as "0".
+                    txt = (f"{val[i]:.{1 if code == 'cold' else 0}f} {unit}"
+                           if val[i] is not None else "")
                     bounds = doc["spec"].get("bounds")
                     if txt and doc["spec"].get("cold") and bounds:
                         # Cold bounds are held negated (see district_reports.TEMP2M), and colder is
@@ -391,6 +454,17 @@ def _ecmwf(entries, status):
                     entries.append((i, {"h": code, "lvl": int(lvl), "day": lead, "v": txt,
                                         "src": "ECMWF IFS", "conf": _conf_forecast(lead), "people": people,
                                         "x": _infra(rec, i) if people is not None else None}))
+    # LAST of the ECMWF work, so the form of the precipitation can be written onto every
+    # rain, snow and cold reading the lane has just made. Annotates only - see board_precip_type.
+    try:
+        from . import board_precip_type as bpt
+        status.append(bpt.row(docs.get("ecmwf_precip_type"),
+                              bpt.annotate(entries, docs.get("ecmwf_precip_type"), _lead)))
+    except Exception:
+        log.warning("decision board: precipitation form failed", exc_info=True)
+        status.append({"id": "precip_form", "label": "What is falling (ECMWF precipitation type)",
+                       "state": "unavailable", "as_of": None,
+                       "detail": "could not be worked out on this build"})
     _storm(entries, docs)
     # Area-wide landslide (rain) and snow-slide (snow) chance: possible -> Advisory (2), high -> Warning (3)
     for key, code in (("ecmwf_total_precip", "landslide"), ("ecmwf_snowfall", "avalanche")):
@@ -511,6 +585,24 @@ def _air(entries, status, hawanama_fc):
                 txt = (f"{c['city']}: forecast PM2.5 {dd.get('pm25', 0):.0f} µg/m³ ({AQ_WORD[lvl]}; likely range AQI {dd.get('lo')}-{dd.get('hi')}; "
                        f"right category {round(hit * 100)}% of the time at this lead in the Watch's backtest)")
                 _keep(best, (i, day), (lvl, hit * (0.7 if stale else 1), txt, "National Air Quality Watch (station-corrected forecast)"))
+        # Pollutants other than PM2.5. The EPA AQI is the HIGHEST sub-index across pollutants,
+        # not the PM2.5 one, and the Watch already works that out - the board simply was not
+        # reading it. Goes through _keep like everything else, so a measured PM2.5 reading at
+        # the same or a higher level still wins. See board_air_pollutants for the measurements.
+        try:
+            from . import board_air_pollutants as bap
+            more, prow = bap.readings(aq, _district_of_point, _lead,
+                                      lambda cat: AQ_LEVEL.get(cat, 0),
+                                      lambda lvl: AQ_WORD[lvl], stale)
+            status.append(prow)
+            for i, e in more:
+                covered.add(i)
+                _keep(best, (i, e["day"]), (e["lvl"], e["conf"], e["v"], e["src"]))
+        except Exception:
+            log.warning("decision board: non-PM2.5 pollutants failed", exc_info=True)
+            status.append({"id": "aq_pollutants", "label": "Pollutants other than PM2.5 (CAMS)",
+                           "state": "unavailable", "as_of": None,
+                           "detail": "could not be worked out on this build"})
         for (i, day), (lvl, conf, txt, src) in best.items():
             entries.append((i, {"h": "air", "lvl": lvl, "day": day, "v": txt, "src": src, "conf": round(conf, 2), "people": None,
                                 "stale": stale}))
@@ -592,6 +684,38 @@ def _lhasa2(entries, status):
 
 
 # ------------------------------------------------------------------ Watches
+def _coastal(entries, status):
+    """Pakistan's coast: the wave forecast just offshore, and the Indus below Kotri.
+
+    Both readers are cheap by design. The marine forecast is one HTTP request for all eight
+    offshore points (free, no key, no quota). The Kotri outflow is already in memory from the
+    flood lane's own fetch, so the intrusion reader costs nothing at all. See board_coastal
+    for the WMO sea state bands, the disputed delta requirement, and what was left out.
+    """
+    from . import board_coastal as bc
+    idx = _name_index()
+
+    def index_of(name):
+        return idx.get(name.strip().lower())
+
+    got, row = bc.sea_state(index_of, _lead)
+    status.append(row)
+    entries.extend(got)
+
+    try:
+        from . import flood_store as fs
+        rows, as_of = fs.live()
+    except Exception as e:                               # noqa: BLE001 - the flood lane reports its own failures
+        status.append({"id": "intrusion", "label": "Sea pushing into the Indus delta (Kotri barrage outflow)",
+                       "state": "unavailable", "as_of": None,
+                       "detail": f"Kotri outflow could not be read: {type(e).__name__}: {str(e)[:100]}"})
+        return
+    got, row = bc.intrusion(index_of, rows, as_of if isinstance(as_of, str) else
+                            (as_of.isoformat() if hasattr(as_of, "isoformat") else None))
+    status.append(row)
+    entries.extend(got)
+
+
 def _name_index():
     R = dr.raster()
     return {m["name"].strip().lower(): i for i, m in enumerate(R["meta"])}
@@ -1419,6 +1543,66 @@ GLOF_LEVEL = {"warning": 2, "prealarm": 3, "alarm": 4}
 GLOF_LABEL = "PMD glacier-lake stations (GLOF, live)"
 
 
+def _gauge_positions():
+    """Where the GLOF gauges stand: the same live network `_glof` raises levels from.
+
+    `pmd_params.stations()` carries coordinates for all 251 gauges, and all 251 place
+    inside a Pakistani district. GCOP's glof-obs relay is the FALLBACK only, never a
+    union, and all of it measured 9 Dec 2026:
+
+      * The relay alone is wrong. It lists 185 gauges and put Ghizer and Shigar on the
+        "no gauge we know of" list while 18 and 15 live gauges stand in them - and while
+        the board was showing a GLOF Warning in Ghizer raised by one of them.
+      * Unioning it in is wrong too. It closes no district the live list leaves open and
+        adds a gauge to no district at all, while inflating the row's count from 248 to
+        414: the two feeds describe the same network with positions that disagree by a
+        median of 371 m, so almost every relay gauge survives the dedupe as a duplicate.
+        179 of its 185 have a live gauge within 1 km; it also carries a test handset
+        ("PhoneClone_ThinkPhone25") 21.8 km from the nearest real gauge.
+
+    So the relay is read only if the live list yields nothing, where a slightly worse gap
+    list still beats losing the row. 251 live gauges dedupe to 248 positions, because a
+    site with several sensors on it is one place a lake can be watched from, not three.
+    """
+    try:
+        from . import pmd_params
+        fc = pmd_params.stations()
+        if (fc or {}).get("features"):
+            return fc
+        log.warning("decision board: live gauge list empty, falling back to the glof-obs relay")
+    except Exception:
+        log.warning("decision board: live gauge positions unavailable, falling back to the relay",
+                    exc_info=True)
+    return _pl_fetch("glof_obs")
+
+
+def _glacier_lakes(entries, status):
+    """Where the glacial lakes are, and which of their districts has no gauge.
+
+    Raises nothing: see board_glacier_lakes for why a truncated 2018-21 survey may not
+    put a number on the hazard ladder. Kept out of the glof source id so the `glof` chip
+    still depends only on the live gauges.
+    """
+    from . import board_glacier_lakes as gl
+    meta = dr.raster()["meta"]
+    name_of = lambda i: (meta[i].get("name") or f"district {i}")
+    # Placing 5000 lake centroids and ~250 gauges costs ~2 s, because each point is a scan of
+    # the district raster. Both feeds are static for a day, so the DERIVED summary is cached
+    # for the same day and the 6 MB of polygons are dropped as soon as it is built.
+    hit = _STATE.get("lakes_derived")
+    if hit and time.time() - hit[0] < PL_TTL["lakes"]:
+        by, summary = hit[1], hit[2]
+    else:
+        by, summary = gl.summarise(_pl_fetch("lakes"), _gauge_positions(), _district_of_point,
+                                   lambda i: meta[i].get("province"))
+        _STATE["lakes_derived"] = (time.time(), by, summary)
+        _STATE.pop("pl:lakes", None)          # the polygons are not needed again
+        _STATE.pop("pl:glof_obs", None)
+    status.append(gl.row(summary, by, name_of))
+    gl.annotate(entries, by, name_of)
+    _STATE["lake_gaps"] = summary
+
+
 def _glof(entries, status):
     """
     Glacial-lake flood gauges, live from PMD's Parameters API.
@@ -1535,6 +1719,110 @@ def _infra(rec, i):
     return out or None
 
 
+# ------------------------------------------------- the rest of the PMD sidebar group
+# Five of the seven PMD layers in the sidebar were not on the board: the ECMWF city
+# forecast, the Open-Meteo heat watch, PMD's monsoon warnings, observed lightning and
+# the NWFC station feed. board_pmd_layers.py says what each is allowed to do and why -
+# in particular why the city forecast never raises a level (same ECMWF run as the
+# district reports) and why the NWFC feed raises nothing while it is serving NCOP's own
+# fallback (measured as a strict subset of the station lane).
+# The NWFC feed is read on a long cycle on purpose: while PMD's own site is behind
+# Cloudflare it contributes no level at all, and each attempt costs ~2.5 s waiting for
+# the challenge. Lightning gets the shortest cycle because an hour-old strike is history.
+PL_TTL = {"heatwave": 600, "city": 1800, "monsoon": 600, "lightning": 180, "nwfc": 1800,
+          # A 2018-21 survey and a fixed station list: once a day is often enough, and only
+          # the derived per-district summary is kept, never the 6 MB of lake polygons.
+          "lakes": 86400, "glof_obs": 86400}
+_PL_LOCAL = {"heatwave": ("views", "HeatwaveMonitoringView", "/get-heatwave-monitoring/"),
+             "city": ("pmd_live", "CityForecastView", "/api/pmd/city-forecast/"),
+             "nwfc": ("pmd_nwfc", "NwfcObservationsView", "/api/pmd/nwfc/observations/")}
+_PL_GCOP = {"monsoon": "/api/pmd/monitor/monsoon/", "lightning": "/api/pmd/monitor/lightning/?hours=1",
+            "lakes": "/api/pmd/monitor/glacier-lakes/", "glof_obs": "/api/pmd/monitor/glof-obs/"}
+# Spelling variants between the feeds and the district grid ("ICT" is Islamabad).
+PROV_ALIAS = {"ict": "islamabad", "islamabad capital territory": "islamabad",
+              "gb": "gilgit baltistan", "ajk": "azad kashmir", "kp": "khyber pakhtunkhwa",
+              "kpk": "khyber pakhtunkhwa", "fata": "khyber pakhtunkhwa"}
+
+
+def _prov_key(name):
+    n = str(name or "").replace("_", " ").strip().lower()
+    return PROV_ALIAS.get(n, n)
+
+
+def _province_districts(name):
+    """District indices of a province named by a PMD feed ([] if it names none we know)."""
+    key = _prov_key(name)
+    if not key:
+        return []
+    return [i for i, m in enumerate(dr.raster()["meta"]) if _prov_key(m.get("province")) == key]
+
+
+def _pl_fetch(which):
+    """One cached read per feed. The local three are called in process, so they share the
+    very caches the map layers fill - a board build adds no upstream traffic of its own."""
+    now = time.time()
+    hit = _STATE.get(f"pl:{which}")
+    if hit and now - hit[0] < PL_TTL[which]:
+        return hit[1]
+    if which in _PL_GCOP:
+        r = requests.get(f"{GCOP}{_PL_GCOP[which]}", timeout=120 if which == "lakes" else 25)
+        r.raise_for_status()
+        data = r.json()
+    else:
+        from django.test import RequestFactory
+        mod, cls, path = _PL_LOCAL[which]
+        view = getattr(__import__(f"{__package__}.{mod}", fromlist=[cls]), cls)
+        resp = view.as_view()(RequestFactory().get(path))
+        if resp.status_code != 200:
+            raise RuntimeError(f"{path}: HTTP {resp.status_code}")
+        data = json.loads(resp.content.decode("utf-8"))
+    _STATE[f"pl:{which}"] = (now, data)
+    return data
+
+
+def _known_station_points():
+    """Coordinates (2 dp) the station lane already counts, so NWFC cannot double-count them."""
+    try:
+        from . import pmd_live
+        out = set()
+        for f in pmd_live.stations().get("features") or []:
+            c = (f.get("geometry") or {}).get("coordinates") or []
+            if len(c) >= 2 and c[0] is not None and c[1] is not None:
+                out.add((round(float(c[0]), 2), round(float(c[1]), 2)))
+        return out
+    except Exception:
+        return set()
+
+
+def _glof_and_lakes(entries, status):
+    """The GLOF task: the live gauges first, then the inventory's view of what they miss."""
+    _glof(entries, status)
+    try:
+        _glacier_lakes(entries, status)
+    except Exception as e:
+        log.warning("decision board: glacier-lake inventory failed", exc_info=True)
+        status.append({"id": "glacier_lakes", "label": "Glacier lake inventory (2018-21 survey)",
+                       "state": "unavailable", "as_of": None,
+                       "detail": f"{type(e).__name__}: {str(e)[:110]}"})
+
+
+def _pmd_layers(entries, status, inbox):
+    from . import board_pmd_layers as pl
+    # Each feed is independent: one being down must not take the other four with it.
+    for fn in (lambda: pl.heat_watch(entries, status, _district_of_point, _pl_fetch),
+               lambda: pl.monsoon(entries, status, inbox, _district_of_point, _province_districts, _pl_fetch),
+               lambda: pl.lightning(entries, status, inbox, _district_of_point, _pl_fetch),
+               lambda: pl.nwfc(entries, status, _district_of_point, _pl_fetch, _known_station_points()),
+               # Last: the city forecast annotates entries the rest of the board has already made.
+               lambda: pl.cities(entries, status, _district_of_point, _pl_fetch)):
+        try:
+            fn()
+        except Exception as e:
+            log.warning("decision board: a PMD sidebar feed failed", exc_info=True)
+            status.append({"id": "pmd_layers", "label": "PMD sidebar feed", "state": "unavailable",
+                           "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:110]}"})
+
+
 # The ECMWF district reports the last _ecmwf() run read, kept so situation.build can compose from
 # them without asking for them again (they are the same objects dr.report already holds in memory).
 _DOCS = {}
@@ -1573,12 +1861,12 @@ def build():
           f"{len(meta)} districts, {len(tot)} exposure layers" if pop is not None
           else "exposure not built yet: people and infrastructure totals are missing", t)
     entries, status, inbox = [], [], []
-    for part in (_ecmwf, _models, _lhasa2, _drought, _stations, _glof, _meteoblue, _fog, _fire,
-                 _watches, _pmd):
+    for part in (_ecmwf, _models, _lhasa2, _drought, _stations, _glof_and_lakes, _meteoblue, _fog,
+                 _fire, _watches, _pmd, _pmd_layers, _coastal):
         tid, t, before = _TASK_OF[part.__name__], time.time(), len(status)
         _task(tid, "run")
         try:
-            part(entries, status, inbox) if part in (_watches, _pmd) else part(entries, status)
+            part(entries, status, inbox) if part in (_watches, _pmd, _pmd_layers) else part(entries, status)
             rows = status[before:]
             _task(tid, _task_state(rows), _task_detail(rows), t)
         except Exception as e:
@@ -1643,7 +1931,8 @@ def build():
            "ladder": LADDER, "colors": LADDER_COLORS, "hazards": HAZARDS, "lanes": LANES, "mappings": MAPPINGS,
            "hazard_sources": HAZARD_SOURCES, "not_ready_states": list(NOT_READY_STATES),
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
-           "method": board_method.catalogue(), "inbox": inbox[:60], "districts": districts,
+           "method": board_method.catalogue(), "accuracy": board_accuracy.report(),
+           "inbox": inbox[:60], "districts": districts,
            "outlook": outlook,
            "prev_day": prev_day, "build_s": round(time.time() - t0, 1),
            "seasons": seasons, "readiness": readiness,

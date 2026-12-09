@@ -346,6 +346,60 @@ export const ewsDroughtItems = {
   }),
 };
 
+// Pakistan's coast (ews_layers.build_coastal_*). Three questions the Decision Board's
+// rough-seas and seawater-intrusion chips cannot answer on their own: where the sea is
+// warm enough to fuel a cyclone, how low the coast lies, and what natural defence is
+// left in front of it. The wave forecast itself is a point product, not a raster, so it
+// stays in the board rather than appearing here.
+export const ewsCoastalItems = {
+  coastal_sst: staticItem("coastal_sst", {
+    label: "Sea Temperature — cyclone fuel (Arabian Sea)",
+    opacity: 0.8,
+    legend: {
+      title: "Sea-surface temperature (°C)",
+      entries: [
+        { swatch: "#2c7bb6", label: "20-22 °C" },
+        { swatch: "#74add1", label: "22-24" },
+        { swatch: "#c7e3f0", label: "24-26.5 — too cool to form a cyclone" },
+        { swatch: "#fee090", label: "26.5-28 — warm enough to fuel one" },
+        { swatch: "#fdae61", label: "28-29" },
+        { swatch: "#e8513f", label: "29-30" },
+        { swatch: "#a50026", label: "30 °C and above" },
+      ],
+      note: "26.5 °C is the empirical threshold below which tropical cyclones do not form. Warm water is fuel, not a forecast.",
+    },
+    information:
+      "How warm the sea is across the Arabian Sea, updated daily. The important line is 26.5 °C: below it a tropical cyclone cannot form, above it the sea can feed one. Warm water on its own is not a warning — a storm also needs light winds high up, moist air in the middle of the atmosphere and a spin to start from — so read this as fuel on the ground, not a forecast. The water off Pakistan is above 26.5 °C for most of the year (26.9 °C on 6 December 2026), which is why NCOP does not put a hazard level on sea temperature. For where a storm's winds are actually expected, use the Cyclone & Storm Winds layer, and for the sea off the coast read the rough-seas rows on the Decision Board. About 3 days behind real time. Data: NOAA Optimum Interpolation SST v2.1 (0.25°) via Google Earth Engine.",
+  }),
+  coastal_lowland: staticItem("coastal_lowland", {
+    label: "Coast Near Sea Level — within 10 m",
+    opacity: 0.8,
+    legend: {
+      title: "Ground height above sea level",
+      entries: [
+        { swatch: "#67000d", label: "Under 1 m" },
+        { swatch: "#cb181d", label: "1-2 m" },
+        { swatch: "#fb6a4a", label: "2-5 m" },
+        { swatch: "#fcbba1", label: "5-10 m" },
+      ],
+      note: "Ground height only. Not a flood map and not a forecast.",
+    },
+    information:
+      "How low Pakistan's coast lies. Darker red is closer to sea level and so easier for a storm surge, a high tide or a rising sea to reach. About 62% of the Indus delta sits within 5 m of sea level and about half of it within 2 m. The Makran coast west of Karachi rises steeply and so barely shows. Rivers, creeks and the sea itself are left blank. This is fixed ground height, NOT a flood forecast: it tells you which land is low, not which land will be wet. Sea level at Karachi has been rising about 1-2 mm a year over the long record and about 3.6 mm a year by satellite, with the ground itself sinking by a similar amount, so low land is slowly becoming lower. Data: FABDEM terrain model 30 m (Hawker et al. 2022, built from Copernicus DEM with buildings and trees removed), permanent water removed using the JRC Global Surface Water record, via Google Earth Engine.",
+  }),
+  coastal_mangroves: staticItem("coastal_mangroves", {
+    label: "Mangroves — coastal defence (year 2000)",
+    opacity: 0.85,
+    legend: {
+      title: "Mangrove forest",
+      entries: [{ swatch: "#00703c", shape: "square", label: "Mangrove forest (mapped in 2000)" }],
+      note: "A year-2000 baseline, not current extent.",
+    },
+    information:
+      "Where mangrove forest grew along Pakistan's coast, as mapped for the year 2000 — about 506 km² of it in the Indus delta, the largest arid-climate mangrove system in the world. Mangroves matter for safety, not just for nature: they take the force out of a storm surge, hold the shoreline together against erosion and shelter the fish nursery that delta fishing depends on. Where they have been cleared, the coast and the villages behind it are more exposed, and salt moves inland more easily. Read this alongside the Coast Near Sea Level layer: low land with mangroves in front of it is better protected than low land without. This is a year-2000 baseline and NOT current extent — a newer survey is not available in NCOP's Earth Engine catalogue, so treat it as where mangroves were, and expect losses since. Data: Global mangrove forests 30 m (Giri et al. 2011) via Google Earth Engine.",
+  }),
+};
+
 export const ewsExposureItems = {
   open_buildings: staticItem("open_buildings", {
     label: "Building Footprints (Google Open Buildings)",

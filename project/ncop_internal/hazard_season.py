@@ -153,6 +153,44 @@ SEASONS = {
                   "Review of tropical cyclones impacting the Western Arabian Sea and Oman, Journal "
                   "of Operational Oceanography (2024), doi:10.1080/1755876X.2024.2444753 - bimodal "
                   "season; about 70% of Arabian Sea cyclones fall in May, June and November"]},
+    # Rough seas off Pakistan's own coast, which is a different question from where
+    # cyclones form in the basin. The cyclone months are carried over from the "cyclone"
+    # entry above and rest on the same two papers. The monsoon months are declared as a
+    # gap rather than dressed up: the southwest monsoon drives the high-wave period off
+    # Makran and Sindh, but no Pakistan-specific wave climatology was found to pin it.
+    "coastal": {
+        "months": (5, 6, 7, 8, 9, 10, 11), "peak": (6, 11), "basis": "peer-reviewed",
+        "why": "Two things lift the sea off Pakistan. Cyclones either side of the monsoon, in "
+               "May-June and October-November, and the southwest monsoon itself, which blows "
+               "steadily up the Arabian Sea from June to September and raises waves along the "
+               "whole coast without any storm being present.",
+        "gap": "The cyclone months are from published work on the Arabian Sea. The monsoon "
+               "months rest on the monsoon wind season rather than on a published wave "
+               "climatology for Pakistan's coast, which was looked for and not found.",
+        "cites": ["Characterizing the Tropical Cyclones Activity over Arabian Sea (1982-2021), "
+                  "Oceans 5(4):48, doi:10.3390/oceans5040048 - May, June, October and November are "
+                  "the active months; no activity in February or April",
+                  "Review of tropical cyclones impacting the Western Arabian Sea and Oman, Journal "
+                  "of Operational Oceanography (2024), doi:10.1080/1755876X.2024.2444753 - bimodal "
+                  "season; about 70% of Arabian Sea cyclones fall in May, June and November"]},
+    # Seawater intrusion is the mirror image of the flood season: it is worst when the river
+    # is lowest. The barrages pass least downstream at the end of the dry season, just before
+    # the monsoon refills the system, which is when the sea reaches furthest up the delta.
+    "intrusion": {
+        "months": (11, 12, 1, 2, 3, 4, 5), "peak": (4, 5), "basis": "official",
+        "why": "Salt water moves up the Indus delta when little or no river water is coming down "
+               "to hold it back. That is the dry season, and it is worst in April and May, at the "
+               "end of the dry season before the monsoon refills the river.",
+        "gap": "The months follow the irrigation year and the recorded pattern of escapages below "
+               "Kotri, not a published study of when intrusion reaches furthest inland. How much "
+               "water the delta actually needs is itself disputed: published estimates run from "
+               "8.7 to 35 MAF a year and the 1991 Water Apportionment Accord fixes no figure.",
+        "cites": ["Final Report of the International Panel of Experts (IPOE) for Review of Studies "
+                  "on Water Escapages Below Kotri Barrage (2005) - records Sindh's position that "
+                  "10 MAF a year is the optimum and reviews the studies that disagree",
+                  "Pakistan Water Apportionment Accord (1991), para 7 - recognises the need for "
+                  "minimum escapages to the sea below Kotri without fixing a quantity, and refers "
+                  "the question to further study"]},
     "snow": {
         "months": (12, 1, 2, 3), "peak": (1, 2), "basis": "both",
         "why": "Winter snow over the northern mountains, carried in by western disturbances, which "
