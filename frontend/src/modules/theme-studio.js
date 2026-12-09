@@ -148,10 +148,10 @@ const P = (id, name, mode, desc, base, extras) => ({
 const PRESETS = [
   P("indus", "Indus Command", "dark", "Deep navy glass with NDMA blue and teal — daily operations and EOC screens.",
     { panel: ["#07111f", "#0b1830"], alpha: [0.74, 0.62], accent: "#46b2ff", accent2: "#2dd4bf", text: "#e8f1fb", muted: "#93a9c4", radius: 14 },
-    { fx: "sweep", fxName: "Radar sweep", mapStyle: "carto/dark-matter" }),
+    { fx: "sweep", fxName: "Radar sweep", mapStyle: "navigation-night-v1" }),
   P("monsoon", "Monsoon Glass", "dark", "Teal-slate glass with a cyan accent — flood and rain season.",
     { panel: ["#061a1f", "#0a252b"], alpha: [0.7, 0.6], accent: "#22b8cc", accent2: "#7dd3a8", text: "#e6f6f5", muted: "#8fb8b6", radius: 18 },
-    { fx: "sheen", fxName: "Rain sheen", mapStyle: "stadia/stamen_satellite" }),
+    { fx: "sheen", fxName: "Rain sheen", mapStyle: "openfreemap/liberty" }),
   P("karakoram", "Karakoram Ice", "dark", "Cool graphite with glacier blue and white — snow, GLOF and landslide watch.",
     { panel: ["#151a21", "#1d242d"], alpha: [0.74, 0.64], accent: "#7cc4f5", accent2: "#e3f2ff", text: "#f1f6fb", muted: "#9fb0c2", radius: 10 },
     { fx: "frost", fxName: "Frost clear", mapStyle: "studio/digital-terrain" }),
@@ -176,13 +176,13 @@ const PRESETS = [
     { fx: "unfurl", fxName: "Unfurl", mapStyle: "outdoors-v12", font: "fraunces" }),
   P("military", "Tactical Ops", "dark", "Olive-black with a faint grid, khaki accent, square corners, monospace capitals — operations rooms.",
     { panel: ["#0f120b", "#161b10"], alpha: [0.86, 0.78], accent: "#c8b98a", accent2: "#8a9a5b", text: "#e3e6d6", muted: "#a3a88f", radius: 2, blend: 0.04 },
-    { fx: "lockon", fxName: "Lock-on brackets", mapStyle: "satellite-v9", font: "tactical", texture: "grid" }),
+    { fx: "lockon", fxName: "Lock-on brackets", mapStyle: "stadia/stamen_satellite", font: "tactical", texture: "grid" }),
   P("cyber", "Neon Grid", "dark", "Near-black violet with neon cyan edges and magenta highlights — night operations and big screens.",
     { panel: ["#0a0612", "#120a1f"], alpha: [0.84, 0.74], accent: "#00e5ff", accent2: "#ff2bd6", text: "#ebe8ff", muted: "#a59fc9", radius: 3, blend: 0.06 },
     { fx: "glitch", fxName: "Glitch in", mapStyle: "studio/neon-glow", font: "chakra", texture: "scan" }),
   P("retro", "Retro Terminal", "dark", "Warm black with cream phosphor text, CRT scanlines and terminal headings — briefings with character.",
     { panel: ["#14110b", "#1b170f"], alpha: [0.9, 0.84], accent: "#d9c58f", accent2: "#8fb3a3", text: "#f0e6c8", muted: "#b4a988", radius: 6, blend: 0.03 },
-    { fx: "crt", fxName: "CRT switch-on", mapStyle: "carto/voyager", font: "vt323", texture: "crt" }),
+    { fx: "crt", fxName: "CRT switch-on", mapStyle: "satellite-v9", font: "vt323", texture: "crt" }),
 ];
 
 const DEFAULTS = [

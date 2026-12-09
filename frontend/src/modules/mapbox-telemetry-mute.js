@@ -202,6 +202,48 @@ function _isGwcVectorTile(resource) {
   }, true);
 })();
 
+(function suppressMapboxStyleNoise() {
+  // Both of these are emitted by Mapbox GL about MAPBOX'S OWN published styles and tiles. There is
+  // nothing in NCOP to fix and no setting to turn them off, and they repeat per tile, which buries
+  // the lines an operator actually needs to see.
+  //
+  //   a) "The `light` root property is deprecated, prefer using `lights` with `flat` light type"
+  //      - streets-v12 and navigation-night-v1 still declare the legacy `light` root in their own
+  //        style JSON. Mapbox warns about its own file.
+  //
+  //   b) "Failed to evaluate expression ... ["get","layer"] evaluated to null but was expected to
+  //      be of type number" - a filter in Mapbox's street style tests `layer` on motorway-bridge
+  //      features, and some vector tiles carry that attribute as null. Mapbox's filter against
+  //      Mapbox's tiles.
+  //
+  // Matched on their exact text so anything else, including a real NCOP style error, still prints.
+  if (typeof console === "undefined") return;
+  if (console.__mapboxStyleNoiseMuted) return;
+  console.__mapboxStyleNoiseMuted = true;
+  const MUTED = [
+    "The `light` root property is deprecated",
+    "The 'light' root property is deprecated",
+    'Failed to evaluate expression',
+  ];
+  const isMuted = (args) => {
+    const first = args && args.length > 0 ? args[0] : "";
+    if (typeof first !== "string") return false;
+    if (first.indexOf("Failed to evaluate expression") !== -1) {
+      // Only the known-benign one: Mapbox's own `layer` filter seeing a null.
+      return first.indexOf('["get","layer"]') !== -1 || first.indexOf('["get", "layer"]') !== -1;
+    }
+    return MUTED.some((m) => first.indexOf(m) !== -1);
+  };
+  for (const level of ["warn", "error", "log"]) {
+    if (!console[level]) continue;
+    const original = console[level].bind(console);
+    console[level] = function (...args) {
+      if (isMuted(args)) return;
+      return original(...args);
+    };
+  }
+})();
+
 (function suppressTailwindCdnWarning() {
   if (typeof console === "undefined" || !console.warn) return;
   if (console.__mapboxSuppressorInstalled) return;

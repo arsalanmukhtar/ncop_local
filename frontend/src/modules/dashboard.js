@@ -466,7 +466,8 @@ class DashboardManager {
         "[NCOP] Initial style failed to load, falling back to streets-v12"
       );
       try {
-        this.#map.setStyle("mapbox://styles/mapbox/streets-v12");
+        // diff: false - a whole-basemap switch, which Mapbox cannot diff across sprites anyway.
+        this.#map.setStyle("mapbox://styles/mapbox/streets-v12", { diff: false });
         setTimeout(() => {
           document
             .querySelectorAll(".basemap-item")
