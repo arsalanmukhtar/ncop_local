@@ -2376,3 +2376,47 @@ class DecisionBoardTehsilsView(View):
         r["ETag"] = etag
         r["Cache-Control"] = "private, max-age=86400"
         return r
+
+
+class DecisionBoardSusceptibilityView(View):
+    """GET /api/decision-board/susceptibility/?district=Swat&day=1 - road susceptibility for
+    one district and one forecast day, for the board's own map.
+
+    READ-ONLY, and on demand. It computes no susceptibility of its own: every class comes
+    from the Snowfall district report's road model (district_reports.ROAD_SPECS and
+    road_impacts), which the board's snow lane already fetches, and from the cached road
+    network whose terrain was sampled from SRTM once. This view only slices those arrays
+    to one district and merges them into lines a map can draw.
+
+    Kept OUT of the board document for the same reason as the tehsil profiles and the
+    meteogram. The national network is 66,737 points; sending every district's lines on a
+    payload that is re-fetched every ten minutes would be megabytes. One district-day is
+    5-20 kB gzipped, and an operator looks at one district at a time, only after turning a
+    layer on.
+    """
+
+    def get(self, request):
+        from . import board_susceptibility as bsu
+
+        name = (request.GET.get("district") or "").strip()
+        if not name:
+            return JsonResponse({"detail": "district is required"}, status=400)
+        try:
+            day = int(request.GET.get("day") or 0)
+        except ValueError:
+            return JsonResponse({"detail": "day must be a whole number"}, status=400)
+        try:
+            state, body = bsu.build(name, day)
+        except Exception as e:                       # noqa: BLE001 - any failure is "not available"
+            log.warning("susceptibility for %s unavailable", name, exc_info=True)
+            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        if state == "unknown":
+            return JsonResponse({"detail": body.get("error") or "unknown district"}, status=404)
+        if state == "preparing":
+            return JsonResponse({"detail": body.get("error") or "preparing", "state": state}, status=202)
+        if state != "ok":
+            return JsonResponse({"detail": body.get("error") or "not available", "state": state}, status=503)
+        r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})
+        # Keyed to the forecast run, which changes twice a day; the module caches the slice too.
+        r["Cache-Control"] = "private, max-age=1800"
+        return r

@@ -33,6 +33,16 @@ const SRC_ID = "decision-board-districts";
 const FILL_ID = "decision-board-fill";
 const LINE_ID = "decision-board-line";
 const LEGEND_ID = "decisionBoardLegend";
+// Road susceptibility: ONE source, three layers on it. Separate from the choropleth
+// above so neither can clear the other, and never added until an operator asks.
+const SUS_SRC = "decision-board-sus";
+const SUS_GROUND_ID = "decision-board-sus-ground";   // static: snow-slide release ground
+const SUS_ROAD_ID = "decision-board-sus-road";       // dynamic: this day's road class
+const SUS_AV_ID = "decision-board-sus-av";           // dynamic: this day's snow-slide advisory
+const SUS_LEGEND_ID = "decisionBoardSusLegend";
+// Which hazards the road layers are about. Snow drives the blockage classes; snow slides
+// drive the advisory. Both read the same Snowfall report, so one fetch serves both.
+const SUS_HAZARDS = { snow: "road", avalanche: "av" };
 const SRC_LAYER = "district_boundary";
 // Read at addSource time, so a host elected earlier in this session is used straight away
 // rather than after a round of failed tiles. See boundary-tiles.js.
@@ -164,6 +174,14 @@ export class DecisionBoardControl {
   #teh = null;                  // tehsil profiles, fetched once on first drill-down
   #tehState = "idle";           // idle | loading | ready | failed
   #tehOpen = new Set();         // districts whose drill-down is expanded
+  // Road susceptibility, one district-day at a time, and only once asked for.
+  #sus = new Map();             // "district|day" -> doc
+  #susState = new Map();        // "district|day" -> "loading" | "failed" | "preparing"
+  #susOn = { road: false, av: false };   // the two toggles, independent, both off by default
+  #susPick = null;              // the stretch last clicked on the map
+  #susClick = null;             // the map handler, so it can be taken off again
+  #susMove = null;
+  #susLeave = null;
 
   constructor(map) {
     this.#map = map;
@@ -561,6 +579,7 @@ export class DecisionBoardControl {
       }
     }
     this.#syncMap();
+    this.#syncSus();
     this.#syncFrame();
   }
 
@@ -790,7 +809,7 @@ export class DecisionBoardControl {
         <span class="db-lvl" style="background:${doc.colors[r.worst]};color:${textOn(doc.colors[r.worst])}">${esc(doc.ladder[r.worst])}</span></div>
       ${d.bbox ? `<button type="button" class="db-btn" data-db-act="zoom" data-name="${esc(d.name)}">Zoom to district</button>` : ""}
       ${rows || `<p class="db-note">Nothing above Normal in this window for the hazards selected.</p>`}
-      ${this.#cardCharts(d, r)}${this.#background(r)}${this.#tehsilBlock(d)}${this.#riskCard(d)}${why}`;
+      ${this.#cardCharts(d, r)}${this.#background(r)}${this.#susBlock(d)}${this.#tehsilBlock(d)}${this.#riskCard(d)}${why}`;
   }
 
   /** The forecast curve behind the chips on a district card, for the hazards actually shown.
@@ -1712,6 +1731,12 @@ export class DecisionBoardControl {
     }
     if (t.dataset.dbAct === "mgplay") { this.#mgPlay = !this.#mgPlay; return this.#draw(); }
     if (t.dataset.dbAct === "chips") { this.#ui.chips = !this.#ui.chips; return this.#draw(); }
+    if (t.dataset.dbAct === "sus") {
+      const k = t.dataset.k;
+      this.#susOn[k] = !this.#susOn[k];
+      this.#susPick = null;
+      return this.#draw();            // the block fetches the district-day if it needs to
+    }
     if (t.dataset.dbAct === "ol-copy") {
       const txt = this.#outlookText();
       const done = (ok) => { t.textContent = ok ? "Copied" : "Copy failed"; setTimeout(() => { t.textContent = "Copy the week"; }, 1600); };
@@ -1745,7 +1770,7 @@ export class DecisionBoardControl {
     const k = e.target?.dataset?.dbUi;
     if (k === "province") { this.#ui.province = e.target.value; this.#draw(); }
     if (k === "map") { this.#ui.mapOn = e.target.checked; this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
-    if (k === "mapday") { this.#ui.mapDay = e.target.value; this.#syncMap(); }
+    if (k === "mapday") { this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
   }
 
   async #brief(fmt, btn) {
@@ -1884,8 +1909,219 @@ export class DecisionBoardControl {
       `<div><i style="background:${k ? doc.colors[k] : "transparent"}"></i>${esc(doc.ladder[k])}<span>${n[k]}</span></div>`).join("")}`;
   }
 
+  // ------------------------------------------------------- road susceptibility
+  // WHAT THIS IS, AND WHAT IT IS NOT
+  // Which stretches of the national road network a district's forecast snow lands on,
+  // and which of them sit under snow-slide release ground carrying a critical new-snow
+  // load. Every class here is computed by the Snowfall district report's own road model
+  // (the same one the report PDF prints) and only sliced to one district by the server -
+  // the browser invents no threshold and no colour of its own.
+  //
+  // It is a screening assessment, never an observation: NCOP has no live road-closure
+  // feed, so "likely closed" is what a forecast snow amount implies for a road, and a
+  // road crossing a susceptible stretch is not a closed road.
+  //
+  // THREE THINGS KEPT APART, because they are not the same question:
+  //   static    the ground (snow-slide release terrain) - dashed, does not move with the weather
+  //   dynamic   this forecast day on that ground - the road class and the advisory
+  //   exposure  what is spatially on the result - kilometres, places, and (labelled as a
+  //             different method) the report's area counts of people and facilities
+  //
+  // Both toggles start OFF and nothing is fetched or drawn until one is turned on.
+
+  /** Which susceptibility toggles this hazard selection makes sense for. */
+  #susKinds() { return Object.keys(SUS_HAZARDS).filter((h) => this.#hzOn(h)); }
+
+  /** The forecast day the road layers are drawn for.
+   *  The map's own day picker where it names one; "worst in window" and the static risk
+   *  map name no single day, and a susceptibility class belongs to one day, so those fall
+   *  back to today and the block says so. */
+  #susDay() {
+    const v = this.#ui.mapDay;
+    return (v === "win" || v === "risk") ? 0 : Math.max(0, Number(v) || 0);
+  }
+
+  #susKey(name, day) { return `${name}|${day}`; }
+
+  #susDoc() {
+    const name = this.#ui.sel;
+    return name ? this.#sus.get(this.#susKey(name, this.#susDay())) : null;
+  }
+
+  /** One district-day, fetched the first time a toggle asks for it and then kept. */
+  async #loadSus(name, day) {
+    const k = this.#susKey(name, day);
+    if (!name || this.#sus.has(k) || this.#susState.get(k) === "loading") return;
+    this.#susState.set(k, "loading");
+    try {
+      const r = await fetch(`${API}susceptibility/?district=${encodeURIComponent(name)}&day=${day}`,
+                            { credentials: "same-origin" });
+      if (r.status === 202) { this.#susState.set(k, "preparing"); }
+      else if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      else { this.#sus.set(k, await r.json()); this.#susState.delete(k); }
+    } catch (e) {
+      console.warn("[decision-board] susceptibility", name, day, e);
+      this.#susState.set(k, "failed");
+    }
+    if (this.#isOpen()) this.#draw();
+  }
+
+  /** The susceptibility block inside the district card.
+   *  Appears only when the operator has picked Snow or Snow slides, and draws nothing
+   *  until they turn a layer on. */
+  #susBlock(d) {
+    const kinds = this.#susKinds();
+    if (!kinds.length || !d) return "";
+    const day = this.#susDay(), k = this.#susKey(d.name, day);
+    const st = this.#susState.get(k), doc = this.#sus.get(k);
+    const on = this.#susOn;
+    const dayTxt = whenTxt(day);
+    const note = (this.#ui.mapDay === "win" || this.#ui.mapDay === "risk")
+      ? ` <small>A blockage class belongs to one day, so this is <b>today</b>; pick a day on the map to move it.</small>` : "";
+    const btn = (kind, label, hint) => `<button type="button" class="db-f ${on[kind] ? "on" : ""}"
+        data-db-act="sus" data-k="${kind}" aria-pressed="${on[kind]}" title="${esc(hint)}">${esc(label)}</button>`;
+    const head = `<div class="db-sushead"><b>Roads — what the snow lands on</b>
+        <small>screening, ${esc(dayTxt)} · GCOP national network, every 500 m</small></div>
+      <div class="db-susacts">
+        ${this.#hzOn("snow") ? btn("road", "Snow on roads", "Draw the national network for this district, coloured by what this day's snow implies for it") : ""}
+        ${this.#hzOn("avalanche") ? btn("av", "Snow-slide screening", "Draw the snow-slide release ground along the road (dashed) and where three days of new snow reach a critical load") : ""}
+      </div>${note ? `<p class="db-note">${note}</p>` : ""}`;
+    if (!on.road && !on.av) return `<div class="db-sus">${head}
+      <p class="db-note">Turn a layer on to draw it. Nothing is fetched or drawn until you do.</p></div>`;
+    if (!doc && !st) this.#loadSus(d.name, day);   // first ask for this district-day
+    if (st === "loading" || (!doc && !st)) return `<div class="db-sus">${head}<p class="db-note">Loading…</p></div>`;
+    if (st === "preparing") return `<div class="db-sus">${head}<p class="db-note">The snowfall forecast is still being built. This fills in by itself.</p></div>`;
+    if (st === "failed" || !doc) return `<div class="db-sus">${head}<p class="db-note">Road susceptibility is not available right now.</p></div>`;
+    const sv = doc.stats;
+    if (!sv || !doc.roads.features.length) return `<div class="db-sus">${head}
+      <p class="db-note">No national highway or motorway runs through ${esc(d.name)}, so none can be rated. Local and district roads are not in the national table — this district can still be cut off.</p></div>`;
+    const cls = (doc.classes || []).filter((c) => c.k > 0 && (sv.by_class.find((b) => b.k === c.k)?.km || 0) > 0)
+      .map((c) => { const km = sv.by_class.find((b) => b.k === c.k)?.km || 0;
+        return `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${esc(num(km))} km</span></div>`; }).join("");
+    const kinds2 = [["km_motorway", "motorway"], ["km_highway", "national highway"]]
+      .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
+    const av = on.av ? `<div class="db-susav"><b>Snow-slide screening</b>
+        <div class="db-susrow"><span>Road under release ground (the ground itself, any weather)</span><b>${esc(num(sv.km_av_ground))} km</b></div>
+        <div class="db-susrow"><span>Three-day new snow at a critical load (${esc(doc.advisory?.[2]?.label || "Warning")})</span><b>${esc(num(sv.km_av_warning))} km</b></div>
+        <div class="db-susrow"><span>…at a load critical only in poor conditions (${esc(doc.advisory?.[1]?.label || "Watch")})</span><b>${esc(num(sv.km_av_watch))} km</b></div></div>` : "";
+    const ar = sv.area || {};
+    const areaBits = [["people", "people"], ["settlements", "settlements"], ["schools", "schools"], ["health", "health centres"], ["airports", "airports"]]
+      .filter(([f]) => ar[f] != null).map(([f, l]) => `<b>${f === "people" ? people(ar[f]) : num(ar[f])}</b> ${l}`).join(" · ");
+    const pick = this.#susPick ? `<div class="db-suspick"><b>${esc(this.#susPick.code || "")} ${esc(this.#susPick.name || "")}</b>
+        ${esc(num(this.#susPick.km))} km · ${esc(this.#susPick.lvl)}${this.#susPick.av > 0 ? ` · snow-slide ${esc(this.#susPick.avl)}` : ""}
+        · highest point ${esc(num(this.#susPick.elev))} m · hillside ${esc(num(this.#susPick.slope))}°
+        ${this.#susPick.avc > 0 ? ` · ${esc(this.#susPick.avcl)}` : ""}</div>` : "";
+    return `<div class="db-sus">${head}
+      <div class="db-susrow"><span>Network in this district</span><b>${esc(num(sv.km_network))} km</b></div>
+      <div class="db-susrow"><span>Potentially susceptible ${esc(dayTxt)}</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      ${kinds2 ? `<div class="db-susrow"><span>Of which</span><b>${kinds2}</b></div>` : ""}
+      ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
+      ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
+      ${av}
+      ${(doc.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${doc.places.map(esc).join(", ")}</p>` : ""}
+      ${areaBits ? `<p class="db-note"><b>In the forecast snow area of this district</b> (a different measurement — the whole district area, not the road): ${areaBits}.</p>` : ""}
+      ${pick}
+      <details class="db-susm"><summary>How this is worked out</summary>
+        ${["static", "dynamic", "exposure", "network"].map((f) => doc.method?.[f] ? `<p><b>${f === "static" ? "The ground (static)" : f === "dynamic" ? "This day (dynamic)" : f === "exposure" ? "Exposure" : "The network"}:</b> ${esc(doc.method[f])}</p>` : "").join("")}
+        <p><b>Limits:</b> ${esc(doc.limits || "")}</p>
+        <ul class="db-suscite">${(doc.sources || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></details>
+      ${doc.run ? `<p class="db-note">ECMWF IFS run ${esc(doc.run)}${doc.date ? ` · forecast for ${esc(doc.date)}` : ""}</p>` : ""}</div>`;
+  }
+
+  /** The road layers on the board's OWN map instance: one source, three layers on it. */
+  #syncSus() {
+    const map = this.#map, on = this.#susOn;
+    if (!map) return;
+    const doc = (on.road || on.av) ? this.#susDoc() : null;
+    if (!doc) { this.#removeSus(); return; }
+    if (!map.isStyleLoaded?.()) { map.once("idle", () => this.#syncSus()); return; }
+    const data = doc.roads;
+    if (!map.getSource(SUS_SRC)) {
+      map.addSource(SUS_SRC, { type: "geojson", data });
+    } else {
+      map.getSource(SUS_SRC).setData(data);
+    }
+    const cls = doc.classes || [];
+    const advc = (doc.advisory || []).map((a) => a.color);
+    const ground = doc.ground || [];
+    if (!map.getLayer(SUS_GROUND_ID)) {
+      // Static first, so it sits under everything: the ground a slide could come from.
+      map.addLayer({ id: SUS_GROUND_ID, type: "line", source: SUS_SRC,
+        filter: [">=", ["coalesce", ["get", "avc"], 0], 2],
+        layout: { "line-cap": "round" },
+        paint: { "line-width": 7, "line-opacity": 0.55, "line-dasharray": [1, 1.4],
+                 "line-color": ["match", ["get", "avc"], 3, ground[3]?.color || "#d7301f", ground[2]?.color || "#f2c12e", "#f2c12e"] } });
+      map.addLayer({ id: SUS_ROAD_ID, type: "line", source: SUS_SRC,
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.4, 13, 5],
+                 "line-color": ["match", ["get", "lv"],
+                                ...cls.flatMap((c) => [c.k, c.color]), cls[0]?.color || "#64748b"] } });
+      map.addLayer({ id: SUS_AV_ID, type: "line", source: SUS_SRC,
+        filter: [">=", ["coalesce", ["get", "av"], 0], 1],
+        layout: { "line-cap": "round" },
+        paint: { "line-width": 3, "line-offset": 4, "line-dasharray": [0.6, 0.8],
+                 "line-color": ["match", ["get", "av"], 2, advc[2] || "#d7301f", advc[1] || "#f2c12e", "#64748b"] } });
+      this.#susClick = (e) => {
+        const f = e.features?.[0];
+        if (!f) return;
+        this.#susPick = f.properties;
+        e.originalEvent?.stopPropagation?.();
+        this.#draw();
+      };
+      this.#susMove = () => { map.getCanvas().style.cursor = "pointer"; };
+      this.#susLeave = () => { map.getCanvas().style.cursor = ""; };
+      for (const id of [SUS_ROAD_ID, SUS_AV_ID]) {
+        map.on("click", id, this.#susClick);
+        map.on("mousemove", id, this.#susMove);
+        map.on("mouseleave", id, this.#susLeave);
+      }
+    }
+    map.setLayoutProperty(SUS_ROAD_ID, "visibility", on.road ? "visible" : "none");
+    map.setLayoutProperty(SUS_AV_ID, "visibility", on.av ? "visible" : "none");
+    map.setLayoutProperty(SUS_GROUND_ID, "visibility", on.av ? "visible" : "none");
+    this.#susLegend(doc);
+  }
+
+  #susLegend(doc) {
+    let el = document.getElementById(SUS_LEGEND_ID);
+    if (!doc) { el?.remove(); return; }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = SUS_LEGEND_ID;
+      el.className = "db-maplegend db-suslegmap";
+      document.getElementById("map")?.appendChild(el);
+    }
+    const sv = doc.stats || {};
+    const road = this.#susOn.road ? (doc.classes || []).map((c) => {
+      const km = (sv.by_class || []).find((b) => b.k === c.k)?.km;
+      return `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${km == null ? "" : `${num(km)} km`}</span></div>`;
+    }).join("") : "";
+    const av = this.#susOn.av ? `<div><i style="background:${(doc.advisory || [])[2]?.color || "#d7301f"}"></i>Snow-slide load reached<span>${esc(num(sv.km_av_warning))} km</span></div>
+      <div><i style="background:${(doc.advisory || [])[1]?.color || "#f2c12e"}"></i>…in poor conditions<span>${esc(num(sv.km_av_watch))} km</span></div>
+      <div><i style="background:${(doc.ground || [])[2]?.color || "#f2c12e"};opacity:.55"></i>Release ground (dashed)<span>${esc(num(sv.km_av_ground))} km</span></div>` : "";
+    el.innerHTML = `<b>Roads — ${esc(doc.district || "")}</b><small>screening · ${esc(whenTxt(doc.day))} · not observed closures</small>${road}${av}`;
+  }
+
+  #removeSus() {
+    const map = this.#map;
+    this.#susLegend(null);
+    this.#susPick = null;
+    if (!map) return;
+    try {
+      for (const id of [SUS_ROAD_ID, SUS_AV_ID]) {
+        if (this.#susClick) map.off("click", id, this.#susClick);
+        if (this.#susMove) map.off("mousemove", id, this.#susMove);
+        if (this.#susLeave) map.off("mouseleave", id, this.#susLeave);
+      }
+      this.#susClick = this.#susMove = this.#susLeave = null;
+      for (const id of [SUS_AV_ID, SUS_ROAD_ID, SUS_GROUND_ID]) if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(SUS_SRC)) map.removeSource(SUS_SRC);
+    } catch { /* style already gone */ }
+  }
+
   #removeMapLayer() {
     const map = this.#map;
+    this.#removeSus();
     this.#legend(null);
     if (!map) return;
     try {

@@ -285,7 +285,22 @@ RAIL_CONTROLS = [
             "point, sustained wind with direction arrows and cloud cover. Where NASA POWER's grid "
             "cell was measured to sit at the district's own elevation, the normal for the time of "
             "year is drawn as a dashed reference line; where it was not, it is dropped and the "
-            "reason is shown."
+            "reason is shown.
+            " When Snow or Snow slides is selected, the district card offers two road layers that "
+            "are OFF until asked for: 'Snow on roads' draws the national highways and motorways "
+            "through that district coloured by what the day's snow implies for them (1 mm w.e. "
+            "slippery, 5 slow and needing chains or 4x4, 10 likely closed on high stretches, 20 "
+            "blocked, on FHWA's impact bands), and 'Snow-slide screening' draws the snow-slide "
+            "release ground along the road as a dashed line plus the stretches where three days of "
+            "new snow reach a critical load (30 mm w.e. on medium or high ground, 10 mm on high - "
+            "EAWS's 30-50 cm and 10-20 cm at the density of fresh snow). The figures beside them "
+            "are the kilometres by class, the motorway and national-highway split, the kilometres "
+            "above 2,000 m, and the places nearest those stretches; the people, schools and health "
+            "centres are the report's separate area count for the whole district and are labelled "
+            "as such. Clicking a stretch names the road, its length, its class, its highest point "
+            "and its hillside slope. It is a screening assessment and never a reported closure: "
+            "NCOP has no live road-closure feed, and only the national network is in the table, so "
+            "a district can show no susceptible road and still be cut off on local roads."
         ),
     },
     {

@@ -906,6 +906,63 @@ CATALOG = [
                        "Mass et al. (2002), BAMS 83(3), 407-430 - why a 5.6 km model is worth "
                        "keeping for terrain-driven precipitation"]},
 
+            {"what": "Which roads the snow lands on, per district (screening)",
+             "data": "The Snowfall district report's own road model, sliced to one district: the "
+                     "GCOP national road table (NHA) - national highways and motorways, 11,363 km - "
+                     "sampled every 500 m into 66,737 points, each carrying terrain sampled once "
+                     "from SRTM 90 m through Earth Engine (height, the mean hillside slope within "
+                     "300 m, hollowness, and snow-slide release ground), together with ECMWF IFS "
+                     "daily snowfall read at each point from its own 0.25 deg cell.",
+             "refresh": "Nothing is computed for this. The classes are already in the Snowfall "
+                        "report that the board's snow lane fetches anyway, and the terrain is "
+                        "cached with the network on disk, so no Earth Engine call is made at "
+                        "request time. One district-day is sliced on demand when an operator turns "
+                        "the layer on - measured 0-21 ms and 5-20 kB gzipped per district, 6-65 map "
+                        "features. Both layers come from ONE fetch and ONE map source.",
+             "formula": "The road class is ECMWF's new snow in water equivalent at the road point: "
+                        "1 mm slippery, 5 slow (chains or 4x4 needed), 10 likely closed on high "
+                        "stretches, 20 blocked, on FHWA's snowfall-rate impact bands; stretches "
+                        "above 2,000 m at slow or worse are counted separately because NHA closes "
+                        "passes first. The snow-slide screen needs BOTH release ground - at least a "
+                        "fifth of the land within 1 km sloping 25-50 deg, with ground reaching "
+                        "2,500 m in that kilometre, scored on slope (peaking 30-45 deg), height, "
+                        "aspect and hollowness and split low / medium / high on natural breaks - "
+                        "AND a critical new-snow load over three days: 30 mm w.e. on ground rated "
+                        "medium or high, or 10 mm where it is rated high, which is EAWS/Varsom's "
+                        "30-50 cm and 10-20 cm at the ~100 kg/m3 density of fresh snow (Judson & "
+                        "Doesken 2000). New snow alone is never enough and steep ground alone is "
+                        "never enough. Consecutive points of the same road at the same class are "
+                        "merged into one line, and a line is never drawn across a gap in the "
+                        "sampling.",
+             "limits": "A SCREENING assessment, not an observation and not a closure. NCOP carries "
+                       "no live road-closure feed, so every class is what a forecast amount implies "
+                       "for a road: a road crossing a susceptible stretch is not a closed road, and "
+                       "the wording says 'potentially susceptible' and 'likely' throughout. The "
+                       "snow-slide layer says where to look first, never that an avalanche will "
+                       "run - NCOP holds no inventory of past avalanche paths to validate it "
+                       "against, and a terrain screen without one identifies release ground, not "
+                       "runout onto a specific kilometre of road. Snow is read at the road point "
+                       "from a 25 km forecast cell, which cannot tell one valley from the next. "
+                       "Only the national network is in the table, so a district can show no "
+                       "susceptible road and still be cut off on its local roads. The ground "
+                       "(static), the day (dynamic) and what is spatially on it (exposure) are "
+                       "reported as three separate quantities and never added together; the "
+                       "people, schools and health centres shown beside the kilometres are the "
+                       "report's AREA counts for the whole district, a different measurement, and "
+                       "are labelled so.",
+             "cites": ["FHWA Road Weather Management Program - How do weather events impact roads? "
+                       "(speed and capacity loss by snowfall rate)",
+                       "EAWS - avalanche problem 'new snow': critical load commonly 30-50 cm, and "
+                       "10-20 cm in unfavourable conditions; slab release on 30-45 deg slopes",
+                       "Judson & Doesken (2000), BAMS 81(7), 1577-1587 - the ~100 kg/m3 fresh-snow "
+                       "density behind the water-equivalent to new-snow-depth conversion",
+                       "Schweizer, Jamieson & Schneebeli (2003), Reviews of Geophysics 41(4):1016 - "
+                       "snow avalanche formation and release slope angles",
+                       "McClung & Schaerer (2006), The Avalanche Handbook, 3rd ed. - release zones, "
+                       "track and runout",
+                       "WMO-No. 1150 (2015), Guidelines on Multi-hazard Impact-based Forecast and "
+                       "Warning Services - hazard, exposure and vulnerability stay separate"]},
+
             {"what": "The six-centre meteogram, one district at a time",
              "data": "ECMWF IFS, NOAA GFS, DWD ICON, Environment Canada GEM, UK Met Office and JMA "
                      "GSM at the district centroid: the past seven days and the next eight, for "

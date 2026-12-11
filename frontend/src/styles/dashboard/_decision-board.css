@@ -1152,3 +1152,40 @@
 .decision-board[data-db-w="narrow"] .db-mgdirs em { font-size: 7px; }
 .decision-board[data-db-w="narrow"] .db-mgdet svg { height: 40px; }
 .decision-board[data-db-w="wide"] .db-mgdet svg { height: 54px; }
+
+/* ------------------------------------------------------- road susceptibility
+   The block inside a district card, and its own map legend. Theme variables only,
+   except the class swatches, which are hazard data colours set inline from the
+   server's own palette and are never themed. */
+.decision-board .db-sus { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border-light); }
+.decision-board .db-sushead { display: flex; flex-direction: column; gap: 1px; margin-bottom: 5px; }
+.decision-board .db-sushead b { font-size: 12px; }
+.decision-board .db-sushead small { color: var(--text-muted); font-size: 10.5px; }
+.decision-board .db-susacts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+.decision-board .db-susrow {
+    display: flex; align-items: baseline; gap: 8px;
+    font-size: 11.5px; padding: 2px 0;
+    border-bottom: 1px dotted var(--border-light);
+}
+.decision-board .db-susrow > span { color: var(--text-secondary); }
+.decision-board .db-susrow > b { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.decision-board .db-susrow small { color: var(--text-muted); font-weight: 400; }
+.decision-board .db-suslegend { margin: 6px 0 4px; display: grid; gap: 2px; }
+.decision-board .db-suslegend div { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.decision-board .db-suslegend i { width: 14px; height: 4px; border-radius: 2px; flex: none; }
+.decision-board .db-suslegend span { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.decision-board .db-susav { margin: 6px 0 2px; }
+.decision-board .db-susav > b { font-size: 11.5px; display: block; margin-bottom: 2px; }
+.decision-board .db-suspick {
+    margin: 6px 0 2px; padding: 5px 7px; font-size: 11.5px; line-height: 1.5;
+    background: var(--bg-elevated, rgba(127, 127, 127, .09));
+    border-left: 3px solid var(--ndma-blue); border-radius: 0 4px 4px 0;
+}
+.decision-board .db-susm { margin-top: 4px; }
+.decision-board .db-susm > summary { cursor: pointer; font-size: 11px; color: var(--ndma-blue); }
+.decision-board .db-susm p { font-size: 11px; color: var(--text-secondary); margin: 4px 0; }
+.decision-board .db-suscite { font-size: 10.5px; color: var(--text-muted); padding-left: 16px; margin: 4px 0 0; }
+.decision-board .db-suscite li { margin-bottom: 2px; word-break: break-word; }
+/* The road legend sits above the board's district legend, which keeps its own corner. */
+.db-maplegend.db-suslegmap { bottom: auto; top: 12px; }
+.db-maplegend.db-suslegmap i { height: 4px; border-radius: 2px; }
