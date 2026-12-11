@@ -545,13 +545,24 @@ class BoardLaneTests(TestCase):
         heli = _var_doc("helicity", self.today, [0] * self.n)
         self.assertEqual(self.db._mb_storm(entries, {"helicity": heli, "cape": {}}), 0)
 
-    def test_snow_that_meteoblue_does_not_see_as_snow_lowers_confidence(self):
+    def test_snow_that_meteoblue_does_not_see_as_snow_costs_nothing(self):
+        """This test used to assert the opposite, and the measurement is why it changed.
+
+        Meteoblue's tile-read snow band was measured on 11 Dec 2026 over 489 district-days:
+        0 agreements against 36 misses, a detection rate of 0.0%, while ECMWF crossed the
+        same 2 cm threshold under the same area rule on 7.4% of them. The branch therefore
+        fired on every snow entry in range and took 15% off all of them without ever
+        carrying information - and contradicted PMD WRF and all five other centres in the
+        same sentence once board_snow_models started asking the same question properly.
+        A check with zero detection is not evidence against snow.
+        """
         entries = [(0, {"h": "snow", "lvl": 2, "day": 0, "conf": 0.80, "src": "ECMWF IFS", "v": "x"})]
-        self.db._mb_snow(entries, _var_doc("snow", self.today, [0] * self.n))
+        touched, quiet = self.db._mb_snow(entries, _var_doc("snow", self.today, [0] * self.n))
         e = entries[0][1]
-        self.assertLess(e["conf"], 0.80)
-        self.assertIn("may fall as rain rather than snow", e["note"])
+        self.assertEqual(e["conf"], 0.80)
+        self.assertIsNone(e.get("note"))
         self.assertEqual(e["lvl"], 2)
+        self.assertEqual((touched, quiet), (0, 1), "it is still counted and still reported")
 
     def test_snow_that_meteoblue_confirms_raises_confidence(self):
         entries = [(0, {"h": "snow", "lvl": 2, "day": 0, "conf": 0.80, "src": "ECMWF IFS", "v": "x"})]

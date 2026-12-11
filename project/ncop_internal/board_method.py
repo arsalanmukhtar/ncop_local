@@ -738,6 +738,252 @@ CATALOG = [
         ],
     },
     {
+        "group": "Does a second model agree?",
+        "note": "Until December 2026 rain was cross-checked against four other models while cold, "
+                "heat and wind rested on ECMWF IFS alone - and wind had never been scored at all. "
+                "Three more models now read them - NOAA GFS board-wide, PMD's own WRF and NOAA "
+                "GEFS on the temperature lanes - and a six-centre meteogram is available for "
+                "any one district. Snow was the last weather lane with no real second model, "
+                "because the four models on the rain lane are compared on TOTAL precipitation and "
+                "\"rain or snow as water agrees\" is not the statement \"it will snow\"; snow now "
+                "has one for its FORM and one for WHETHER IT SNOWS AT ALL, and a measured refusal "
+                "for how much. None can set a level: two models agreeing is not an "
+                "observation. What they can do is say how settled a forecast is, which is the "
+                "standard use of ensemble spread (WMO-No. 1091, 2012) and the reason more than one "
+                "centre is worth carrying at all (Hagedorn, Doblas-Reyes & Palmer 2005, Tellus A "
+                "57(3) 219-233; Park, Buizza & Leutbecher 2008, QJRMS 134(637) 2029-2050, on "
+                "TIGGE; Bougeault et al. 2010, BAMS 91(8) 1059-1072).",
+        "rows": [
+            {"what": "NOAA GFS as the board-wide second model",
+             "data": "NOAA GFS 0.25 deg through Earth Engine (NOAA/GFS0P25), read by NCOP's own "
+                     "district machinery: lowest temperature, heat index, strongest gust, mean "
+                     "temperature and total precipitation, eight days ahead",
+             "refresh": "Each board build, from whichever GFS run already reaches day 8 (steps run "
+                        "hourly to +120 h and three-hourly to +384 h). It costs no external quota.",
+             "formula": "The point of reading it this way is comparability. GFS is graded on the SAME "
+                        "bands, by the SAME area rule - the worst band covering at least a tenth of "
+                        "the district - and for heat by the SAME Rothfusz regression as ECMWF. Where "
+                        "the two agree on the band, confidence rises 8%; within one band, 4%; where "
+                        "GFS sees nothing at all and NCOP is at Advisory or worse, it falls 12%. It "
+                        "never changes a level and never raises a hazard of its own.",
+             "limits": "GFS publishes no snowfall band and no CAPE band in this collection, so snow "
+                       "and thunderstorms get no second opinion here and the board says so rather "
+                       "than deriving one. Total precipitation is NOT compared with the board's rain "
+                       "lane, because that lane has the snow taken out and GFS has no snow field to "
+                       "subtract - on 10 December 2026 that difference was 10.4 mm in Skardu, all of "
+                       "it snow.",
+             "cites": ["NOAA Global Forecast System 0.25 deg, via Google Earth Engine "
+                       "(NOAA/GFS0P25)",
+                       "Rothfusz (1990), NWS Technical Attachment SR 90-23 - the heat index "
+                       "regression both models are read through"]},
+
+            {"what": "How often the second model actually agrees",
+             "data": "GFS 00Z against the same day's IFS run over 1,304 district-days (163 "
+                     "districts, 8 days), measured 10 December 2026",
+             "refresh": "Measured once and published; re-measure when either model changes.",
+             "formula": "Agreement is reported CONDITIONED on at least one of the two models being "
+                        "above Normal, because unconditional agreement over a dry Pakistan says "
+                        "almost nothing - the same trap that once scored this board's rain at "
+                        "99.97%. Conditional agreement on the same band: lowest temperature 52.6% "
+                        "(90.2% within one band) · mean temperature 78.0% · heat index 68.8% · "
+                        "gusts 9.4% (93.8% within one band) · rain 38.8%.",
+             "limits": "Two findings carry real weight. GUSTS: when either model raises a gale the "
+                       "two pick the same band 9.4% of the time, with a correlation of 0.557 - a "
+                       "wind level on this board is almost always one model's opinion, which is now "
+                       "a published number where the Accuracy tab said 'unscored'. COLD: the "
+                       "correlation is 0.986 but GFS runs +2.47 degC WARMER on the night minimum, "
+                       "and ECMWF already has a measured warm bias of +0.26 to +0.76 degC against "
+                       "reanalysis - so GFS under-calls frost by more. The cold lane is therefore "
+                       "deliberately asymmetric: a warmer, quieter GFS barely moves confidence, "
+                       "while a GFS colder than ECMWF counts for more than a match. Treating the "
+                       "two directions alike would have quietly talked the board out of frost "
+                       "warnings.",
+             "cites": ["Wilks (2019), Statistical Methods in the Atmospheric Sciences, 4th ed., "
+                       "ch. 9 - the verification method",
+                       "Jolliffe & Stephenson (2012), Forecast Verification, 2nd ed. - why a rate "
+                       "without its base rate is uninterpretable"]},
+
+            {"what": "PMD WRF and NOAA GEFS on the temperature lanes",
+             "data": "PMD Monitor's WRFPRS 2 m temperature (about 5.6 km, hourly, roughly three "
+                     "days) and the per-district GEFS ensemble-mean temperatures NCOP already "
+                     "computes for the Weather Report (0.25-0.5 deg, out to 25 days)",
+             "refresh": "WRF once an hour, from the newest run, cached per run on disk; its warped "
+                        "GeoTIFFs are the same files the sidebar's 2m Temperature layer renders, so "
+                        "a step either one has fetched is free to the other. GEFS costs one "
+                        "dictionary read - measured: its district list is the SAME 163 districts in "
+                        "the SAME order as the board's.",
+             "formula": "For each UTC day WRF's hourly frames are reduced per pixel to that day's "
+                        "minimum and mean, then read onto the board's own district raster and put on "
+                        "the board's own thresholds. Each model contributes ONE term to confidence, "
+                        "added the way the rain consensus already adds them (+0.08 for the same "
+                        "band, +0.04 within one, -0.12 for seeing nothing), so three models agreeing "
+                        "counts for more than one. Cold is asymmetric by measurement, per model: a "
+                        "model measured to run warm on frost gets only -0.04 for being quiet and "
+                        "+0.12 for being colder than ECMWF anyway, because that pushes against its "
+                        "own bias; a model with no measured warm bias gets neither discount.",
+             "limits": "Measured 11 Dec 2026 against the same day's IFS run, both sides read as the "
+                       "district MEAN on NCOP's bands - these two publish a mean, not a grid the "
+                       "area rule can be re-run over, so their figures are not directly comparable "
+                       "with the GFS rows. On the lowest temperature WRF picked the same band 54.3% "
+                       "of the time when either model was above Normal (89.7% within one) over 326 "
+                       "district-days, at a bias of only +0.35 degC - the one model here that does "
+                       "NOT run warm on frost, where GFS is +2.47 and GEFS +2.85. That is what a "
+                       "5.6 km grid buys: it resolves the valley floors a 25 km grid averages "
+                       "together with the ridges above them, and cold air pools on valley floors. "
+                       "WRF reaches only two full days: a day needs 20 of its 24 hours before it is "
+                       "reported at all, because taking the minimum from 00-06 UTC alone - the "
+                       "hours around a Pakistani sunrise, which looked like enough - measured "
+                       "+2.35 degC too warm on 11 Dec and up to +6.1 degC too warm in one district. "
+                       "GEFS is an ensemble MEAN, which flattens extremes, and the run it was "
+                       "measured against was itself 10 days old; a run more than two days old is "
+                       "shown in the Sources tab and not used. NOT integrated, measured and "
+                       "rejected: the 24-hour Extreme Low and High Temperature layers (GDFS TMIN2M "
+                       "and TMAX2M) published 13 and 17 frames over nine days at irregular hours "
+                       "with NO frames at all for 14 or 15 December, and do not state the 24-hour "
+                       "window they apply to. They are good map layers and a bad daily series.",
+             "cites": ["PMD Monitor model service (WRFPRS), Pakistan Meteorological Department",
+                       "Mass et al. (2002), BAMS 83(3), 407-430 - what a finer grid does and does "
+                       "not buy a forecast",
+                       "Hagedorn, Doblas-Reyes & Palmer (2005), Tellus A 57(3), 219-233 - why a "
+                       "multi-model set beats its best single member"]},
+
+            {"what": "A second model for snow: is it snow, and does anyone else expect it",
+             "data": "PMD Monitor's WRFPRS 3-hourly precipitation (HOURTPE) sorted by its own "
+                     "hourly 2 m temperature on the same ~5.6 km grid; and the daily snowfall "
+                     "every one of ECMWF, NOAA GFS, DWD ICON, Environment Canada GEM, UK Met "
+                     "Office and JMA publishes for each district centre",
+             "refresh": "WRF once an hour per run, cached on disk; the warped GeoTIFFs are shared "
+                        "with the sidebar's 3h Precipitation and 2m Temperature layers, so each "
+                        "warms the other's cache - measured 7.4 s for three full days on a warm "
+                        "cache and 0.011 s from the cached document. The six centres are ONE "
+                        "request for all 163 districts, 1.5 s and about 150 kB, cached three hours.",
+             "formula": "Each 3-hour block of WRF precipitation is split into snow and rain by the "
+                        "share of ITS OWN three hours at or below 1.0 degC (Jennings et al. 2018), "
+                        "rather than switched on or off by a daily mean - a day averaging 3 degC "
+                        "can still snow before dawn, and in these valleys it does. WRFPRS publishes "
+                        "a frame every hour but each is a ROLLING three-hour total, so only the "
+                        "eight blocks ending 03, 06 ... 00 UTC tile a day; VERIFIED against the "
+                        "24-hour total for 12 Dec 2026 at a bias of 0.000 mm and r 1.0000 (summing "
+                        "all 24 hourly frames instead would treble the day's rainfall). A day is "
+                        "dropped unless all eight blocks are present. Confidence then takes one "
+                        "ADDED term per check, on the same scale as the other lanes: +0.08 where "
+                        "WRF agrees the precipitation falls as snow, -0.12 where WRF has the same "
+                        "precipitation falling as rain, +0.08 where two or more of the five other "
+                        "centres also expect snow (+0.04 more where four or five do), and -0.12 "
+                        "where none of them does.",
+             "limits": "It never sets a level, never changes a number and never adds an entry, and "
+                       "each of those refusals was measured. Measured 11 Dec 2026: the FORM is the "
+                       "strongest agreement anywhere on this board - WRF's share of the day's "
+                       "precipitation falling as snow matched ECMWF's at r 0.928 over 29 "
+                       "district-days where both had at least 1 mm, offset +4.9 percentage points, "
+                       "and the two agreed on whether the day was MOSTLY snow 96.6% of the time. "
+                       "WHETHER IT SNOWS AT ALL also holds: over 1,141 district-days, two or more "
+                       "of the five other centres agreed on 61.5% of the days ECMWF had snow and "
+                       "on 1.1% of the days it did not, a 56-fold separation; per centre, detection "
+                       "ran 27-63% and false alarms 4-30%, UKMO strongest and GFS driest. HOW MUCH "
+                       "SNOW is refused: where both models have snow the amounts barely correlate "
+                       "at all - r 0.164 GFS, 0.162 ICON, 0.164 GEM, -0.014 UKMO, 0.024 JMA on "
+                       "21-49 district-days each, and PMD WRF's own snow amount is no better "
+                       "(19.6% same band, r 0.323) because it inherits WRF's disagreement with "
+                       "ECMWF about the total precipitation underneath it. GDPS snow failed the "
+                       "same test earlier at r 0.15-0.40. Five independent centres and two "
+                       "Pakistan-specific models failing together is the answer, not a small "
+                       "sample. The five centres are read at the district CENTROID, a point, while "
+                       "the board's level is the worst band over a tenth of the district's AREA - "
+                       "which is the other reason they are only ever asked the yes/no question. "
+                       "CORRECTED here: Meteoblue's tile-read snow band used to answer the form "
+                       "question on its own and take 15% off the confidence of every snow entry it "
+                       "saw, and it had never been measured. It was measured: 0 agreements against "
+                       "36 misses over 489 district-days, a detection rate of 0.0%, while ECMWF "
+                       "crossed the same 2 cm threshold under the same area rule on 7.4% of them. "
+                       "That penalty is gone and Meteoblue may now only agree, never object.",
+             "cites": ["Jennings, Winchell, Livneh & Molotch (2018), Nature Communications 9:1148 - "
+                       "the Northern-Hemisphere rain-snow air-temperature threshold, median 1.0 degC",
+                       "PMD Monitor model service (WRFPRS HOURTPE and TEM), Pakistan Meteorological "
+                       "Department",
+                       "WMO-No. 1091 (2012), Guidelines on Ensemble Prediction Systems and "
+                       "Forecasting - reading the share of centres that agree as a probability",
+                       "Mass et al. (2002), BAMS 83(3), 407-430 - why a 5.6 km model is worth "
+                       "keeping for terrain-driven precipitation"]},
+
+            {"what": "The six-centre meteogram, one district at a time",
+             "data": "ECMWF IFS, NOAA GFS, DWD ICON, Environment Canada GEM, UK Met Office and JMA "
+                     "GSM at the district centroid: the past seven days and the next eight, for "
+                     "lowest and highest temperature, total precipitation, new snow, gusts and "
+                     "CAPE; plus, from ECMWF alone, the chance of precipitation, how many hours it "
+                     "falls for, humidity (daily average and afternoon low), dew point, strongest "
+                     "sustained wind, the wind's dominant direction and cloud cover",
+             "refresh": "On request, for the district an operator has opened, cached three hours. "
+                        "Measured 11 Dec 2026 at about 9.6 kB and 2.2-2.9 s for the whole page. The "
+                        "detail quantities are one extra request to ONE centre (1.6 kB, 0.6 s): "
+                        "asking six centres for them would have multiplied the cost of the page for "
+                        "no extra reading, because they are texture, not a model comparison.",
+             "formula": "Six lines on one shared axis, ECMWF solid and the others dotted, over a "
+                        "filled band between the highest and lowest centre each day - the band IS "
+                        "the spread, which is what the page is for, and six crossing lines are not. "
+                        "Chance of snow is the share of those same six centres forecasting at least "
+                        "0.1 cm that day, which is how a probability is made from a set of models at "
+                        "all, and it costs nothing extra because the snow series are already "
+                        "loaded; the dashed line beside it is the share whose day sits at or below "
+                        "the 1.0 degC rain-snow threshold of Jennings et al. (2018), which is why a "
+                        "day can carry precipitation and no snow. The "
+                        "reported spread is the gap between the highest and lowest centre on a "
+                        "TYPICAL day (the median), not the widest day, so it can be compared with "
+                        "the measured sampling floor below; the widest day is quoted beside it.",
+             "limits": "This is a POINT at the district centroid, while the board's own levels are an "
+                       "area rule. Running ECMWF through both samplings measured that gap over 1,304 "
+                       "district-days: 2.12 degC on the night minimum - as wide as a whole cold band "
+                       "- 3.01 degC on daily maximum, 8.00 km/h on gusts, 0.54 mm on rain and 0.26 "
+                       "on snow. A spread smaller than that is sampling, not disagreement, and the "
+                       "panel only flags real disagreement. Fetching this for all 163 districts was "
+                       "measured at about 12,500 units against a free daily allowance of 10,000 - a "
+                       "single refresh would exhaust the day, and it answered 429 when tried - which "
+                       "is why it is per district and why the board-wide tier uses GFS instead. The "
+                       "days before today are each centre's own ANALYSIS, not a gauge reading. Fresh "
+                       "snow in centimetres is read on NCOP's millimetres-of-water bands, which "
+                       "holds because fresh snow is about a tenth the density of water (measured: "
+                       "bias -0.08, MAE 0.26). CAPE is the weakest panel: NCOP grades most-unstable "
+                       "CAPE and the point service does not publish which CAPE it serves, measured "
+                       "-72 J/kg apart, about a quarter of the first band.",
+             "cites": ["Open-Meteo multi-model forecast API (CC BY 4.0), api.open-meteo.com",
+                       "WMO-No. 1091 (2012), Guidelines on Ensemble Prediction Systems and "
+                       "Forecasting - reading spread as uncertainty, and its limits",
+                       "Jennings, Winchell, Livneh & Molotch (2018), Nature Communications 9, 1148 - "
+                       "the rain-snow temperature threshold, near 1.0 degC in the mean and varying "
+                       "by several degrees between regions"]},
+
+            {"what": "The normal for the time of year (NASA POWER)",
+             "data": "NASA POWER monthly climatology at the district centroid: mean temperature, "
+                     "precipitation, humidity and 10 m wind speed, from MERRA-2 over January 2001 "
+                     "to December 2025",
+             "refresh": "Once per district per month of cache (a 25-year normal does not change), "
+                        "measured at 2.0 kB and 1.0-1.5 s.",
+             "formula": "Drawn as a long-dashed reference line on the panels it was measured on, so "
+                        "an operator can see whether the week ahead is unusual at all - the "
+                        "anomaly-against-normal framing every national service uses. POWER serves "
+                        "OBSERVED and reanalysed meteorology and is never read as a forecast.",
+             "limits": "MERRA-2 runs on a 0.5 x 0.625 degree grid, so one cell averages a valley "
+                       "together with the ridges above it. Measured 11 Dec 2026, POWER's own DAILY "
+                       "temperature against ECMWF's analysis for the same ten days at the same "
+                       "points: Karachi +1.6, Lahore +2.0, Multan +1.4 and Quetta +0.4 degC - but "
+                       "Gilgit -16.6, Chitral -18.3, Skardu -13.6 and Murree +8.1 degC. The error "
+                       "runs BOTH ways and height alone does not predict it: Quetta at 1,658 m is "
+                       "fine while Chitral at 1,498 m is 18 degC out. So every district is checked "
+                       "against what the centres on its own page analysed for the past week, and a "
+                       "cell more than 5 degC away is dropped with the reason shown rather than "
+                       "drawn - a wrong normal is worse than none. POWER's T2M_MAX and T2M_MIN are "
+                       "deliberately not requested: they came back as 29.63 and 1.30 degC for a "
+                       "Lahore December and 50.61 and -1.17 for the year, which are the extremes of "
+                       "the record and not the mean daily maximum and minimum, and POWER's own "
+                       "longname does not say which it is.",
+             "cites": ["NASA POWER climatology API (MERRA-2), power.larc.nasa.gov - free, no key",
+                       "Gelaro et al. (2017), J. Climate 30(14), 5419-5454 - MERRA-2, including "
+                       "its resolution and what that means over complex terrain",
+                       "WMO-No. 1203 (2017), Guidelines on the Calculation of Climate Normals - "
+                       "reading a forecast against a normal"]},
+        ],
+    },
+    {
         "group": "Pakistan's coast",
         "note": "Pakistan has about 1,050 km of coastline and the Karachi divisions alone hold "
                 "roughly 24 million people, but until December 2026 the board watched no coastal "

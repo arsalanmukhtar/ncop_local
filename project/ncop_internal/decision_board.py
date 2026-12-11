@@ -227,6 +227,8 @@ TASKS = [
     ("grid", "District grid, population and exposure"),
     ("ecmwf", "ECMWF IFS district reports: rain, snow, heat, wind, ice"),
     ("models", "Cross-check models: PMD WRF, GDPS, NOAA GEFS, Meteoblue"),
+    ("second_model", "More models for cold, heat and wind (NOAA GFS, PMD WRF, NOAA GEFS)"),
+    ("snow_model", "A second model for snow: is it snow, and does anyone else expect it"),
     ("lhasa2", "NASA LHASA-2 landslide nowcast"),
     ("drought", "Drought and soil moisture"),
     ("stations", "PMD weather stations: SYNOP, METAR, flood AWS"),
@@ -239,10 +241,11 @@ TASKS = [
     ("pmd_layers", "PMD city forecast, heat watch, monsoon warnings, lightning, NWFC stations"),
     ("inbox", "World Natural Disasters alert inbox"),
     ("coastal", "Coast: offshore wave forecast and the Indus below Kotri"),
+    ("mhvra", "District risk profile (MHVRA)"),
     ("situation", "Situation awareness: knock-on effects"),
     ("rank", "Ranking districts, comparing with yesterday"),
 ]
-_TASK_OF = {"_ecmwf": "ecmwf", "_models": "models", "_lhasa2": "lhasa2", "_drought": "drought",
+_TASK_OF = {"_ecmwf": "ecmwf", "_second_model": "second_model", "_snow_model": "snow_model", "_models": "models", "_lhasa2": "lhasa2", "_drought": "drought",
             "_stations": "stations", "_glof": "glof", "_glof_and_lakes": "glof",
             "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire",
             "_watches": "watches", "_pmd": "pmd",
@@ -271,19 +274,35 @@ STATE_WORD = {"ok": "up to date", "stale": "stale", "preparing": "still being pr
 
 
 def _task_state(rows):
-    """A task is only 'done' when every source it brought back is up to date."""
-    states = {r.get("state") for r in rows}
-    if "unavailable" in states:
+    """done when every source is up to date, fail only when NOTHING usable came back.
+
+    A task bundles several sources - the ECMWF one alone carries eleven. Marking the whole
+    task failed because one of them is down put a cross against eleven sources when ten were
+    fine, which reads as a crash the board did not have. A partial result is a warning that
+    names what is missing; a cross now means the task genuinely brought back nothing. Hard
+    failures (the part itself raising) are still marked "fail" directly by build().
+    """
+    states = [r.get("state") for r in rows]
+    if not states:
+        return "done"
+    if all(st == "unavailable" for st in states):
         return "fail"
-    return "warn" if ("stale" in states or "preparing" in states or "check" in states) else "done"
+    return "warn" if any(st != "ok" for st in states) else "done"
 
 
 def _task_detail(rows):
-    """Name each source that is not up to date, WITH its state: a task shown as failed has to say
-    which of its sources is down, or the mark reads as a crash the board did not have."""
+    """Say how much of the task came back, then name what did not and why.
+
+    A task shown as anything but done has to say which of its sources is missing, or the
+    mark is unreadable.
+    """
     bad = [f"{r.get('label')} ({STATE_WORD.get(r.get('state'), r.get('state'))})"
            for r in rows if r.get("state") != "ok"]
-    return "; ".join(bad) or None
+    if not bad:
+        return None
+    ok = len(rows) - len(bad)
+    head = f"{ok} of {len(rows)} ready" if ok and len(rows) > 1 else ""
+    return "; ".join([head] + bad) if head else "; ".join(bad)
 
 
 def progress():
@@ -369,6 +388,26 @@ def _storm(entries, docs):
                                 "people": None, "x": None}))
 
 
+def _rain_only(total_mm, snow_mm, total_level):
+    """(rain in mm, its level) once the snow has been taken out of the total precipitation.
+
+    Snow is its own hazard, so the rain lane never counts it twice. Where the fall is mostly
+    rain the district keeps total precipitation's AREA-based level, which is the honest one;
+    where a fifth or more of it is snow that level belongs to the snow, so the rain level is
+    read off the rain-only district average instead. _series charts the same rule, so the
+    rain curve and the rain chip cannot disagree.
+    """
+    s = snow_mm or 0
+    rain = max(0.0, total_mm - s)
+    bounds = dr.RAIN["bounds"]
+    mostly_rain = s < 0.2 * total_mm
+    level = total_level if mostly_rain else int(np.searchsorted(bounds, rain, side="right"))
+    return rain, level, mostly_rain
+
+
+_PT_STATE = {"state": None}      # the precipitation-type report's own code, for its form row
+
+
 def _ecmwf(entries, status):
     _DOCS.clear()
     docs = _DOCS
@@ -377,6 +416,9 @@ def _ecmwf(entries, status):
                 "ecmwf_precip_type", "hawanama_pm25_forecast"):
         code, doc = dr.report(key)
         docs[key] = doc if code == 200 else None
+        if key == "ecmwf_precip_type":
+            # 202 means the report is still being built, which is not the same as broken.
+            _PT_STATE["state"] = "ok" if code == 200 else "preparing" if code == 202 else "unavailable"
         status.append({"id": key, "label": {"ecmwf_total_precip": "ECMWF rain", "ecmwf_snowfall": "ECMWF snow",
                                             "heat_index_fc": "ECMWF heat index", "ecmwf_cyclone": "ECMWF wind",
                                             "ecmwf_temp_2m": "ECMWF temperature",
@@ -403,14 +445,11 @@ def _ecmwf(entries, status):
                 if mean is None:
                     continue
                 s = (sm[i] or 0) if sm else 0
-                rain = max(0.0, mean - s)
-                # Rain only: the area-based level of total precipitation when it is mostly rain;
-                # otherwise the level of the rain-only district average (snow is its own hazard).
-                level = lvl if s < 0.2 * mean else int(np.searchsorted(rain_bounds, rain, side="right"))
+                rain, level, mostly_rain = _rain_only(mean, s, lvl)
                 if level >= 1:
-                    people = (rec.get("exposed") or {}).get("population", {}).get(str(i)) if level >= rain_from and s < 0.2 * mean else None
+                    people = (rec.get("exposed") or {}).get("population", {}).get(str(i)) if level >= rain_from and mostly_rain else None
                     entries.append((i, {"h": "rain", "lvl": level, "day": lead, "v": (_area_note(f"{rain:.0f} mm rain on average", level, rain_bounds, " mm")
-                                              if s < 0.2 * mean and rain < rain_bounds[level - 1] else f"{rain:.0f} mm rain (district average)"),
+                                              if mostly_rain and rain < rain_bounds[level - 1] else f"{rain:.0f} mm rain (district average)"),
                                         "src": "ECMWF IFS", "conf": _conf_forecast(lead), "people": people,
                                         "x": _infra(rec, i) if people is not None else None}))
     for key, code, unit in (("ecmwf_snowfall", "snow", "cm new snow"), ("heat_index_fc", "heat", "°C feels-like (peak)"),
@@ -459,7 +498,8 @@ def _ecmwf(entries, status):
     try:
         from . import board_precip_type as bpt
         status.append(bpt.row(docs.get("ecmwf_precip_type"),
-                              bpt.annotate(entries, docs.get("ecmwf_precip_type"), _lead)))
+                              bpt.annotate(entries, docs.get("ecmwf_precip_type"), _lead),
+                              state=_PT_STATE.get("state")))
     except Exception:
         log.warning("decision board: precipitation form failed", exc_info=True)
         status.append({"id": "precip_form", "label": "What is falling (ECMWF precipitation type)",
@@ -1059,6 +1099,45 @@ def _models(entries, status):
                         _note(e, f"GEFS daily maximum {tx:.0f} °C agrees (PMD heatwave level for the plains: {HEAT_AGREE_TMAX_C} °C)")
 
 
+def _second_model(entries, status):
+    """Three more models on the lanes that had one: cold, heat and wind.
+
+    NOAA GFS is read through NCOP's own district machinery (district_reports.build_gfs), so it
+    is graded on the same area rule, the same thresholds and the same heat-index regression as
+    ECMWF. PMD WRF (about 5.6 km, two days) and NOAA GEFS (out to 25 days) join it on the cold
+    lane through board_temp_models, banded on the same thresholds.
+
+    Each model gets one term in the confidence, added the way the rain consensus already adds
+    them, so three models agreeing counts for more than one. They explain themselves and never
+    set a level. The agreement figures they quote were measured, conditioned on something
+    actually happening - see board_models.
+    """
+    from . import board_models as bmo
+
+    bmo.second_opinion(entries, status, _today(), _note)
+
+
+def _snow_model(entries, status):
+    """A second model for snow - on the two questions the models agree on, and not the third.
+
+    Snow was the last weather lane with no second model at all, because the four cross-check
+    models on the rain lane are compared on TOTAL precipitation: "rain or snow as water
+    agrees" is not the statement "it will snow". Two checks were measured and kept:
+
+      * the FORM, from PMD WRF's own rain/snow split (3-hourly precipitation sorted by
+        hourly 2 m temperature at the Jennings et al. 2018 threshold) - which agreed with
+        ECMWF's split at r 0.928, the strongest agreement on this board;
+      * WHETHER IT SNOWS AT ALL, from the five other centres at the district centres - two
+        or more agree on 61.5% of the days ECMWF has snow and 1.1% of the days it does not.
+
+    The snow AMOUNT was measured across all five centres and PMD WRF and refused: see
+    board_snow_models.MEASURED["amount"]. Nothing here sets a level or adds an entry.
+    """
+    from . import board_snow_models as bsm
+
+    bsm.second_opinion(entries, status, _today(), _note)
+
+
 # ------------------------------------------------------------------ Meteoblue (warnings, storms, air, past outlook)
 # Meteoblue reaches the board by four separate routes, and the budget is the reason they are
 # kept separate rather than bundled:
@@ -1167,14 +1246,19 @@ def _mb_snow(entries, snow):
     """
     Meteoblue's snowfall amount against the board's ECMWF snow entries.
 
+    ONE-DIRECTIONAL, and measured: Meteoblue may now agree that snow is falling but may no
+    longer be counted against it. Over 489 district-days on 11 Dec 2026 its tile-read snow
+    band never reached level 1 at all (0 hits, 36 misses, detection 0.0%) while ECMWF crossed
+    the same 2 cm threshold under the same area rule on 7.4% of them. See the b == 0 branch.
+
     This is not the same check as the rain consensus above. That one compares TOTAL
     precipitation - rain and snow together, as water - so two models can agree on it
     exactly while disagreeing about whether anything falls as snow. Phase is what decides
     whether a road closes or merely gets wet, so it is worth asking separately.
     """
     if not snow.get("dates"):
-        return 0
-    touched = 0
+        return 0, 0
+    touched = quiet = 0
     for i, e in entries:
         if e["h"] != "snow" or e.get("src") != "ECMWF IFS":
             continue
@@ -1186,11 +1270,24 @@ def _mb_snow(entries, snow):
         if b >= max(1, e["lvl"] - 1):
             e["conf"] = round(min(0.95, e["conf"] * 1.08), 2)
             _note(e, f"Meteoblue agrees it falls as snow: {MB_SNOW_TXT[b]} of new snow over a tenth of the district")
+            touched += 1
         elif b == 0:
-            e["conf"] = round(max(0.3, e["conf"] * 0.85), 2)
-            _note(e, "Meteoblue shows almost no new snow here, so the precipitation may fall as rain rather than snow")
-        touched += 1
-    return touched
+            # Deliberately silent, and this is a measured decision rather than caution.
+            # This branch used to read "Meteoblue shows almost no new snow here, so the
+            # precipitation may fall as rain rather than snow" and take 15% off the
+            # confidence. MEASURED 11 Dec 2026 over 489 district-days: Meteoblue's
+            # tile-read snow band never once reached level 1 - 0 hits against 36 misses,
+            # a probability of detection of 0.0% - while ECMWF crossed the SAME 2 cm
+            # threshold under the SAME 10%-of-area rule on 7.4% of district-days. So the
+            # branch fired on every snow entry in range and subtracted confidence from all
+            # of them without ever carrying information, and it contradicted PMD WRF and
+            # all five other centres when they agreed snow was falling (board_snow_models).
+            # A check with zero detection is not evidence against snow. The agreement
+            # branch above is kept: if Meteoblue ever does raise a snow band, that is a
+            # real second opinion. Re-measure in a heavy snow week before restoring any
+            # penalty - this week's national maximum was 12.4 cm at a point.
+            quiet += 1
+    return touched, quiet
 
 
 def _mb_air(entries, air):
@@ -1269,8 +1366,10 @@ def _meteoblue(entries, status):
         bought.append(f"storm support failed: {type(e).__name__}")
     try:
         if want_snow:
-            n = _mb_snow(entries, mbb.variable("snow"))
-            bought.append(f"snow phase checked on {n} snow entr{'y' if n == 1 else 'ies'}")
+            n, quiet = _mb_snow(entries, mbb.variable("snow"))
+            bought.append(f"snow phase: Meteoblue agrees on {n} snow entr{'y' if n == 1 else 'ies'}"
+                          + (f", and shows no snow band on {quiet} (measured at 0% detection over 489 "
+                             f"district-days, so it is recorded and not counted against them)" if quiet else ""))
         else:
             bought.append("no snow entries in range, so no snowfall tiles were bought")
     except mb.Refused as e:
@@ -1676,6 +1775,185 @@ def _glof(entries, status):
             "people": None}))
 
 
+# ------------------------------------------------------------------ daily numbers per district
+# The board's entries carry a LEVEL and a sentence. A chart needs the number behind them, so
+# the same ECMWF district reports the levels come from are read a second time into a compact
+# per-district daily series. Nothing extra is fetched: _DOCS already holds these reports.
+#
+# The chart bands are deliberately the SAME bounds the board grades on (district_reports.RAIN,
+# SNOW, HEAT, MINTEMP, WIND), so a reader cannot see one threshold on the chart and a different
+# one in the chip. Those bounds carry their own literature at the point of definition.
+#
+# Only hazards with a real measured quantity get a series. Air, fog, flood, glacial lakes, food,
+# drought and the PMD lane are levels from other people's products or from categorical rules;
+# inventing a curve for them would be drawing a number nobody measured.
+# (name, report key, chart label, the hazard it belongs to). The unit, the bands and the band
+# colours are all taken from the report's OWN spec in district_reports, never retyped here, so
+# a chart cannot drift from the chip it sits next to.
+SERIES = [
+    ("rain",  "ecmwf_total_precip", "Rain",                    "rain"),
+    ("snow",  "ecmwf_snowfall",     "New snow",                "snow"),
+    ("heat",  "heat_index_fc",      "Heat index (feels like)", "heat"),
+    ("tmin",  "ecmwf_min_temp",     "Lowest temperature",      "cold"),
+    ("tmean", "ecmwf_temp_2m",      "Average temperature",     None),
+    ("wind",  "ecmwf_cyclone",      "Strongest gust",          "wind"),
+    ("cape",  "ecmwf_cape",         "Thunderstorm fuel",       "storm"),
+]
+SERIES_DAYS = 8
+
+
+# The one series whose band is NOT the hazard's level, and so the one place the charts'
+# usual promise does not hold. Every other chart colours a bar with the level the board
+# actually assigned. CAPE cannot: the thunderstorm lane requires instability AND at least
+# 10 mm of rain the same day, and is capped below Severe because NCOP carries no deep-layer
+# wind shear - so a district can sit in the "Strong" fuel band with no storm raised at all.
+# Rather than drop the panel (storm would then be the only weather hazard with a single
+# infographic) or colour it a lie, the chart carries this sentence.
+_CAUTION = {"cape": ("The colours here are bands of FUEL, not the thunderstorm level. The board "
+                     "raises a storm only where this instability meets at least 10 mm of rain "
+                     "the same day, and never above Warning, because what makes a storm damaging "
+                     "rather than ordinary is deep-layer wind shear, which NCOP does not carry. "
+                     "A coloured bar with no storm chip beside it means the fuel was there and "
+                     "the rain was not.")}
+
+
+# Which series have a second model behind them, and which board_models quantity to ask for.
+#
+# Two deliberate absences. SNOW, because GFS publishes no snowfall band at all, so there is
+# nothing to draw and the chart says so rather than drawing ECMWF twice. And RAIN, which is
+# the subtler one: the board's rain series has the snow taken OUT of the total, while GFS
+# offers only total precipitation and has no snow field to subtract. On 10 Dec 2026 that put
+# Skardu's rain chart at 0.0 mm for ECMWF beside 9.1 mm for GFS on the same day - the whole
+# difference being 10.4 mm of snow that ECMWF had correctly moved to the snow lane. Two
+# curves of different quantities on one axis is worse than one curve, so rain keeps its own
+# four-model consensus (_models) and gets no second line here.
+# Which series may carry a second model's curve at all. The NAMES are not listed here any
+# more: cold and average temperature now carry up to three models, and the chart reads the
+# names off the curves themselves (series[name]["o"][*]["m"]), so a single name published
+# beside the series would go stale the moment a model was added or went quiet.
+_SECOND_OF = {"tmin": True, "tmean": True, "heat": True, "wind": True}
+_SECOND_KEY = {"tmin": "cold", "tmean": "temp", "heat": "heat", "wind": "wind"}
+
+
+def _model_agreement():
+    """The measured second-model agreement table, for the Accuracy tab. Never raises."""
+    try:
+        from . import board_models as bmo
+
+        return bmo.report()
+    except Exception as e:                              # noqa: BLE001 - a missing table is not a board failure
+        log.warning("decision board: model agreement unavailable: %s", e)
+        return None
+
+
+def _series_meta(name, key, label, hazard):
+    """One chart's unit, bands, colours and wording, taken from the report's own spec.
+
+    The one thing that is not passed straight through is a cold band. district_reports holds
+    cold bounds NEGATED, because it reads the level off the negated value (frame_record), so
+    MINTEMP's [-4, 0, 2, 4] means "+4 degC or below is a cold night, -4 degC or below is severe
+    frost". Published raw, a chart would draw its dashed lines at the wrong temperatures and
+    band +1 degC as Frost. They are turned back into real temperatures here, once.
+    """
+    sp = dr.ECMWF[key]
+    cold = bool(sp.get("cold"))
+    bounds = sp.get("bounds") or []
+    return {"k": name, "label": label, "h": hazard,
+            "unit": sp["unit"],
+            "bounds": [-b for b in bounds] if cold else list(bounds),
+            "colors": sp["colors"], "labels": sp["labels"],
+            "cold": cold, "stat": "max" if sp.get("value") == "max" else "mean",
+            "what": sp.get("what"), "second": bool(_SECOND_OF.get(name)),
+            "caution": _CAUTION.get(name)}
+
+
+def _series(districts):
+    """Attach a daily number series per district, and return the days they are indexed on.
+
+    Returns [] when the ECMWF reports are not in yet, in which case no district gets a series
+    and the charts say so rather than drawing an empty axis.
+    """
+    tp = _DOCS.get("ecmwf_total_precip")
+    if not tp:
+        return []
+    days, idx = [], []
+    for fi, f in enumerate(tp.get("frames") or []):
+        lead = _lead(f["date"])
+        if lead is None or lead < 0 or lead >= SERIES_DAYS:
+            continue
+        days.append(f["date"])
+        idx.append(fi)
+    if not days:
+        return []
+
+    def column(key, field):
+        """key -> list of per-district lists, one slot per day in `days` (None where missing)."""
+        doc = _DOCS.get(key)
+        if not doc:
+            return None
+        if field == "value":
+            # The SAME statistic the chip quotes: heat and gusts are reported on the district's
+            # hottest / windiest cell ("value": "max" in the spec), everything else on the mean.
+            field = "max" if (doc.get("spec") or {}).get("value") == "max" else "mean"
+        by_date = {f["date"]: doc["records"][i].get(field)
+                   for i, f in enumerate(doc.get("frames") or [])
+                   if i < len(doc.get("records") or [])}
+        return [by_date.get(d) for d in days]
+
+    from . import board_models as bmo
+
+    gfs_docs = bmo._docs()
+    # The extra temperature models' columns, fetched once for the whole build rather than once
+    # per district - 163 districts x 7 series would otherwise re-read the same dictionaries.
+    extra_cols = bmo.chart_columns()
+    cols = {name: column(key, "value") for name, key, _l, _h in SERIES}
+    # The level is NOT a band of the number above it. district_reports sets a district's level to
+    # the highest band covering at least 10% of its AREA (frame_record), so a district whose mean
+    # is mild can still be at Severe frost on its high ground. Re-banding the mean disagreed with
+    # the chip on 281 of 625 day/hazard pairs (measured 10 Dec 2026), so the chart carries the
+    # board's own daily level and colours the bars with it. The number is the reading; the colour
+    # is the level; neither is derived from the other, and both come from the same record.
+    lvls = {name: column(key, "level") for name, key, _l, _h in SERIES}
+    snow_col = cols.get("snow")
+    n = len(districts)
+    for name, key, _l, _h in SERIES:
+        col, lcol = cols.get(name), lvls.get(name)
+        if col is None:
+            continue
+        for d in districts:
+            i = d["i"]
+            vals, levels = [], []
+            for k, means in enumerate(col):
+                v = means[i] if means is not None and i < len(means) else None
+                lv = (lcol[k] or [None])[i] if (lcol is not None and lcol[k] is not None
+                                                and i < len(lcol[k])) else None
+                if v is not None and name == "rain":
+                    # The rain lane's own rule, shared rather than copied: take the snow out of
+                    # the total, and keep total precipitation's area level only where the fall
+                    # is mostly rain. Without this the rain curve read a band higher than the
+                    # rain chip in the snow districts - Hattian, Swat, Mansehra and two more,
+                    # 5 of 625 pairs, measured 10 Dec 2026.
+                    sm = snow_col[k] if snow_col is not None else None
+                    snow_mm = (sm[i] or 0) if sm is not None and i < len(sm) else 0
+                    v, rl, _mr = _rain_only(v, snow_mm, lv if lv is not None and lv >= 0 else 0)
+                    lv = rl if lv is not None and lv >= 0 else None
+                vals.append(None if v is None else round(float(v), 1))
+                levels.append(None if lv is None or lv < 0 else int(lv))
+            if any(v is not None for v in vals):
+                row = {"v": vals, "l": levels}
+                # Every second model's curve on the same axis, so a chart shows the models
+                # rather than one of them. They are the same quantity read on the same bands,
+                # which is the only reason they can share an axis at all. Empty where no other
+                # model publishes the field - nothing here has a snowfall or a CAPE band.
+                other = bmo.envelope(_SECOND_KEY.get(name), i, days, gfs_docs, extra_cols)
+                if other:
+                    row["o"] = other
+                d.setdefault("series", {})[name] = row
+    with_any = sum(1 for d in districts if d.get("series"))
+    log.info("decision board: daily series for %d of %d districts over %d days", with_any, n, len(days))
+    return days
+
+
 # ------------------------------------------------------------------ district risk profile (MHVRA, static)
 def _risk(districts, status):
     from . import mhvra
@@ -1861,8 +2139,8 @@ def build():
           f"{len(meta)} districts, {len(tot)} exposure layers" if pop is not None
           else "exposure not built yet: people and infrastructure totals are missing", t)
     entries, status, inbox = [], [], []
-    for part in (_ecmwf, _models, _lhasa2, _drought, _stations, _glof_and_lakes, _meteoblue, _fog,
-                 _fire, _watches, _pmd, _pmd_layers, _coastal):
+    for part in (_ecmwf, _models, _second_model, _snow_model, _lhasa2, _drought, _stations, _glof_and_lakes,
+                 _meteoblue, _fog, _fire, _watches, _pmd, _pmd_layers, _coastal):
         tid, t, before = _TASK_OF[part.__name__], time.time(), len(status)
         _task(tid, "run")
         try:
@@ -1891,6 +2169,20 @@ def build():
         hz = sorted(by.get(i, []), key=lambda e: (-e["lvl"], e["day"] if e["day"] is not None else 99))
         districts.append({"i": i, "name": m["name"], "province": prov, "bbox": m.get("bbox"),
                           "population": int(round(float(pop[i]))) if pop is not None else None, "hazards": hz})
+    # The static district risk profile. This was defined and never called, which left every
+    # district without a "risk" key: the MHVRA map view had nothing to colour and the risk
+    # card never opened, although mhvra.districts() had a profile for all 163 districts.
+    series_days = _series(districts)
+    t = time.time()
+    _task("mhvra", "run")
+    before = len(status)
+    try:
+        _risk(districts, status)
+        _task("mhvra", _task_state(status[before:]), _task_detail(status[before:])
+              or f"{sum(1 for d in districts if d.get('risk'))} districts profiled", t)
+    except Exception as e:
+        _task("mhvra", "fail", f"{type(e).__name__}: {e}", t)
+        log.warning("decision board: risk profile failed", exc_info=True)
     t = time.time()
     _task("situation", "run")
     sit = _situation(districts, status, _FLOOD.get("doc"))
@@ -1931,7 +2223,9 @@ def build():
            "ladder": LADDER, "colors": LADDER_COLORS, "hazards": HAZARDS, "lanes": LANES, "mappings": MAPPINGS,
            "hazard_sources": HAZARD_SOURCES, "not_ready_states": list(NOT_READY_STATES),
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
-           "method": board_method.catalogue(), "accuracy": board_accuracy.report(),
+           "method": board_method.catalogue(), "accuracy": board_accuracy.report(), "models": _model_agreement(),
+           "series_days": series_days,
+           "series_meta": [_series_meta(k, key, lab, hz) for k, key, lab, hz in SERIES],
            "inbox": inbox[:60], "districts": districts,
            "outlook": outlook,
            "prev_day": prev_day, "build_s": round(time.time() - t0, 1),
@@ -2017,6 +2311,41 @@ class DecisionBoardView(View):
         r = JsonResponse({"detail": body}, status=code)
         if code == 202:
             r["Retry-After"] = "10"
+        return r
+
+
+class DecisionBoardMeteogramView(View):
+    """GET /api/decision-board/meteogram/?district=<name> - every centre's week for one district.
+
+    Kept OUT of the board document for the same reason as the tehsil profiles, only more so.
+    Six centres x six variables x fifteen days for all 163 districts would be megabytes on a
+    payload that is re-fetched every ten minutes, and about 12,500 units of Open-Meteo's free
+    daily allowance of 10,000 - a single refresh would exhaust the day, which it did (429).
+    One district is roughly 16 kB and about 70 units, and an operator reads one at a time.
+    """
+
+    def get(self, request):
+        from . import board_models as bmo
+
+        name = (request.GET.get("district") or "").strip()
+        if not name:
+            return JsonResponse({"detail": "district is required"}, status=400)
+        try:
+            meta = dr.raster()["meta"]
+        except Exception as e:                           # noqa: BLE001
+            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        row = next((m for m in meta if (m.get("name") or "").lower() == name.lower()), None)
+        if not row or not row.get("centroid"):
+            return JsonResponse({"detail": "unknown district"}, status=404)
+        lon, lat = row["centroid"][0], row["centroid"][1]
+        try:
+            doc = bmo.meteogram(lat, lon, name=row["name"])
+        except Exception as e:                           # noqa: BLE001 - upstream is not ours
+            log.warning("meteogram for %s unavailable", name, exc_info=True)
+            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        r = JsonResponse(doc)
+        # The centres publish four runs a day at most, and the module caches for three hours.
+        r["Cache-Control"] = "private, max-age=1800"
         return r
 
 

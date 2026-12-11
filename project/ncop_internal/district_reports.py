@@ -974,8 +974,145 @@ def build_hawanama(key):
     return out
 
 
+# ============================================================ GFS: the second model
+# NOAA GFS 0.25 deg, read through exactly the same machinery as ECMWF above, which is the
+# whole point of putting it here rather than in a module of its own.
+#
+# The board's own Accuracy page listed cold, heat and wind as carried on ECMWF IFS alone -
+# two of them never verified at all. A second opinion needs to be comparable, and the usual
+# way of getting one (a point forecast API) is not: Open-Meteo samples the district CENTROID
+# while NCOP grades the worst band covering a tenth of the district's AREA. Running the same
+# model (ecmwf_ifs025) through both samplings measured that gap on 1,304 district-days,
+# 10 Dec 2026: lowest temperature MAE 2.12 degC - as wide as a whole cold band - and gusts
+# MAE 8.00 km/h, because a centroid cannot see the windiest cell.
+#
+# GFS in Earth Engine avoids all of it. The same district raster, the same area rule, the
+# same frame_record, the same Rothfusz heat index, and no HTTP rate limit to spend. GFS0P25
+# is a 0.25 deg grid on multiples of 0.25, so even the grid window _EC is shared.
+#
+# What GFS cannot do: it publishes no snowfall and no CAPE band, so snow and thunderstorms
+# get no second opinion here and the board says so rather than deriving one.
+#
+# Citations for using it this way: Hagedorn, Doblas-Reyes & Palmer (2005), Tellus A 57(3),
+# 219-233 (why a multi-model beats the best single model); Park, Buizza & Leutbecher (2008),
+# QJRMS 134(637), 2029-2050 (the same result in the medium range, from TIGGE); Bougeault
+# et al. (2010), BAMS 91(8), 1059-1072 (TIGGE itself); WMO-No. 1091 (2012) on reading spread
+# as uncertainty, and its limits.
+GFS_COLLECTION = "NOAA/GFS0P25"
+GFS_DAYS = 8                       # today .. today+7, the span the board's series covers
+GFS_MIN_STEPS_H = 192              # a run is only used once it reaches day 8
+
+# key -> (band spec, the ECMWF report it is the second opinion for)
+GFS = {"gfs_min_temp":     MINTEMP,
+       "gfs_temp_2m":      TEMP2M,
+       "gfs_heat_index":   HEAT,
+       "gfs_gust":         STORM,
+       "gfs_total_precip": RAIN}
+GFS_PAIR = {"gfs_min_temp": "ecmwf_min_temp", "gfs_temp_2m": "ecmwf_temp_2m",
+            "gfs_heat_index": "heat_index_fc", "gfs_gust": "ecmwf_cyclone",
+            "gfs_total_precip": "ecmwf_total_precip"}
+GFS_LABEL = {"gfs_min_temp": "GFS lowest temperature", "gfs_temp_2m": "GFS average temperature",
+             "gfs_heat_index": "GFS heat index", "gfs_gust": "GFS strongest gust",
+             "gfs_total_precip": "GFS rain"}
+
+
+def _gfs_heat_index_image(ee, img):
+    """Rothfusz heat index for one GFS step, from the SAME regression ews_layers uses on IFS.
+
+    GFS publishes relative humidity outright, so unlike the IFS path there is no dewpoint
+    conversion in the way - which also means the two heat indices differ only by the model,
+    not by how humidity was derived.
+    """
+    from . import ews_layers as ews
+
+    t = img.select("temperature_2m_above_ground")
+    rh = img.select("relative_humidity_2m_above_ground")
+    f = t.multiply(9 / 5).add(32)
+    full = f.expression(
+        "c0 + c1*F + c2*R + c3*F*R + c4*F*F + c5*R*R + c6*F*F*R + c7*F*R*R + c8*F*F*R*R",
+        {"F": f, "R": rh, **{f"c{i}": v for i, v in enumerate(ews._ROTHFUSZ)}})
+    simple = f.add(61).add(f.subtract(68).multiply(1.2)).add(rh.multiply(0.094)).multiply(0.5)
+    hi = simple.where(simple.add(f).divide(2).gte(80), full)
+    return hi.subtract(32).multiply(5 / 9).rename("hi")
+
+
+def gfs_run(ee):
+    """(run datetime, its steps' max forecast hour) for the newest GFS run that reaches day 8."""
+    now = datetime.now(timezone.utc)
+    col = ee.ImageCollection(GFS_COLLECTION).filterDate(
+        (now - timedelta(days=2)).strftime("%Y-%m-%d"), (now + timedelta(days=1)).strftime("%Y-%m-%d"))
+    runs = sorted({int(x) for x in col.aggregate_array("creation_time").getInfo()}, reverse=True)
+    for ms in runs:
+        hrs = col.filter(ee.Filter.eq("creation_time", ms)).aggregate_array("forecast_hours").getInfo()
+        if hrs and max(int(h) for h in hrs) >= GFS_MIN_STEPS_H:
+            return datetime.fromtimestamp(ms / 1000, timezone.utc), max(int(h) for h in hrs)
+    raise RuntimeError("no GFS run reaches day 8 yet")
+
+
+def _gfs_images(ee, key, days, run_dt):
+    """One image per day for `key`: the same daily statistic district_reports grades ECMWF on."""
+    col = ee.ImageCollection(GFS_COLLECTION).filter(
+        ee.Filter.eq("creation_time", int(run_dt.timestamp() * 1000)))
+    out = []
+    for day in days:
+        lo = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        hi = lo + timedelta(days=1)
+        # Steps are hourly to 120 h and 3-hourly after it, so a day is a window of steps,
+        # not a single field - selected on forecast_time so the arithmetic cannot drift.
+        sel = col.filter(ee.Filter.rangeContains(
+            "forecast_time", int(lo.timestamp() * 1000), int((hi - timedelta(hours=1)).timestamp() * 1000)))
+        if key == "gfs_min_temp":
+            img = sel.select("temperature_2m_above_ground").min()
+        elif key == "gfs_temp_2m":
+            img = sel.select("temperature_2m_above_ground").mean()
+        elif key == "gfs_gust":
+            # Metres per second in this collection (measured, not assumed) -> km/h, the unit
+            # STORM's gale/storm/cyclone bands are written in.
+            img = sel.select("gust").max().multiply(3.6)
+        elif key == "gfs_heat_index":
+            # The afternoon window ECMWF's own heat report uses: 06-12 UTC is 11:00-17:00 PKT.
+            hot = col.filter(ee.Filter.rangeContains(
+                "forecast_time", int((lo + timedelta(hours=6)).timestamp() * 1000),
+                int((lo + timedelta(hours=12)).timestamp() * 1000)))
+            img = hot.map(lambda i: _gfs_heat_index_image(ee, i)).max()
+        elif key == "gfs_total_precip":
+            # kg/m2/s averaged over the day's steps -> mm for the day. Taking the mean rather
+            # than a sum because the step spacing changes at 120 h and a sum would silently
+            # weight the 3-hourly half of the run a third as much.
+            img = sel.select("precipitation_rate").mean().multiply(86400).max(0)
+        else:
+            raise RuntimeError(f"unknown GFS key {key}")
+        out.append(img.rename("v"))
+    return out
+
+
+def build_gfs(key):
+    """District values for one GFS quantity, on the same bands and the same area rule as ECMWF."""
+    spec = GFS[key]
+    ee_ = None
+    from . import ews_layers as ews
+
+    ee_ = ews._ee()
+    run_dt, maxh = gfs_run(ee_)
+    today = datetime.now(timezone.utc).date()
+    days = [today + timedelta(days=k) for k in range(GFS_DAYS)]
+    grids = _compute_stack(ee_, _gfs_images(ee_, key, days, run_dt))
+    g = _EC
+    idx = cell_index(g["west"], g["north"], g["res"], -g["res"], g["cols"], g["rows"])
+    recs = [frame_record(pixel_values(grid, idx), spec) for grid in grids]
+    return {"key": key, "label": GFS_LABEL[key], "spec": spec,
+            "frames": [{"key": str(k), "date": d.isoformat(), "lead_d": k} for k, d in enumerate(days)],
+            "records": recs, "run": run_dt.isoformat(),
+            "source": f"NOAA GFS 0.25 deg via Earth Engine ({GFS_COLLECTION}), run {run_dt:%Y-%m-%d %H}Z, "
+                      f"steps to +{maxh} h",
+            "method": "Same district rule as the ECMWF reports: the worst band covering at least "
+                      "a tenth of the district's area, on NCOP's own thresholds",
+            "second_opinion_for": GFS_PAIR[key]}
+
+
 # ============================================================ cache + view
-LAYERS = {**{k: build_ecmwf for k in ECMWF}, **{k: build_hawanama for k in HAWANAMA}}
+LAYERS = {**{k: build_ecmwf for k in ECMWF}, **{k: build_hawanama for k in HAWANAMA},
+          **{k: build_gfs for k in GFS}}
 _cache = {}                    # key -> (at, doc)
 _failed = {}                   # key -> (at, message)
 _building = set()

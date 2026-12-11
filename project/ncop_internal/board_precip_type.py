@@ -94,12 +94,20 @@ def annotate(entries, doc, lead_of):
     return n
 
 
-def row(doc, annotated):
-    """The board's status row for this annotator."""
+def row(doc, annotated, state=None):
+    """The board's status row for this annotator.
+
+    `state` is the precipitation-type report's own state. Without it this row called a report
+    that was merely still building "unavailable", which reads as broken: the report takes a
+    few minutes on a cold start and then arrives perfectly well.
+    """
     if not doc:
+        preparing = state == "preparing"
         return {"id": "precip_form", "label": "What is falling (ECMWF precipitation type)",
-                "state": "unavailable", "as_of": None,
-                "detail": "the precipitation-type report is not ready"}
+                "state": "preparing" if preparing else "unavailable", "as_of": None,
+                "detail": ("the precipitation-type report is still being built; the form of the "
+                           "precipitation is written on as soon as it lands"
+                           if preparing else "the precipitation-type report could not be built")}
     return {"id": "precip_form", "label": "What is falling (ECMWF precipitation type)",
             "state": "ok", "as_of": doc.get("run"),
             "detail": (f"wrote the form of the precipitation onto {annotated} reading(s). "

@@ -754,3 +754,401 @@
 
 /* Dragged wide there is room to give the impact sentence another half-point. */
 .decision-board[data-db-w="wide"] .db-ol-impact { font-size: 13.5px; }
+
+/* ------------------------------------------------------------------ charts
+   The day-by-day forecast behind a hazard chip.  The SVG carries no colours of
+   its own: every fill comes from district_reports' published band colours, so a
+   chart and the chip above it can never disagree.  Only the frame is themed. */
+.decision-board .db-chart {
+    margin: 0 0 10px;
+    color: var(--text-secondary);          /* currentColor: the baseline + day numbers */
+}
+
+.decision-board .db-charthead {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-bottom: 3px;
+    font-size: 11px;
+}
+
+.decision-board .db-charthead b { font-size: 11.5px; color: var(--text-primary); }
+.decision-board .db-charthead > span:first-of-type { color: var(--text-muted); font-size: 10px; }
+.decision-board .db-charthead .db-lvl { margin-left: auto; }
+
+.decision-board .db-chart svg {
+    display: block;
+    width: 100%;
+    height: 72px;                          /* preserveAspectRatio="none": the viewBox stretches */
+    overflow: visible;
+}
+
+.decision-board .db-chartdays {
+    display: flex;
+    margin-top: 1px;
+    font-size: 9.5px;
+    color: var(--text-muted);
+}
+
+.decision-board .db-chartdays span { flex: 1 1 0; min-width: 0; text-align: center; }
+
+.decision-board .db-chartnote {
+    margin-top: 3px;
+    font-size: 10px;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+/* On the Situation card the charts are folded away: the card is read for its
+   levels first, and the curves are the follow-up question. */
+.decision-board .db-charts { margin: 8px 0; }
+
+.decision-board .db-charts > summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 3px 0;
+}
+
+.decision-board .db-charts > summary:hover { color: var(--text-primary); }
+.decision-board .db-charts[open] > summary { margin-bottom: 6px; }
+
+/* ------------------------------------------- the week grid in District view */
+.decision-board .db-table.db-week2 { min-width: 420px; }
+.decision-board .db-table.db-week2 th:not(:first-child) { text-align: center; }
+.decision-board .db-table.db-week2 td:first-child { white-space: nowrap; }
+
+.decision-board .db-table.db-week2 td.db-wkc {
+    text-align: center;
+    font-weight: 700;
+    font-size: 11px;
+    cursor: default;
+}
+
+/* An empty day is left blank rather than drawn as Normal green: the board
+   knows the hazard was not above Normal, which is not the same as having
+   measured it at Normal. */
+.decision-board .db-table.db-week2 td.db-wk0 {
+    background: var(--tertiary-bg);
+    opacity: .4;
+}
+
+/* ------------------------------------------- district search in District view */
+.decision-board .db-dsearch { margin: 0 0 7px; }
+
+.decision-board .db-dsearch input[type="search"] {
+    width: 100%;
+    padding: 5px 8px;
+    font-size: 11.5px;
+}
+
+.decision-board .db-dhits {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+
+.decision-board .db-dhits .db-clr {
+    background: var(--glass-lighter);
+    border: 1px solid var(--border-light);
+    color: var(--text-secondary);
+    border-radius: 7px;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.decision-board .db-dhits .db-clr:hover { border-color: var(--ndma-blue); color: var(--text-primary); }
+
+.decision-board .db-dhits .db-clr.on {
+    border-color: var(--ndma-blue);
+    background: color-mix(in srgb, var(--ndma-blue) 16%, transparent);
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.decision-board .db-dhits .db-clr small { color: var(--text-muted); font-size: 9.5px; margin-left: 2px; }
+
+/* Dragged narrow the charts lose their day numbers before they lose their bars. */
+.decision-board[data-db-w="narrow"] .db-chart svg { height: 60px; }
+.decision-board[data-db-w="narrow"] .db-chartdays { font-size: 8.5px; }
+.decision-board[data-db-w="wide"] .db-chart svg { height: 86px; }
+
+/* --------------------------------------------- the second models on a forecast chart
+   One chip per model, each carrying the colour its curve is drawn in (--db-mc, set
+   inline from MG_COLORS). The swatch is the only coloured part, so the text stays on
+   the theme's own muted colour and readable in both themes. */
+.decision-board .db-chart2nd {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    font-size: 9.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.decision-board .db-chart2nd::before {
+    content: "";
+    width: 9px;
+    height: 0;
+    border-top: 2px dotted var(--db-mc, currentColor);
+    flex: 0 0 auto;
+}
+
+.decision-board .db-charthead { flex-wrap: wrap; row-gap: 2px; }
+
+/* ------------------------------------------- the multi-centre animated meteogram
+   One panel per quantity on one shared time axis. The lines are series colours, not
+   hazard colours, so they come from MG_COLORS in the module; everything structural
+   here is a theme variable. */
+.decision-board .db-mg { margin: 6px 0 2px; }
+
+.decision-board .db-mgbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+}
+
+.decision-board .db-mgkeys { display: flex; flex-wrap: wrap; gap: 7px; }
+
+.decision-board .db-mgkey {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 9.5px;
+    color: var(--text-secondary);
+    cursor: help;
+}
+
+.decision-board .db-mgkey i {
+    width: 10px;
+    height: 2px;
+    border-radius: 1px;
+    display: inline-block;
+}
+
+.decision-board .db-mgpanel { margin-bottom: 9px; color: var(--text-secondary); }
+
+.decision-board .db-mghead {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 10.5px;
+    margin-bottom: 2px;
+}
+
+.decision-board .db-mghead b { font-size: 11px; color: var(--text-primary); }
+.decision-board .db-mghead > span:first-of-type { color: var(--text-muted); font-size: 9.5px; }
+
+.decision-board .db-mgspread {
+    margin-left: auto;
+    font-size: 9.5px;
+    color: var(--text-muted);
+    cursor: help;
+}
+
+/* A gap wider than the measured point-vs-area sampling floor is real disagreement
+   between centres, not an artefact of where each was sampled. */
+.decision-board .db-mgspread.wide { color: var(--ndma-amber, #d97706); font-weight: 600; }
+
+.decision-board .db-mgpanel svg {
+    display: block;
+    width: 100%;
+    height: 78px;
+    overflow: visible;
+}
+
+/* The week that has gone, shaded, so it is never read as forecast. */
+.decision-board .db-mgpast { fill: var(--text-primary); opacity: .055; }
+
+.decision-board .db-mgaxis {
+    display: flex;
+    font-size: 9px;
+    color: var(--text-muted);
+    border-top: 1px solid var(--border-light);
+    padding-top: 2px;
+}
+
+.decision-board .db-mgaxis span { flex: 1 1 0; min-width: 0; text-align: center; }
+.decision-board .db-mgaxis span.past { opacity: .55; }
+
+/* The animation. A single CSS keyframe on one rect per panel: while it is paused there is
+   no timer, no re-render and no JavaScript running between frames, which is why it can be
+   left on screen without costing anything. */
+.decision-board .db-mgcursor {
+    fill: var(--ndma-blue);
+    opacity: 0;
+    pointer-events: none;
+}
+
+.decision-board .db-mg.playing .db-mgcursor {
+    opacity: .16;
+    animation: db-mg-sweep 9s linear infinite;
+}
+
+@keyframes db-mg-sweep {
+    from { transform: translateX(0); }
+    to   { transform: translateX(100px); }   /* one full viewBox width */
+}
+
+/* Each centre's line draws itself in when the meteogram starts playing, so the eye follows
+   the week rather than taking in fifteen days at once. */
+.decision-board .db-mg.playing .db-mgline {
+    stroke-dasharray: 200;
+    animation: db-mg-draw 9s linear infinite;
+}
+
+@keyframes db-mg-draw {
+    from { stroke-dashoffset: 200; }
+    to   { stroke-dashoffset: 0; }
+}
+
+/* Anyone who has asked their system not to animate gets the finished chart, still. */
+@media (prefers-reduced-motion: reduce) {
+    .decision-board .db-mg.playing .db-mgcursor { animation: none; opacity: 0; }
+    .decision-board .db-mg.playing .db-mgline { animation: none; stroke-dasharray: none; }
+}
+
+/* A figure low enough that two models agreeing is barely better than chance. */
+.decision-board .db-badnum { color: var(--ndma-red); }
+
+.decision-board[data-db-w="narrow"] .db-mgpanel svg { height: 64px; }
+.decision-board[data-db-w="wide"] .db-mgpanel svg { height: 92px; }
+
+/* ------------------------------------------- the richer meteogram: spread band, the
+   climatological normal, chance of snow, and one centre's detail.
+   Everything structural is a theme variable. The only fixed colours are the series
+   colours set inline from MG_COLORS and the hazard colours, which are never themed. */
+
+/* The band between the highest and lowest centre each day. This is the spread itself,
+   which is what a multi-centre meteogram is for - six crossing lines are not. */
+.decision-board .db-mgband {
+    fill: var(--text-primary);
+    opacity: .1;
+}
+
+.decision-board .db-mgpanel { padding-bottom: 2px; }
+
+/* The normal for the time of year: a long dash, so it never reads as a forecast line. */
+.decision-board .db-mgnorm {
+    stroke: var(--text-muted);
+    stroke-width: .4;
+    stroke-dasharray: 3.5 2;
+    opacity: .85;
+}
+
+.decision-board .db-mgnormtx { fill: var(--text-muted); opacity: .9; }
+
+/* --------------------------------------------- chance of snow */
+.decision-board .db-mgsnowbar { fill: var(--accent-primary, #2563eb); opacity: .55; }
+
+.decision-board .db-mgcold {
+    stroke: var(--text-primary);
+    stroke-width: .55;
+    stroke-dasharray: 1.6 1.2;
+    opacity: .7;
+}
+
+.decision-board .db-mgkey.sm { font-size: 9px; margin-left: 6px; }
+
+.decision-board .db-mgkey i.line {
+    width: 10px;
+    height: 0;
+    border-radius: 0;
+    border-top: 2px dashed currentColor;
+    opacity: .7;
+}
+
+/* --------------------------------------------- one centre's detail, folded away */
+.decision-board .db-mgdetails {
+    margin-top: 8px;
+    border-top: 1px solid var(--border-light);
+    padding-top: 6px;
+}
+
+.decision-board .db-mgdetails > summary {
+    cursor: pointer;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    padding: 2px 0;
+}
+
+.decision-board .db-mgdetails > summary:hover { color: var(--text-primary); }
+
+.decision-board .db-mgdet { margin: 7px 0 9px; color: var(--text-secondary); }
+
+.decision-board .db-mgdethead {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 10px;
+    margin-bottom: 1px;
+}
+
+.decision-board .db-mgdethead b { font-size: 10.5px; color: var(--text-primary); }
+.decision-board .db-mgdethead > span { color: var(--text-muted); font-size: 9px; }
+.decision-board .db-mgdethead em {
+    margin-left: auto;
+    font-style: normal;
+    font-size: 9px;
+    color: var(--text-muted);
+}
+
+.decision-board .db-mgdet svg {
+    display: block;
+    width: 100%;
+    height: 46px;
+    overflow: visible;
+}
+
+.decision-board .db-mgfill { fill: var(--accent-primary, #2563eb); opacity: .13; }
+
+.decision-board .db-mgdline {
+    stroke: var(--accent-primary, #2563eb);
+    stroke-width: .7;
+    stroke-linejoin: round;
+    opacity: .95;
+}
+
+.decision-board .db-mgdot { fill: var(--accent-primary, #2563eb); opacity: .9; }
+
+/* Wind direction: one arrow per day, pointing the way the wind blows. */
+.decision-board .db-mgdirs {
+    display: flex;
+    text-align: center;
+}
+
+.decision-board .db-mgdirs > span {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    cursor: help;
+}
+
+.decision-board .db-mgdirs i {
+    display: block;
+    font-style: normal;
+    font-size: 14px;
+    line-height: 1.05;
+    color: var(--accent-primary, #2563eb);
+}
+
+.decision-board .db-mgdirs em {
+    font-style: normal;
+    font-size: 8px;
+    color: var(--text-muted);
+}
+
+.decision-board[data-db-w="narrow"] .db-mgdirs em { font-size: 7px; }
+.decision-board[data-db-w="narrow"] .db-mgdet svg { height: 40px; }
+.decision-board[data-db-w="wide"] .db-mgdet svg { height: 54px; }

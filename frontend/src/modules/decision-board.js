@@ -43,6 +43,23 @@ const WINDOWS = [[0, "Today"], [2, "Next 3 days"], [6, "Next 7 days"]];
 const LEAD_DECAY = (d) => (d <= 0 ? 1 : d <= 2 ? 0.85 : 0.6);
 // District risk classes (MHVRA, INFORM thresholds): data colours, never themed.
 const RISK_CLASSES = ["Very low", "Low", "Medium", "High", "Very high"];
+// One colour per forecast centre. These are chart series colours, not hazard colours, so
+// they are allowed to be chosen here - the hazard and level palettes are never themed and
+// never redefined (see RISK_COLORS below and doc.colors from the server).
+const MG_COLORS = ["#2563eb", "#dc2626", "#059669", "#d97706", "#7c3aed", "#0891b2"];
+// Dash patterns for the second-model curves, so three lines stay apart for a reader who
+// cannot tell the colours apart.
+const MODEL_DASH = ["2.4 1.6", "0.9 1.1", "4 1.2 1 1.2"];
+
+// 16-point compass, for saying where the wind comes from in words rather than in degrees.
+const COMPASS_PTS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+const COMPASS_WORDS = ["north", "north-north-east", "north-east", "east-north-east", "east",
+  "east-south-east", "south-east", "south-south-east", "south", "south-south-west",
+  "south-west", "west-south-west", "west", "west-north-west", "north-west", "north-north-west"];
+const COMPASS = (deg) => COMPASS_PTS[Math.round((((Number(deg) % 360) + 360) % 360) / 22.5) % 16];
+const COMPASS_WORD = (deg) => COMPASS_WORDS[Math.round((((Number(deg) % 360) + 360) % 360) / 22.5) % 16];
+
 const RISK_COLORS = ["#d9f0d3", "#a6dba0", "#fee08b", "#f46d43", "#a50026"];
 // The verb phrase joining a hazard to its districts, mirroring board_outlook.LEAD exactly.
 // "Landslides is expected in" is not English and a PMD warning is not "expected", it is in force.
@@ -125,8 +142,15 @@ export class DecisionBoardControl {
   // key on first open, so the board answered a question nobody had asked and
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win" };
+  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "" };
   #rows = [];
+  // The multi-centre meteogram, one district at a time. Never part of the board document:
+  // six centres x six variables x fifteen days for 163 districts would be megabytes on a
+  // payload re-fetched every ten minutes, and would exhaust the forecast service's whole
+  // daily allowance in a single refresh.
+  #mg = new Map();            // district name -> doc
+  #mgState = new Map();       // district name -> "loading" | "failed"
+  #mgPlay = false;
   #timer = null;
   #loading = false;
   #mapClick = null;
@@ -175,6 +199,14 @@ export class DecisionBoardControl {
     el.addEventListener("mouseleave", () => { if (this.#map?.getLayer?.(FILL_ID)) this.#setHover(null); });
     el.addEventListener("input", (e) => {
       if (e.target?.dataset?.dbUi === "q") { this.#ui.q = e.target.value; clearTimeout(this._qt); this._qt = setTimeout(() => this.#draw(), 150); }
+      // The District view's own search. It picks a district outright as soon as what has been
+      // typed matches exactly one, so the common case needs no second click.
+      if (e.target?.dataset?.dbUi === "dq") {
+        this.#ui.dq = e.target.value;
+        const hits = this.#districtMatches(e.target.value);
+        if (hits.length === 1) this.#ui.dsel = hits[0].name;
+        clearTimeout(this._dqt); this._dqt = setTimeout(() => this.#draw(), 150);
+      }
     });
     // Another rail panel opening hides this one (dashboard mutual exclusion sets display:none): clean up the map too.
     new MutationObserver(() => { if (!this.#isOpen()) this.#teardown(); }).observe(el, { attributes: true, attributeFilter: ["style"] });
@@ -361,6 +393,23 @@ export class DecisionBoardControl {
     if (this.#isOpen()) this.#draw();
   }
 
+  /** Every centre's own week for ONE district, fetched the first time that district is opened. */
+  async #loadMeteogram(name) {
+    if (!name || this.#mg.has(name) || this.#mgState.get(name) === "loading") return;
+    this.#mgState.set(name, "loading");
+    try {
+      const r = await fetch(`${API}meteogram/?district=${encodeURIComponent(name)}`,
+                            { credentials: "same-origin" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      this.#mg.set(name, await r.json());
+      this.#mgState.delete(name);
+    } catch (e) {
+      console.warn("[decision-board] meteogram", name, e);
+      this.#mgState.set(name, "failed");
+    }
+    if (this.#isOpen()) this.#draw();
+  }
+
   /** Who and what is in each tehsil of this district. Static exposure, never a forecast. */
   #tehsilBlock(d) {
     const open = this.#tehOpen.has(d.name);
@@ -479,6 +528,12 @@ export class DecisionBoardControl {
 
   #draw() {
     if (!this.#doc || !this.#isOpen()) return;
+    // Both searches redraw on a debounce, and the redraw replaces the markup they
+    // live in, so without this the caret jumps out of the box mid-word and the
+    // next letter goes nowhere. Remember which control had it and where.
+    const act = document.activeElement;
+    const keep = act && this.#el.contains(act) && act.dataset?.dbUi
+      ? { ui: act.dataset.dbUi, start: act.selectionStart, end: act.selectionEnd } : null;
     const rows = this.#compute();
     const ctl = this.#el.querySelector(".db-controls");
     const body = this.#el.querySelector(".db-body");
@@ -495,7 +550,16 @@ export class DecisionBoardControl {
         : tab === "situation" ? this.#situation(rows) : tab === "week" ? this.#week(rows)
           : tab === "outlook" ? this.#outlook() : tab === "inbox" ? this.#inbox()
           : tab === "lit" ? this.#literature()
-          : tab === "accuracy" ? this.#accuracy() : this.#method()}</div>`;
+          : tab === "accuracy" ? this.#accuracy()
+          : tab === "district" ? this.#districtView() : this.#method()}</div>`;
+    if (keep) {
+      const back = this.#el.querySelector(`[data-db-ui="${keep.ui}"]`);
+      if (back) {
+        back.focus({ preventScroll: true });
+        // A search input accepts a caret; a select does not, and setSelectionRange throws on it.
+        if (keep.start != null) try { back.setSelectionRange(keep.start, keep.end); } catch { /* not a text field */ }
+      }
+    }
     this.#syncMap();
     this.#syncFrame();
   }
@@ -659,6 +723,7 @@ export class DecisionBoardControl {
       ["week", "7 days", 0, "Level per district for each of the next seven days"],
       ["outlook", "Outlook", ol, "The week in plain language: what is expected, where, what it does and what to do"],
       ["inbox", "Inbox", n, "Alerts issued by PMD, NDMA and the Flood Forecasting Division"],
+      ["district", "District", 0, "One district in detail: its week, its numbers and its charts"],
       ["method", "Sources", 0, "Sources & method"],
       ["accuracy", "Accuracy", 0, "How often the board has been right, measured — and which lanes nobody has checked"],
       ["lit", "Literature", 0, "Data & literature"]]
@@ -724,7 +789,27 @@ export class DecisionBoardControl {
     return `<div class="db-cardhead"><div><b>${esc(d.name)}</b><small>${esc(d.province)} · ${people(d.population)} people</small></div>
         <span class="db-lvl" style="background:${doc.colors[r.worst]};color:${textOn(doc.colors[r.worst])}">${esc(doc.ladder[r.worst])}</span></div>
       ${d.bbox ? `<button type="button" class="db-btn" data-db-act="zoom" data-name="${esc(d.name)}">Zoom to district</button>` : ""}
-      ${rows || `<p class="db-note">Nothing above Normal in this window for the hazards selected.</p>`}${this.#background(r)}${this.#tehsilBlock(d)}${this.#riskCard(d)}${why}`;
+      ${rows || `<p class="db-note">Nothing above Normal in this window for the hazards selected.</p>`}
+      ${this.#cardCharts(d, r)}${this.#background(r)}${this.#tehsilBlock(d)}${this.#riskCard(d)}${why}`;
+  }
+
+  /** The forecast curve behind the chips on a district card, for the hazards actually shown.
+   *
+   *  A chip says "Advisory, 34 mm rain". It does not say whether that is one wet day in a dry
+   *  week or the third of five, which is the difference between a warning and a trend. Only
+   *  hazards with a measured series are drawn; the rest keep their sentence, because drawing a
+   *  curve for a categorical rule would be inventing a number nobody measured.
+   */
+  #cardCharts(d, r) {
+    // The hazards this card is actually reporting; where it is reporting none, fall back to
+    // what the operator has switched on rather than to all six, so a quiet district does not
+    // answer a question about rain with a chart of gusts.
+    const shown = new Set((r.per || []).map((e) => e.h));
+    const charts = this.#charts(d, shown.size ? shown : this.#ui.hazards);
+    if (!charts) return "";
+    return `<details class="db-charts" open><summary>The week behind these levels</summary>${charts}</details>`
+      + `<details class="db-charts"><summary>What the other forecast centres say</summary>`
+      + this.#meteogram(d, shown.size ? shown : this.#ui.hazards) + `</details>`;
   }
 
   /** Static district risk profile (MHVRA): what the district is exposed to and how well it can cope. */
@@ -1033,10 +1118,560 @@ export class DecisionBoardControl {
       <table class="db-table db-src"><thead><tr><th>Hazard</th><th>Checked?</th><th>Built on</th>
         <th>What the check says</th><th>The gap</th></tr></thead><tbody>${lanes}</tbody></table>
 
+      ${this.#modelAgreement()}
+
       <h4>How to read all of this</h4>
       <p class="db-note"><b>Truth is a reanalysis, not a rain gauge.</b> ${esc(a.truth_note)}</p>
       <p class="db-note"><b>Scored on the grid, not per district.</b> ${esc(a.grid_note)}</p>
       <ul class="db-notes">${a.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+  }
+
+  /** How often the second model picks the same band as ECMWF - measured, and conditioned.
+   *
+   *  The second column of this table is the one that matters. Unconditional agreement between
+   *  two models over a dry Pakistan is as misleading as an unconditional hit rate: it was
+   *  97.8% for gusts, against 9.4% once at least one of the two models actually raised a gale.
+   */
+  #modelAgreement() {
+    const m = this.#doc.models;
+    if (!m || !m.rows?.length) return "";
+    const doc = this.#doc;
+    const name = { cold: "Cold", heat: "Heat", wind: "Strong wind", temp: "Average temperature", rain: "Heavy rain" };
+    const order = ["cold", "heat", "wind", "temp", "rain"];
+    const rows = [...m.rows].sort((a, b) =>
+      (order.indexOf(a.h) - order.indexOf(b.h)) || String(a.m || "").localeCompare(String(b.m || ""))
+    ).map((r) => {
+      // Below one in three, two models picking the same band is barely better than chance
+      // across a five-band ladder - worth flagging rather than printing flat.
+      const weak = r.cond < 33;
+      return `<tr>
+        <td>${esc(doc.hazards?.[r.h] || name[r.h] || r.h)}</td>
+        <td>${esc(r.m || "GFS")}${r.days ? ` <span class="db-mgspread">${r.days} d</span>` : ""}</td>
+        <td><b class="${weak ? "db-badnum" : ""}">${r.cond.toFixed(1)}%</b></td>
+        <td>${r.within1.toFixed(1)}%</td>
+        <td>${r.base.toFixed(1)}%</td>
+        <td>${r.all.toFixed(1)}%</td>
+        <td>${r.bias > 0 ? "+" : ""}${r.bias.toFixed(2)} ${esc(r.unit)}</td>
+        <td>${r.r.toFixed(3)}</td>
+        <td>${esc(r.says)}</td></tr>`;
+    }).join("");
+    return `<h4>Does a second model agree? (measured ${esc(m.measured_on)})</h4>
+      <p class="db-note">${esc(m.how)}</p>
+      <div class="db-tablewrap"><table class="db-table db-src"><thead><tr>
+        <th>Hazard</th>
+        <th title="Which model was compared with ECMWF, and how many days ahead it reaches">Model</th>
+        <th title="Share of district-days on which both models picked the same band, counting only the days when at least one of them was above Normal">Same band, when either fires</th>
+        <th title="Allowing a one-band difference">Within one band</th>
+        <th title="Share of district-days on which either model was above Normal at all">Base rate</th>
+        <th title="Counting every district-day, including the quiet ones - the misleading figure">Same band, all days</th>
+        <th title="How much the second model runs above or below ECMWF">Offset</th>
+        <th title="Correlation of the two models' own numbers">r</th>
+        <th>What that means</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${m.how_extra ? `<p class="db-note">${esc(m.how_extra)}</p>` : ""}
+      ${this.#snowAgreement(m.snow)}
+      <p class="db-note db-warn">${esc(m.note)}</p>
+      ${m.gaps?.length ? `<h5>Where there is still only one model</h5>
+        <ul class="db-notes">${m.gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+      <ul class="db-notes">${(m.cites || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+  }
+
+  /** Snow's own block: three questions about snow, measured separately because they got
+   *  three different answers. Kept out of the table above on purpose - that table's columns
+   *  are band agreement on an amount, and two of these are not that. */
+  #snowAgreement(sn) {
+    if (!sn) return "";
+    const f = sn.form, o = sn.occurrence, mb = sn.meteoblue, am = sn.amount;
+    const row = (q, answer, measured, says, bad) => `<tr>
+      <td>${esc(q)}</td>
+      <td><b class="${bad ? "db-badnum" : ""}">${esc(answer)}</b></td>
+      <td>${measured}</td>
+      <td>${esc(says)}</td></tr>`;
+    const rows = [
+      f && row("Is it falling as snow?", "PMD WRF agrees",
+        `r <b>${f.r.toFixed(3)}</b> on the share of the day's precipitation falling as snow; the two
+         models agreed on whether the day was <b>mostly snow ${f.mostly.toFixed(1)}%</b> of the time
+         (${f.n} district-days, offset ${f.bias > 0 ? "+" : ""}${f.bias.toFixed(1)} ${esc(f.unit)})`,
+        f.says),
+      o && row("Does anyone else expect snow at all?", "Five other centres agree",
+        `Two or more of the five agree on <b>${o.when_ecmwf_snows.toFixed(1)}%</b> of the days ECMWF
+         has snow, against <b>${o.when_ecmwf_dry.toFixed(1)}%</b> of the days it does not
+         (${o.n.toLocaleString()} district-days; detection ${esc(o.pod)}, false alarms ${esc(o.far)})`,
+        o.says),
+      mb && row("Meteoblue's own snow band", "No longer counted against snow",
+        `<b>${mb.hits}</b> agreements against <b>${mb.misses}</b> misses over ${mb.n} district-days
+         — a detection rate of <b>${mb.pod.toFixed(1)}%</b>, where ECMWF crossed the same threshold
+         on ${mb.ecmwf_rate.toFixed(1)}% of them`, mb.says, true),
+      am && row("How much snow?", "Refused — ECMWF alone",
+        `Where two models both have snow, the amounts barely correlate: ${esc(am.r)}`, am.says, true),
+    ].filter(Boolean).join("");
+    return `<h5>Snow: three questions, three different answers</h5>
+      <div class="db-tablewrap"><table class="db-table db-src"><thead><tr>
+        <th>What was asked of the other models</th>
+        <th>What came back</th>
+        <th title="Measured ${esc(sn.measured_on || "")}">Measured</th>
+        <th>What that means</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <ul class="db-notes">${(sn.cites || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+  }
+
+  // ------------------------------------------------------------- district view
+  /** Districts whose name contains what has been typed, best (prefix) matches first. */
+  #districtMatches(q) {
+    const all = this.#doc?.districts || [];
+    const t = (q || "").trim().toLowerCase();
+    if (!t) return [];
+    const pre = [], mid = [];
+    for (const d of all) {
+      const n = d.name.toLowerCase();
+      if (n.startsWith(t)) pre.push(d); else if (n.includes(t)) mid.push(d);
+    }
+    return [...pre, ...mid];
+  }
+
+  /** A day-by-day bar chart for one measured quantity, coloured by the board's OWN daily level.
+   *
+   *  Two things are drawn, and they are deliberately not derived from each other. The bar
+   *  HEIGHT is the number district_reports quotes for that day (the district mean, or its
+   *  hottest / windiest cell where the spec is scored that way) - the same number the hazard
+   *  chip prints. The bar COLOUR is the level district_reports assigned that day, which is the
+   *  highest band covering at least 10% of the district's area, not a band of the mean. A
+   *  district can sit at Severe frost on its high ground while its mean is mild, so re-banding
+   *  the number here disagreed with the chip on 281 of 625 day/hazard pairs; now it cannot.
+   *
+   *  The dashed lines are the spec's own thresholds, drawn so the reader can see how far the
+   *  quoted number sits from the next band. Cold series run the other way (colder is worse)
+   *  and cross zero, so the baseline is drawn at zero and bars hang below it where they must.
+   */
+  #chart(meta, s, days) {
+    const vals = s?.v || [], levels = s?.l || [];
+    const nums = vals.filter((v) => v != null);
+    if (!nums.length) return "";
+    const bounds = meta.bounds || [], colors = meta.colors || [];
+    const W = 100, H = 40, padL = 0, padB = 9;          // viewBox units; CSS scales it
+    const lo = Math.min(0, ...nums, ...(meta.cold ? bounds : []));
+    const hi = Math.max(0, ...nums, ...(meta.cold ? [] : [bounds[0] ?? 1]), lo + 1);
+    const y = (v) => H - padB - ((v - lo) / (hi - lo)) * (H - padB - 2);
+    const n = vals.length, bw = (W - padL) / n;
+    // Only used where the record carried no level for that day: the number is all there is.
+    const band = (v) => {
+      if (v == null) return 0;
+      let k = 0;
+      for (const b of bounds) k += meta.cold ? (v <= b ? 1 : 0) : (v >= b ? 1 : 0);
+      return k;
+    };
+    const lvl = (i) => (levels[i] == null ? band(vals[i]) : levels[i]);
+    const zero = Math.min(H - padB, Math.max(2, y(0)));
+    const bars = vals.map((v, i) => {
+      if (v == null) return "";
+      const x = padL + i * bw + bw * 0.18, w = bw * 0.64;
+      const yv = y(v), top = Math.min(yv, zero), h = Math.max(0.8, Math.abs(zero - yv));
+      const col = colors[lvl(i)] || "#9ca3af";
+      const lab = `${this.#shortDay(days[i], i)}: ${v} ${meta.unit}${(meta.labels || [])[lvl(i)] ? ` - ${(meta.labels || [])[lvl(i)]}` : ""}`;
+      return `<rect x="${x.toFixed(2)}" y="${top.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${col}" rx="0.6"><title>${esc(lab)}</title></rect>`;
+    }).join("");
+    // Threshold lines for the bands that actually fall inside the drawn range.
+    const lines = bounds.map((b, k) => (b > lo && b < hi)
+      ? `<line x1="0" x2="${W}" y1="${y(b).toFixed(2)}" y2="${y(b).toFixed(2)}" stroke="${colors[k + 1] || "#888"}" stroke-width="0.35" stroke-dasharray="1.5 1.5" opacity="0.8"></line>` : "").join("");
+    const base = `<line x1="0" x2="${W}" y1="${zero.toFixed(2)}" y2="${zero.toFixed(2)}" stroke="currentColor" stroke-width="0.35" opacity="0.45"></line>`;
+    const labels = vals.map((v, i) => v == null ? "" :
+      `<text x="${(padL + i * bw + bw / 2).toFixed(2)}" y="${(H - 2.5).toFixed(2)}" text-anchor="middle" font-size="3.4" fill="currentColor" opacity="0.85">${v}</text>`).join("");
+    // Every second model's curve on the same axis. They are the same quantity, read on the
+    // same bands (board_models), which is the only reason they can share an axis. Drawn as
+    // lines rather than bars so they read as second opinions and not as second measurements,
+    // and absent for snow and rain, where no other model has a comparable field (see
+    // decision_board._SECOND_OF). Each model gets its own colour and dash so three curves
+    // stay separable; these are series colours, never hazard colours.
+    const others = (Array.isArray(s?.o) ? s.o : s?.o ? [s.o] : [])
+      .filter((o) => o?.v?.some((v) => v != null));
+    let second = "", legend = "";
+    others.forEach((o, j) => {
+      const col = MG_COLORS[j % MG_COLORS.length], dash = MODEL_DASH[j % MODEL_DASH.length];
+      const pts = o.v.map((v, i) => v == null ? null
+        : `${(padL + i * bw + bw / 2).toFixed(2)},${y(v).toFixed(2)}`).filter(Boolean);
+      if (pts.length < 1) return;
+      if (pts.length > 1) {
+        second += `<polyline points="${pts.join(" ")}" fill="none" stroke="${col}"
+          stroke-width="0.7" stroke-linejoin="round" opacity="0.95" stroke-dasharray="${dash}"></polyline>`;
+      }
+      second += o.v.map((v, i) => v == null ? "" :
+        `<circle cx="${(padL + i * bw + bw / 2).toFixed(2)}" cy="${y(v).toFixed(2)}" r="0.7" fill="${col}" opacity="0.95"><title>${esc(`${o.m} ${this.#shortDay(days[i], i)}: ${v} ${meta.unit}`)}</title></circle>`).join("");
+      const spread = o.v.map((v, i) => v == null || vals[i] == null ? null : Math.abs(v - vals[i]))
+        .filter((x) => x != null);
+      const worst = spread.length ? Math.max(...spread).toFixed(1) : null;
+      const reach = o.v.filter((v) => v != null).length;
+      legend += `<span class="db-chart2nd" style="--db-mc:${col}">${esc(o.m)}${worst ? ` · up to ${worst} ${esc(meta.unit)} apart` : ""}${reach < vals.length ? ` · ${reach} day${reach === 1 ? "" : "s"}` : ""}</span>`;
+    });
+    const head = days.map((d, i) => `<span>${esc(this.#shortDay(d, i))}</span>`).join("");
+    // The headline is the week's worst LEVEL, and the number beside it is the worst reading
+    // among the days AT that level. Quoting the first such day read "Severe frost -14.4" over
+    // a Skardu week that reaches -27, and "Severe frost -0.7" over Haveli - an understatement
+    // in the one place an operator looks first. The week's biggest number is not used either:
+    // it can sit on a lower-level day.
+    let wi = -1;
+    vals.forEach((v, i) => {
+      if (v == null) return;
+      if (wi < 0 || lvl(i) > lvl(wi)) { wi = i; return; }
+      if (lvl(i) === lvl(wi) && (meta.cold ? v < vals[wi] : v > vals[wi])) wi = i;
+    });
+    const wk = wi < 0 ? 0 : lvl(wi), wc = colors[wk] || "#9ca3af";
+    return `<div class="db-chart">
+      <div class="db-charthead"><b>${esc(meta.label)}</b><span>${esc(meta.unit)}</span>
+        <span class="db-lvl sm" style="background:${wc};color:${textOn(wc)}">${esc((meta.labels || [])[wk] || "")}${wi < 0 ? "" : ` ${vals[wi]}`}</span>${legend}</div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(meta.label)} by day">${lines}${base}${bars}${second}${labels}</svg>
+      <div class="db-chartdays">${head}</div>
+      ${meta.caution ? `<div class="db-chartnote db-warn">${esc(meta.caution)}</div>` : ""}
+      ${meta.what ? `<div class="db-chartnote">${esc(meta.what)}, in ${esc(meta.unit)}${meta.stat === "max" ? " (the district's most exposed cell)" : " (district average)"}. Bar colour is the level for that day, which is the worst band covering at least a tenth of the district - so a coloured bar can sit under a mild average. Dashed horizontal lines are the thresholds themselves.${others.length ? ` The dotted curve${others.length > 1 ? "s are" : " is"} ${esc(others.map((o) => o.m).join(", "))}, read on the same bands by the same rule: where the models part company the forecast is less settled than one line would suggest.${others.some((o) => o.v.filter((v) => v != null).length < vals.length) ? " A curve that stops short is a model that does not reach that far." : ""}` : ""}</div>` : ""}
+    </div>`;
+  }
+
+  /** One panel of the multi-centre meteogram: every centre's line for one quantity.
+   *
+   *  A meteogram in operational practice is a stack of panels on one shared time axis, and
+   *  what makes a MULTI-CENTRE one worth reading is the spread between the lines: where the
+   *  centres agree the forecast is settled, where they fan out it is not. That is the
+   *  standard reading of ensemble spread (WMO-No. 1091, 2012) and the reason more than one
+   *  centre is carried at all (Hagedorn et al. 2005; Park et al. 2008 on TIGGE).
+   *
+   *  The left half is the week that has gone and the right half the week ahead, on one axis,
+   *  so a reader can see whether the models have been tracking reality before trusting what
+   *  they say next. The past is each centre's own analysis, not a gauge - the panel says so.
+   */
+  #mgPanel(v, rows, doc, cursor, norm) {
+    const days = doc.days, n = days.length, cut = doc.first_forecast ?? 0;
+    const names = Object.keys(rows);
+    const all = names.flatMap((m) => rows[m]).filter((x) => x != null);
+    if (!all.length) return "";
+    const bounds = (v.bounds || []).filter((b) => Number.isFinite(b));
+    const W = 100, H = 34, padB = 6;
+    const lo = Math.min(0, ...all, ...(v.cold ? bounds : []));
+    const hi = Math.max(0, ...all, ...(v.cold ? [] : bounds.slice(0, 1)), lo + 1);
+    const x = (i) => ((i + 0.5) / n) * W;
+    const y = (val) => H - padB - ((val - lo) / (hi - lo)) * (H - padB - 2);
+    // Thresholds the board actually grades this quantity on, where they fall in range.
+    const thr = bounds.map((b, k) => (b > lo && b < hi)
+      ? `<line x1="0" x2="${W}" y1="${y(b).toFixed(2)}" y2="${y(b).toFixed(2)}" stroke="${(v.colors || [])[k + 1] || "#888"}" stroke-width="0.3" stroke-dasharray="1.4 1.4" opacity="0.75"></line>` : "").join("");
+    // The past is shaded, so "what happened" is never mistaken for "what is forecast".
+    const pastBox = cut > 0
+      ? `<rect x="0" y="0" width="${(x(cut - 0.5)).toFixed(2)}" height="${H - padB}" class="db-mgpast"></rect>` : "";
+    const nowLine = `<line x1="${x(cut - 0.5).toFixed(2)}" x2="${x(cut - 0.5).toFixed(2)}" y1="0" y2="${H - padB}" stroke="currentColor" stroke-width="0.4" opacity="0.6"></line>`;
+    const zero = (lo < 0 && hi > 0)
+      ? `<line x1="0" x2="${W}" y1="${y(0).toFixed(2)}" y2="${y(0).toFixed(2)}" stroke="currentColor" stroke-width="0.3" opacity="0.35"></line>` : "";
+    // The band between the highest and lowest centre on each day, filled. Six lines crossing
+    // each other is the thing that makes a multi-centre meteogram hard to read; the band is
+    // the spread itself, which is what the page is actually for (WMO-No. 1091, 2012), and the
+    // lines stay on top of it for anyone who wants to know WHICH centre is which.
+    const bandPts = [];
+    const bandLo = [];
+    for (let i = 0; i < n; i++) {
+      const col = names.map((m) => rows[m][i]).filter((q) => q != null);
+      if (col.length < 2) continue;
+      bandPts.push(`${x(i).toFixed(2)},${y(Math.max(...col)).toFixed(2)}`);
+      bandLo.unshift(`${x(i).toFixed(2)},${y(Math.min(...col)).toFixed(2)}`);
+    }
+    const band = bandPts.length > 1
+      ? `<polygon points="${bandPts.concat(bandLo).join(" ")}" class="db-mgband"></polygon>` : "";
+    // The normal for the time of year, where NASA POWER's grid cell was measured to sit at
+    // this district's elevation at all. A long dash so it never reads as a forecast.
+    const normal = norm == null || !(norm > lo && norm < hi) ? "" :
+      `<line x1="0" x2="${W}" y1="${y(norm).toFixed(2)}" y2="${y(norm).toFixed(2)}" class="db-mgnorm"></line>
+       <text x="${(W - 0.6).toFixed(2)}" y="${(y(norm) - 0.9).toFixed(2)}" text-anchor="end" font-size="2.6" class="db-mgnormtx">normal ${norm}</text>`;
+    const lines = names.map((m, mi) => {
+      const col = MG_COLORS[mi % MG_COLORS.length];
+      const ref = m === "ECMWF";
+      const pts = rows[m].map((val, i) => val == null ? null : `${x(i).toFixed(2)},${y(val).toFixed(2)}`);
+      // Split on gaps: a centre that stops at day 6 must not be joined across the hole.
+      const runs = [];
+      let cur = [];
+      for (const pt of pts) { if (pt) cur.push(pt); else { if (cur.length > 1) runs.push(cur); cur = []; } }
+      if (cur.length > 1) runs.push(cur);
+      return runs.map((r) => `<polyline points="${r.join(" ")}" fill="none" stroke="${col}" stroke-width="${ref ? 0.9 : 0.55}" stroke-linejoin="round" opacity="${ref ? 1 : 0.8}"${ref ? "" : ' stroke-dasharray="2 1.2"'} class="db-mgline"></polyline>`).join("");
+    }).join("");
+    // The spread, as two numbers: the widest single day, and the TYPICAL day.
+    //
+    // Only the typical one may be compared with the sampling floor. The floor is a mean
+    // absolute difference between two samplings of one model on one day, so the maximum over
+    // six centres and fifteen days clears it almost always - flagging on the maximum lit up
+    // every quantity in every district, including Badin's rain at 0.6 mm against a floor of
+    // 0.54. The median daily spread is the like-for-like figure, and a median above the floor
+    // means the centres genuinely disagree on most days rather than on one.
+    const spreads = [];
+    let worst = 0, worstDay = null;
+    for (let i = 0; i < n; i++) {
+      const col = names.map((m) => rows[m][i]).filter((q) => q != null);
+      if (col.length < 2) continue;
+      const dd = Math.max(...col) - Math.min(...col);
+      spreads.push(dd);
+      if (dd > worst) { worst = dd; worstDay = i; }
+    }
+    spreads.sort((a, b) => a - b);
+    const typical = spreads.length ? spreads[Math.floor(spreads.length / 2)] : 0;
+    const beyond = v.floor != null && typical > v.floor;
+    return `<div class="db-mgpanel">
+      <div class="db-mghead"><b>${esc(v.label)}</b><span>${esc(v.unit || "")}</span>
+        ${worstDay == null ? "" : `<span class="db-mgspread${beyond ? " wide" : ""}" title="${esc(v.floor == null ? "No sampling floor has been measured for this quantity" : beyond ? `On a typical day the centres differ by ${typical.toFixed(1)} ${v.unit}, more than the ${v.floor} ${v.unit} one model differs by when sampled two ways - so they genuinely disagree` : `On a typical day the centres differ by ${typical.toFixed(1)} ${v.unit}, within the ${v.floor} ${v.unit} one model differs by when sampled two ways - so this is mostly sampling`)}">${typical.toFixed(1)} apart on a typical day, up to ${worst.toFixed(1)} ${esc(v.unit || "")} on ${esc(this.#shortDay(days[worstDay], worstDay - cut))}</span>`}</div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(v.label)}, every centre">
+        ${pastBox}${thr}${zero}${band}${normal}${lines}${nowLine}${cursor}
+      </svg>
+      ${v.note ? `<div class="db-chartnote">${esc(v.note)}</div>` : ""}
+    </div>`;
+  }
+
+  /** Chance of snow, read off the centres already on the page.
+   *
+   *  A probability made by counting how many models of a set say a thing is the standard way
+   *  a multi-model probability is produced (WMO-No. 1091, 2012), and it costs nothing extra
+   *  here because all six snow series are already loaded. The second row is the temperature
+   *  cross-check against the 1.0 degC rain-snow threshold of Jennings et al. (2018), which is
+   *  why a day can have precipitation and no snow.
+   */
+  #mgSnow(doc) {
+    const c = doc.chance;
+    if (!c) return "";
+    const days = doc.days, n = days.length, cut = doc.first_forecast ?? 0;
+    if (c.quiet) {
+      return `<div class="db-mgpanel">
+        <div class="db-mghead"><b>Chance of snow</b><span>%</span>
+          <span class="db-mgspread">none of the centres expects snow this week</span></div>
+        <div class="db-chartnote">${esc(c.note)}</div></div>`;
+    }
+    const W = 100, H = 26, padB = 6;
+    const bw = W / n;
+    const y = (pc) => H - padB - (pc / 100) * (H - padB - 2);
+    const bars = (c.snow || []).map((pc, i) => {
+      if (pc == null) return "";
+      const cnt = (c.counts || [])[i];
+      const lab = `${this.#shortDay(days[i], i - cut)}: ${pc}% chance of snow${cnt ? ` (${cnt[0]} of ${cnt[1]} centres)` : ""}`;
+      return `<rect x="${(i * bw + bw * 0.2).toFixed(2)}" y="${y(pc).toFixed(2)}" width="${(bw * 0.6).toFixed(2)}" height="${Math.max(0.6, H - padB - y(pc)).toFixed(2)}" class="db-mgsnowbar" rx="0.5"><title>${esc(lab)}</title></rect>`;
+    }).join("");
+    const coldPts = (c.cold || []).map((pc, i) => pc == null ? null
+      : `${(i * bw + bw / 2).toFixed(2)},${y(pc).toFixed(2)}`).filter(Boolean);
+    const cold = coldPts.length > 1
+      ? `<polyline points="${coldPts.join(" ")}" class="db-mgcold" fill="none"></polyline>` : "";
+    const pastBox = cut > 0
+      ? `<rect x="0" y="0" width="${(cut * bw).toFixed(2)}" height="${H - padB}" class="db-mgpast"></rect>` : "";
+    const nowLine = `<line x1="${(cut * bw).toFixed(2)}" x2="${(cut * bw).toFixed(2)}" y1="0" y2="${H - padB}" stroke="currentColor" stroke-width="0.4" opacity="0.6"></line>`;
+    const peak = Math.max(...(c.snow || []).filter((q) => q != null).map(Number), 0);
+    const nums = (c.snow || []).map((pc, i) => pc == null ? "" :
+      `<text x="${(i * bw + bw / 2).toFixed(2)}" y="${(H - 1.6).toFixed(2)}" text-anchor="middle" font-size="3" fill="currentColor" opacity="0.8">${pc}</text>`).join("");
+    return `<div class="db-mgpanel">
+      <div class="db-mghead"><b>Chance of snow</b><span>%</span>
+        <span class="db-mgspread">peaks at ${peak}% this week</span>
+        <span class="db-mgkey sm"><i class="line cold"></i>at or below ${c.rain_snow_c} °C</span></div>
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chance of snow by day">
+        ${pastBox}${bars}${cold}${nowLine}${nums}<rect class="db-mgcursor" x="0" y="0" width="${bw.toFixed(2)}" height="${(H - padB).toFixed(2)}"></rect>
+      </svg>
+      <div class="db-chartnote">${esc(c.note)}</div>
+    </div>`;
+  }
+
+  /** The texture of the week from one centre: humidity, chance of precipitation, wind, cloud.
+   *
+   *  These are not multi-model comparisons and do not pretend to be - they are one centre's
+   *  detail, labelled with the centre's name. Asking six centres for them would have
+   *  multiplied the cost of the page for no extra reading.
+   */
+  #mgDetail(doc) {
+    const det = doc.detail;
+    if (!det?.rows?.length) return "";
+    const days = doc.days, n = days.length, cut = doc.first_forecast ?? 0;
+    const dirRow = det.rows.find((r) => r.k === "dir");
+    const norm = {};
+    for (const [, nv] of Object.entries((doc.normals?.values) || {})) {
+      for (const k of nv.applies || []) norm[k] = nv.v;
+    }
+    const rows = det.rows.filter((r) => r.k !== "dir").map((r) => {
+      const nums = r.v.filter((q) => q != null);
+      if (!nums.length) return "";
+      const W = 100, H = 18, padB = 5.5;
+      const pct = r.unit === "%";
+      const lo = pct ? 0 : Math.min(...nums, norm[r.k] ?? Infinity);
+      const hi = Math.max(pct ? 100 : Math.max(...nums), norm[r.k] ?? -Infinity, lo + 1);
+      const x = (i) => ((i + 0.5) / n) * W;
+      const y = (val) => H - padB - ((val - lo) / (hi - lo)) * (H - padB - 1.5);
+      const pts = r.v.map((val, i) => val == null ? null : `${x(i).toFixed(2)},${y(val).toFixed(2)}`);
+      const runs = []; let cur = [];
+      for (const pt of pts) { if (pt) cur.push(pt); else { if (cur.length > 1) runs.push(cur); cur = []; } }
+      if (cur.length > 1) runs.push(cur);
+      const foot = (pt) => `${pt.split(",")[0]},${(H - padB).toFixed(2)}`;
+      const area = runs.map((rr) => `<polygon points="${[foot(rr[0]), ...rr, foot(rr[rr.length - 1])].join(" ")}" class="db-mgfill"></polygon>`).join("");
+      const line = runs.map((rr) => `<polyline points="${rr.join(" ")}" class="db-mgdline" fill="none"></polyline>`).join("");
+      const dots = r.v.map((val, i) => val == null ? "" :
+        `<circle cx="${x(i).toFixed(2)}" cy="${y(val).toFixed(2)}" r="0.55" class="db-mgdot"><title>${esc(`${this.#shortDay(days[i], i - cut)}: ${val} ${r.unit}`)}</title></circle>`).join("");
+      const nline = norm[r.k] == null || !(norm[r.k] > lo && norm[r.k] < hi) ? "" :
+        `<line x1="0" x2="${W}" y1="${y(norm[r.k]).toFixed(2)}" y2="${y(norm[r.k]).toFixed(2)}" class="db-mgnorm"></line>`;
+      const pastBox = cut > 0
+        ? `<rect x="0" y="0" width="${x(cut - 0.5).toFixed(2)}" height="${H - padB}" class="db-mgpast"></rect>` : "";
+      const nowLine = `<line x1="${x(cut - 0.5).toFixed(2)}" x2="${x(cut - 0.5).toFixed(2)}" y1="0" y2="${H - padB}" stroke="currentColor" stroke-width="0.4" opacity="0.5"></line>`;
+      const nums2 = r.v.map((val, i) => val == null ? "" :
+        `<text x="${x(i).toFixed(2)}" y="${(H - 1.2).toFixed(2)}" text-anchor="middle" font-size="2.9" fill="currentColor" opacity="0.8">${Math.round(val)}</text>`).join("");
+      return `<div class="db-mgdet">
+        <div class="db-mgdethead"><b>${esc(r.label)}</b><span>${esc(r.unit)}</span>
+          ${norm[r.k] == null ? "" : `<em>normal ${norm[r.k]} ${esc(r.unit)}</em>`}</div>
+        <svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(r.label)} by day">
+          ${pastBox}${area}${nline}${line}${dots}${nowLine}${nums2}
+        </svg>
+        <div class="db-chartnote">${esc(r.about)}</div>
+      </div>`;
+    }).join("");
+    const arrows = !dirRow ? "" : `<div class="db-mgdet">
+      <div class="db-mgdethead"><b>${esc(dirRow.label)}</b><span>direction</span></div>
+      <div class="db-mgdirs">${dirRow.v.map((deg, i) => deg == null ? `<span></span>`
+        : `<span title="${esc(`${this.#shortDay(days[i], i - cut)}: from the ${COMPASS_WORD(deg)} (${Math.round(deg)}°)`)}"><i style="transform:rotate(${Math.round(Number(deg) + 180)}deg)">↑</i><em>${COMPASS(deg)}</em></span>`).join("")}</div>
+      <div class="db-chartnote">${esc(dirRow.about)} The arrow points the way the wind is blowing.</div>
+    </div>`;
+    return `<details class="db-mgdetails"><summary>The week in detail — ${esc(det.model)} only (${det.rows.length} more readings)</summary>
+      ${rows}${arrows}</details>`;
+  }
+
+  /** The whole animated multi-centre meteogram for the district that is open. */
+  #meteogram(d, hazards) {
+    const doc = this.#mg.get(d.name);
+    if (!doc) {
+      const st = this.#mgState.get(d.name);
+      if (st === "failed") return `<p class="db-note db-warn">The other forecast centres could not be reached for ${esc(d.name)}.</p>`;
+      this.#loadMeteogram(d.name);
+      return `<p class="db-note">Reading the other forecast centres for ${esc(d.name)}…</p>`;
+    }
+    const want = hazards && hazards.size ? hazards : null;
+    const vars = (doc.vars || []).filter((v) => doc.series?.[v.k] && (!want || (v.h && want.has(v.h))));
+    if (!vars.length) return `<p class="db-note">None of the hazards selected has a measured curve the other centres also publish.</p>`;
+    const n = doc.days.length;
+    // The animation is a CSS keyframe on one rect per panel, so a paused meteogram costs
+    // nothing at all: no timer, no re-render, no JavaScript running between frames.
+    const cursor = `<rect class="db-mgcursor" x="0" y="0" width="${(100 / n).toFixed(2)}" height="28"></rect>`;
+    // The normal for the time of year, matched to the panels it was measured on. Dropped
+    // entirely where NASA POWER's cell was measured not to sit at this district's elevation.
+    const norm = {};
+    for (const [, nv] of Object.entries((doc.normals?.values) || {})) {
+      for (const k of nv.applies || []) norm[k] = nv.v;
+    }
+    const panels = vars.map((v) => this.#mgPanel(v, doc.series[v.k], doc, cursor, norm[v.k])).join("");
+    const snow = (!want || want.has("snow")) ? this.#mgSnow(doc) : "";
+    const axis = doc.days.map((day, i) => `<span class="${i < (doc.first_forecast ?? 0) ? "past" : ""}">${esc(this.#shortDay(day, i - (doc.first_forecast ?? 0)))}</span>`).join("");
+    const centres = (doc.centres || []).map((c, i) =>
+      `<span class="db-mgkey" title="${esc(c.about)}"><i style="background:${MG_COLORS[i % MG_COLORS.length]}"></i>${esc(c.m)}</span>`).join("");
+    return `<div class="db-mg${this.#mgPlay ? " playing" : ""}">
+      <div class="db-mgbar">
+        <button type="button" class="db-btn" data-db-act="mgplay">${this.#mgPlay ? "Pause" : "Play the week"}</button>
+        <div class="db-mgkeys">${centres}</div>
+      </div>
+      ${panels}${snow}
+      <div class="db-mgaxis">${axis}</div>
+      ${this.#mgDetail(doc)}
+      <p class="db-note">${esc(doc.past_note)}</p>
+      <p class="db-note">${esc(doc.point_note)}</p>
+      ${doc.normals ? `<p class="db-note${doc.normals.usable === false ? " db-warn" : ""}">${esc(doc.normals.note)}${doc.normals.usable === false ? "" : ` Source: ${esc(doc.normals.source)}.`}</p>` : ""}
+    </div>`;
+  }
+
+  #shortDay(iso, i) {
+    if (i === 0) return "Today";
+    const d = new Date(`${iso}T00:00:00Z`);
+    if (Number.isNaN(+d)) return String(iso).slice(5);
+    const wd = d.toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" });
+    // The meteogram runs a week into the past, where a bare weekday is ambiguous: "Thu"
+    // could be four days ago or three days ahead.
+    return i < 0 ? `${wd} ${iso.slice(5)}` : wd;
+  }
+
+  /** The charts that apply to the hazards asked for (all measured ones when none are given). */
+  #charts(d, hazards) {
+    const doc = this.#doc;
+    const days = doc.series_days || [], meta = doc.series_meta || [], ser = d.series;
+    if (!days.length || !ser) return "";
+    const want = hazards && hazards.size ? hazards : null;
+    const out = meta.filter((m) => ser[m.k] && (!want || (m.h && want.has(m.h))))
+      .map((m) => this.#chart(m, ser[m.k], days)).join("");
+    return out;
+  }
+
+  /** Level per hazard for each day of the week, as a compact grid. */
+  #weekGrid(d) {
+    const doc = this.#doc;
+    const days = doc.series_days || [];
+    if (!days.length) return "";
+    const byH = {};
+    for (const e of d.hazards || []) {
+      const k = e.day ?? 0;
+      if (k < 0 || k >= days.length) continue;
+      (byH[e.h] ||= {});
+      if (!byH[e.h][k] || e.lvl > byH[e.h][k].lvl) byH[e.h][k] = e;
+    }
+    const keys = Object.keys(byH).sort((a, b) =>
+      Math.max(...Object.values(byH[b]).map((e) => e.lvl)) - Math.max(...Object.values(byH[a]).map((e) => e.lvl)));
+    if (!keys.length) return `<p class="db-note">Nothing above Normal anywhere in the week for this district.</p>`;
+    const head = days.map((x, i) => `<th>${esc(this.#shortDay(x, i))}</th>`).join("");
+    const rows = keys.map((h) => `<tr><td>${esc(doc.hazards[h] || h)}</td>${days.map((_x, i) => {
+      const e = byH[h][i];
+      if (!e) return `<td class="db-wk0"></td>`;
+      const c = doc.colors[e.lvl];
+      return `<td class="db-wkc" style="background:${c};color:${textOn(c)}" title="${esc(`${doc.ladder[e.lvl]} — ${e.v} (${e.src})`)}">${e.lvl}</td>`;
+    }).join("")}</tr>`).join("");
+    return `<table class="db-table db-week2"><thead><tr><th>Hazard</th>${head}</tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  /** Every reading the board holds for this district, as numbers rather than prose. */
+  #valueTable(d, hazards) {
+    const doc = this.#doc;
+    const want = hazards && hazards.size ? hazards : null;
+    const rows = (d.hazards || []).filter((e) => !want || want.has(e.h))
+      .sort((a, b) => (b.lvl - a.lvl) || ((a.day ?? 0) - (b.day ?? 0)))
+      .map((e) => {
+        const c = doc.colors[e.lvl];
+        return `<tr><td>${esc(doc.hazards[e.h] || e.h)}</td>
+          <td><span class="db-lvl sm" style="background:${c};color:${textOn(c)}">${esc(doc.ladder[e.lvl])}</span></td>
+          <td>${esc(whenTxt(e.day))}</td><td>${esc(e.v)}</td>
+          <td>${esc(e.src)}</td><td>${e.conf == null ? "" : Math.round(e.conf * 100) + "%"}</td></tr>`;
+      }).join("");
+    if (!rows) return `<p class="db-note">No readings above Normal for the hazards selected.</p>`;
+    return `<table class="db-table db-src"><thead><tr><th>Hazard</th><th>Level</th><th>When</th>
+      <th>Reading</th><th>Source</th><th>Confidence</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  #districtView() {
+    const doc = this.#doc, ui = this.#ui;
+    const hits = this.#districtMatches(ui.dq);
+    const d = (doc.districts || []).find((x) => x.name === ui.dsel);
+    const list = !ui.dq.trim() ? ""
+      : hits.length ? `<div class="db-dhits">${hits.slice(0, 12).map((h) =>
+          `<button type="button" class="db-clr${h.name === ui.dsel ? " on" : ""}" data-db-act="dpick" data-name="${esc(h.name)}">${esc(h.name)} <small>${esc(h.province)}</small></button>`).join("")}</div>`
+        : `<p class="db-note">No district matches “${esc(ui.dq)}”.</p>`;
+    const search = `<div class="db-dsearch">
+      <input type="search" data-db-ui="dq" value="${esc(ui.dq)}" placeholder="Type a district name…"
+             aria-label="Find a district" autocomplete="off" list="db-dlist">
+      <datalist id="db-dlist">${(doc.districts || []).map((x) => `<option value="${esc(x.name)}"></option>`).join("")}</datalist>
+    </div>${list}`;
+
+    if (!d) return `<h4>One district in detail</h4>
+      <p class="db-note">Type a district name to see its whole week: the level for every hazard on every day, the forecast numbers behind those levels as charts, and every reading with its source and confidence.</p>
+      ${search}`;
+
+    const sel = ui.hazards;
+    const charts = this.#charts(d, sel);
+    const chosen = sel.size ? [...sel].map((h) => doc.hazards[h] || h).join(", ") : "all hazards";
+    const worst = Math.max(0, ...(d.hazards || []).filter((e) => !this.#lane(e.h)).map((e) => e.lvl));
+    const wc = doc.colors[worst];
+    return `${search}
+      <div class="db-cardhead"><div><b>${esc(d.name)}</b><small>${esc(d.province)}${d.population ? ` · ${people(d.population)} people` : ""}</small></div>
+        <span class="db-lvl" style="background:${wc};color:${textOn(wc)}">${esc(doc.ladder[worst])}</span></div>
+      <button type="button" class="db-btn" data-db-act="zoom" data-name="${esc(d.name)}">Zoom to district</button>
+
+      <h4>The week, hazard by hazard</h4>
+      <p class="db-note">Level 0–4 for each day. Hover a cell for the reading behind it.</p>
+      ${this.#weekGrid(d)}
+
+      <h4>The numbers behind the levels</h4>
+      <p class="db-note">Showing ${esc(chosen)}. ${charts ? "Bar height is the number the forecast gives; bar colour is that day's level. Hover a bar for both." : ""}</p>
+      ${charts || `<p class="db-note">No measured series for ${esc(chosen)}. Rain, snow, heat, cold and wind come from ECMWF district reports and can be charted; air, fog, floods, glacial lakes, food, drought and the PMD lane are levels from other products or from categorical rules, so there is no curve to draw without inventing one.</p>`}
+
+      <h4>What the other forecast centres say</h4>
+      <p class="db-note">Six centres on one axis, the week behind and the week ahead. The solid
+      line is ECMWF, the model the levels above come from; the dotted lines are the others. Where
+      they fan out, the forecast is less settled than a single line makes it look.</p>
+      ${this.#meteogram(d, sel)}
+
+      <h4>Every reading</h4>
+      ${this.#valueTable(d, sel)}
+      ${this.#background({ per: [], d })}${this.#riskCard(d)}`;
   }
 
   #method() {
@@ -1062,6 +1697,7 @@ export class DecisionBoardControl {
     if (t.dataset.dbAct === "close") return this.close();
     if (t.dataset.dbAct === "refresh") { this.#watchProgress(true); return this.#load(); }
     if (t.dataset.dbAct === "zoom") return this.#zoom(t.dataset.name);
+    if (t.dataset.dbAct === "dpick") { this.#ui.dsel = t.dataset.name; this.#ui.tab = "district"; return this.#draw(); }
     if (t.dataset.dbAct === "brief") return this.#brief(t.dataset.fmt, t);
     if (t.dataset.dbSet) {
       this.#ui[t.dataset.dbSet] = t.dataset.dbSet === "win" ? Number(t.dataset.v) : t.dataset.v;
@@ -1074,6 +1710,7 @@ export class DecisionBoardControl {
       this.#ui.hazards.has(h) ? this.#ui.hazards.delete(h) : this.#ui.hazards.add(h);
       return this.#draw();
     }
+    if (t.dataset.dbAct === "mgplay") { this.#mgPlay = !this.#mgPlay; return this.#draw(); }
     if (t.dataset.dbAct === "chips") { this.#ui.chips = !this.#ui.chips; return this.#draw(); }
     if (t.dataset.dbAct === "ol-copy") {
       const txt = this.#outlookText();
