@@ -80,6 +80,7 @@ import "./story-air-quality-watch.js";
 // after the others' (see that file's _hide()).
 import "./story-flood-watch.js";
 import "./story-food-security-watch.js";
+import { installFontStackFix } from "./font-stack.js";
 
 
 // ---- Mapbox token handling ----
@@ -296,6 +297,12 @@ class DashboardManager {
       // effect on any interaction/rendering behavior otherwise.
       preserveDrawingBuffer: true,
     });
+
+    // Three of NCOP's basemaps are served by OpenFreeMap, whose glyph host has Noto Sans and not
+    // Open Sans. Mapbox GL asks for a whole font stack in one request, so one wrong name 404s the
+    // lot and the labels vanish. This translates every layer's text-font to the active style's
+    // own fonts, once, for every module that adds a symbol layer.
+    installFontStackFix(this.#map);
 
     // Find out straight away which boundary server is answering, rather than waiting for the
     // map to run into a dead one. A host that drops connections silently takes the browser's

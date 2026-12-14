@@ -192,6 +192,29 @@ export const roadToggleItems = {
 };
 
 // ----------------------------------------------------------------- popups
+/**
+ * The OpenStreetMap network as another panel needs to draw it: the same vector source, the same
+ * class filter, the same colours and the same widths the sidebar layer uses. Exported rather than
+ * copied so the Decision Board and the sidebar can never disagree about which road is which.
+ *
+ * NCOP holds no local-road GEOMETRY of its own - `osm_roads.py` reads the 160 MB country extract
+ * once a month and keeps only kilometres per pixel, never the lines - so this source is the only
+ * place the other routes exist, and it costs NCOP nothing: the tiles come from OpenFreeMap
+ * straight to the browser, for the viewport only.
+ */
+export const osmRoadSpec = {
+  source: roadToggleItems.osm_roads.source,
+  sourceLayer: "transportation",
+  isClass,
+  isMajor,
+  unpaved,
+  colorByClass,
+  roadWidth,
+  widthExpr,
+  rank,
+  casing: CASING,
+};
+
 const CLASS_NAMES = { motorway: "Motorway", trunk: "Trunk road (national highway)", primary: "Primary road", secondary: "Secondary road",
   tertiary: "Tertiary road", minor: "Minor road", track: "Track" };
 

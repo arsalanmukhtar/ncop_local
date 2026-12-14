@@ -1189,3 +1189,71 @@
 /* The road legend sits above the board's district legend, which keeps its own corner. */
 .db-maplegend.db-suslegmap { bottom: auto; top: 12px; }
 .db-maplegend.db-suslegmap i { height: 4px; border-radius: 2px; }
+
+/* One susceptibility section per picked hazard, and the exposure table inside it.
+   Theme variables only; the class swatches are hazard data colours set inline from the
+   server's own palette and are never themed. */
+.decision-board .db-sushz {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin: 8px 0 4px; padding-top: 6px; border-top: 1px dotted var(--border-light);
+}
+.decision-board .db-sushz:first-of-type { border-top: none; padding-top: 0; }
+.decision-board .db-sushzname { font-size: 11.5px; font-weight: 600; }
+.decision-board .db-sushz .db-susacts { margin: 0; }
+.decision-board .db-sustab { width: 100%; border-collapse: collapse; font-size: 11px; margin: 4px 0 2px; }
+.decision-board .db-sustab th {
+    text-align: right; font-weight: 600; padding: 2px 4px; white-space: nowrap;
+    border-bottom: 1px solid var(--border-light);
+}
+.decision-board .db-sustab th:first-child { text-align: left; }
+.decision-board .db-sustab td {
+    text-align: right; padding: 2px 4px; font-variant-numeric: tabular-nums;
+    border-bottom: 1px dotted var(--border-light);
+}
+.decision-board .db-sustab td:first-child { text-align: left; color: var(--text-secondary); }
+
+/* ---------------------------------------------------------------- provincial analysis
+   The Provinces tab. Theme variables only; every level colour is set inline from the
+   server's own ladder palette, which is hazard data and is never themed. */
+.decision-board .db-pvwrap { display: flex; flex-direction: column; gap: 10px; }
+.decision-board .db-pvlead { font-weight: 600; color: var(--text-primary); }
+.decision-board .db-pv {
+    border: 1px solid var(--border-light); border-radius: 8px;
+    background: var(--surface-raised, transparent); overflow: hidden;
+}
+.decision-board .db-pvhead {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px; border-left: 4px solid var(--c, var(--border-dark));
+    border-bottom: 1px solid var(--border-light);
+}
+.decision-board .db-pvhead b { font-size: 12.5px; }
+.decision-board .db-pvhead small { color: var(--text-secondary); font-size: 10.5px; margin-left: 6px; }
+.decision-board .db-pv .db-lv {
+    padding: 1px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+}
+.decision-board .db-pvnote { font-size: 11px; color: var(--text-secondary); margin: 6px 10px; }
+.decision-board .db-pvnote em { color: var(--text-muted); font-style: italic; }
+.decision-board .db-pvnote.db-quiet { color: var(--text-muted); }
+.decision-board .db-pvtab { width: 100%; border-collapse: collapse; font-size: 11px; }
+.decision-board .db-pvtab th {
+    text-align: left; font-weight: 600; padding: 3px 8px; white-space: nowrap;
+    color: var(--text-secondary); border-bottom: 1px solid var(--border-light);
+}
+.decision-board .db-pvtab td { padding: 3px 8px; border-bottom: 1px dotted var(--border-light); vertical-align: top; }
+.decision-board .db-pvtab .db-pvh { font-weight: 600; white-space: nowrap; }
+.decision-board .db-pvppl { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.decision-board .db-pvwhen { white-space: nowrap; }
+.decision-board .db-pvwhere { color: var(--text-secondary); }
+.decision-board .db-pvwhere em { font-style: normal; color: var(--text-muted); }
+/* One tick per day out to that hazard's own level horizon, so the row shows at a glance
+   both when it starts and how far the hazard is allowed to speak at all. */
+.decision-board .db-pvspark { display: inline-flex; gap: 1px; margin-left: 6px; vertical-align: middle; }
+.decision-board .db-pvspark i { width: 4px; height: 10px; border-radius: 1px; display: inline-block; }
+.decision-board .db-pvmore { margin-top: 10px; }
+.decision-board .db-pvmore > summary { cursor: pointer; font-size: 11px; color: var(--ndma-blue); }
+.decision-board .db-pvmore ul { font-size: 11px; color: var(--text-secondary); padding-left: 16px; margin: 6px 0; }
+.decision-board .db-pvmore li { margin-bottom: 3px; }
+
+/* A week-matrix column past the level horizon of every hazard selected: the days exist,
+   but nothing may colour them, so the header says so rather than leaving it a mystery. */
+.decision-board .db-week th.db-far { color: var(--text-muted); font-style: italic; }

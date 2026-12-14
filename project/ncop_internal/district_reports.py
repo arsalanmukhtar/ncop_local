@@ -57,6 +57,7 @@ FAIL_S = 300
 
 GEOSERVER_GCOP = "http://172.18.7.35:8080/geoserver/wfs"
 GEOSERVER_INFRA = "http://172.18.7.21:8080/geoserver/wfs"
+WFS_TIMEOUT = (5, 300)        # (connect, read) for every GeoServer WFS CSV stream below
 # key -> (wfs base, typeName, unit, label)
 ASSETS = {
     "highways_km": (GEOSERVER_INFRA, "infrastructure_global:highways", "km", "National highways"),
@@ -253,7 +254,10 @@ _e_lock = threading.Lock()
 def _wfs_csv(base, type_name):
     params = {"service": "WFS", "version": "1.0.0", "request": "GetFeature", "typeName": type_name,
               "outputFormat": "csv", "srsName": "EPSG:4326", "propertyName": "geom"}
-    r = requests.get(base, params=params, timeout=300, stream=True)
+    # (connect, read): a dead GeoServer must fail in seconds, not hold a build open for
+    # five minutes. Measured 14 Dec 2026 - gcop:settlements on a down host stalled a
+    # road-network build for the full 300 s before it raised.
+    r = requests.get(base, params=params, timeout=WFS_TIMEOUT, stream=True)
     r.raise_for_status()
     r.raw.decode_content = True           # GeoServer gzips the CSV
     reader = csv.reader(io.TextIOWrapper(r.raw, encoding="utf-8", newline=""))
@@ -702,6 +706,61 @@ ECMWF = {"heat_index_fc": HEAT, "ecmwf_temperature_850hPa": T850, "ecmwf_total_p
 # 0.25° cells centred on multiples of 0.25 over the district window (ECMWF's own grid points).
 _EC = {"west": 60.25, "north": 37.75, "res": 0.25, "cols": 73, "rows": 59}
 
+# ---------------------------------------------------------------------------
+# How far ahead a district report may read, and why it is NOT the map slider's horizon
+# ---------------------------------------------------------------------------
+# MEASURED 14 Dec 2026, against the live collection rather than the documentation: the
+# 00Z run of ECMWF/NRT_FORECAST/IFS/OPER in Earth Engine carries 85 steps reaching
+# forecast_hours 360 - fifteen days, not the ten this file used to cap itself at with
+# min(240, ...). Every band the reports need is published at all 85 steps, and past 144 h
+# the 3-hourly window fields are replaced by their 6-hourly equivalents
+# (min_2m_temperature_last_3h -> _last_6h, max_10m_wind_gust_last_3h ->
+# _since_last_post_processing), which the patterns below already match and which tile a
+# whole day with no gap.
+#
+# THE HORIZON IS DELIBERATELY DECOUPLED FROM THE MAP LAYER. A report asks Earth Engine for
+# one computePixels over a 73 x 59 grid with one band per day, so five more days cost
+# almost nothing: measured 14 Dec 2026, going from 10 to 15 days took rain from 1.0 s to
+# 1.0 s, lowest temperature 1.1 -> 1.2 s, gusts 1.6 -> 1.2 s and snow 1.3 -> 2.0 s. The map
+# SLIDER is a different matter - every frame there is a rendered, stored tile pyramid, so
+# five more days would be 50% more tiles for days whose band does not survive a change of
+# run (see decision_board.HAZARD_HORIZON). The slider therefore keeps its ten days and the
+# report appends the rest itself, for the whole-day aggregates where a date is all that is
+# needed to build the image.
+HORIZON_DAYS = 15
+# Keys whose frames are WHOLE UTC DAYS, so an extra frame needs nothing but its date. The
+# sub-daily keys (precipitation type, cloud cover, CAPE, 850 hPa temperature) are left out:
+# their frames carry a specific instant and are the slider's own business.
+DAILY_KEYS = ("ecmwf_total_precip", "ecmwf_snowfall", "ecmwf_cyclone", "ecmwf_min_temp",
+              "ecmwf_temp_2m", "ecmwf_runoff", "ecmwf_soil_moisture", "heat_index_fc")
+
+
+def _extended_frames(key, frames, run_dt):
+    """The layer's frames, followed by whole-day frames out to HORIZON_DAYS.
+
+    Appends only - the slider's frames keep their index and their url, so anything that
+    lines a report up against the layer by position still lines up.
+    """
+    if key not in DAILY_KEYS or not frames:
+        return list(frames)
+    out = list(frames)
+    have = {f["date"] for f in out}
+    first = (run_dt if run_dt.hour == 0 else run_dt + timedelta(hours=12)).date()
+    if key == "heat_index_fc":
+        # The heat index is read off the 06-12 UTC window, which for a 00Z run is the same
+        # day and for a 12Z run is the next one. build_heat picks its first day the same way.
+        first = (run_dt + timedelta(hours=6)).date() if run_dt.hour == 0 else (run_dt + timedelta(days=1)).date()
+    reach = 360 if run_dt.hour == 0 else 348
+    for d in range(HORIZON_DAYS):
+        day = first + timedelta(days=d)
+        end_h = int(((datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+                      + timedelta(days=1)) - run_dt).total_seconds() // 3600)
+        if end_h > reach or day.isoformat() in have:
+            continue
+        out.append({"date": day.isoformat(), "time": None, "url": None})
+        have.add(day.isoformat())
+    return out
+
 
 def _ecmwf_images(ee, key, frames, run_dt):
     from . import ews_layers as ews
@@ -727,7 +786,31 @@ def _ecmwf_images(ee, key, frames, run_dt):
             lo = datetime(day.year, day.month, day.day, 6, tzinfo=timezone.utc)
             sel = col.filter(ee.Filter.rangeContains("forecast_time", int(lo.timestamp() * 1000),
                                                      int((lo + timedelta(hours=6)).timestamp() * 1000)))
-            img = sel.select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"]).map(lambda i: ews._heat_index_image(ee, i)).max()
+            if a + 9 <= 144:
+                # 3-hourly: the afternoon peak is simply the hottest of 06, 09 and 12 UTC.
+                img = sel.select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"]).map(lambda i: ews._heat_index_image(ee, i)).max()
+            else:
+                # Past 144 h the run is 6-hourly, so 09 UTC - 14:00 PKT, which is when the heat
+                # index actually peaks - is not published. Taking the hottest of the 06 and 12 UTC
+                # SNAPSHOTS misses it: measured 14 Dec 2026 over all 4,307 ECMWF cells on days 1-5
+                # of the live run, where both samplings exist, that under-read the day's peak by
+                # 1.39 to 1.66 degC on average, by up to 7.76 degC, on 81-85% of cells. A whole
+                # heat band is 5-9 degC wide, so it would have silently talked the board out of
+                # heat warnings at long lead - the same failure the GDFS minimum temperature was
+                # rejected for (see MINTEMP).
+                #
+                # The run publishes a TRUE maximum over each 6 h window instead. Paired with the
+                # window's moistest dewpoint it reproduces the 3-hourly peak to a mean of +0.17 to
+                # +0.33 degC and a MAE of 0.27-0.36 degC, and it errs WARM, which is the safe
+                # direction for a heat warning. The band is matched by pattern for the same reason
+                # the minimum temperature is: it is named per step length.
+                #
+                # This also corrects an error that was already there. The last day of the old
+                # seven-day heat layer sits at 150-156 h for a 00Z run, so it was ALREADY being
+                # read from the two snapshots, about 1.6 degC too cool, before any of this.
+                tmax = step(a + 12).select("max_2m_temperature.*").rename("temperature_2m_sfc")
+                tdew = sel.select("dewpoint_temperature_2m_sfc").max().rename("dewpoint_temperature_2m_sfc")
+                img = ews._heat_index_image(ee, ee.Image.cat([tmax, tdew]))
         elif key == "ecmwf_temperature_850hPa":
             img = step(h).select("temperature_pl850")
         elif key == "ecmwf_total_precip":
@@ -801,13 +884,14 @@ def _compute_stack(ee, images):
 def build_ecmwf(key):
     from . import ews_layers as ews
     spec = ECMWF[key]
-    layer = ews.get(key)                                   # the same frames the map slider shows
+    layer = ews.get(key)                                   # the frames the map slider shows ...
     frames = layer.get("frames") or []
     if not frames:
         raise RuntimeError("no frames")
     m = re.search(r"_r(\d{10})", frames[0].get("url") or "")
     run_dt = datetime.strptime(m.group(1), "%Y%m%d%H").replace(tzinfo=timezone.utc) if m else ews.ifs_run(ews._ee())[0]
     ee = ews._ee()
+    frames = _extended_frames(key, frames, run_dt)         # ... plus the days only the board reads
     grids = _compute_stack(ee, _ecmwf_images(ee, key, frames, run_dt))
     g = _EC
     idx = cell_index(g["west"], g["north"], g["res"], -g["res"], g["cols"], g["rows"])
@@ -837,6 +921,14 @@ def build_ecmwf(key):
             rec["road_impact"] = rr
         rspec = {**rspec, "maps": [m for m in rspec.get("maps", []) if m not in AREA_MAPS or extra.get(f"_has_{m}")]}
         extra.update({"road_spec": rspec, "road_list": rlist, "_road_levels": rlevels})
+        # The local OpenStreetMap network, rated by the same rules and kept apart from the
+        # national table. Absent until the network has been built, and nothing requires it.
+        try:
+            olevels = osm_road_levels(key, grids)
+        except Exception:                                # noqa: BLE001
+            olevels, _ = None, log.warning("local road levels failed for %s", key, exc_info=True)
+        if olevels:
+            extra["_osm_road_levels"] = olevels
     return {
         **extra,
         "key": key, "label": ews.LAYERS[key]["label"], "source": layer.get("source"), "run": run_dt.isoformat(),
@@ -1414,7 +1506,7 @@ def snapshot_png(key, index):
     if key in ROAD_SPECS:
         hit = _cache.get(key)
         doc = hit[1] if hit else None
-        if doc and doc.get("_road_levels") and len(doc["_road_levels"]) == len(frames) and \
+        if doc and doc.get("_road_levels") and len(doc["_road_levels"]) >= len(frames) and \
                 doc["frames"][index]["key"] == re.sub(r"[^0-9A-Za-z]", "", f.get("time") or f["date"]):
             road_layer = doc["_road_levels"][index]
     suffix = "_roads" if road_layer is not None else ""
@@ -1979,6 +2071,22 @@ def snow_cover_modis():
     return frac, date
 
 
+def _pack_adv(adv, inside):
+    """One frame's 0/1/2 advisory grid as two packed bit planes over the inside cells."""
+    a = adv[inside]
+    return np.packbits(a >= 1), np.packbits(a == 2)
+
+
+def unpack_adv(packed, inside):
+    """The 2-D advisory grid back out of _pack_adv, zero outside Pakistan."""
+    n = int(inside.sum())
+    a1 = np.unpackbits(packed[0], count=n).astype(np.int8)
+    a2 = np.unpackbits(packed[1], count=n).astype(np.int8)
+    out = np.zeros(inside.shape, np.int8)
+    out[inside] = a1 + a2
+    return out
+
+
 def area_hazard(key, grids):
     """Area-wide chance of landslides (rain) or snow slides (snow), worst over the forecast, plus snow cover.
     Public part: km2 by advisory level, the worst day, top districts. Private part (_area_*): arrays for the maps."""
@@ -1988,6 +2096,7 @@ def area_hazard(key, grids):
     cell_km2 = (AREA_RES * 111.32) ** 2 * np.cos(np.radians(cls["lat"]))
     R = raster()
     out = {}
+    packed = []                        # per frame, the advisory grid as two bit planes (see _pack_adv)
     if key == "ecmwf_total_precip":
         T = _id_thresholds_mm()
         worst = np.zeros(inside.shape, np.int8)
@@ -2002,6 +2111,7 @@ def area_hazard(key, grids):
             adv = np.where(exceeded & (ls == 3), 2, np.where(exceeded | ((v >= LS_RAIN_GATE_MM) & (ls == 3)), 1, 0)).astype(np.int8)
             per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum())),
                               "by_district": _by_district(adv, cls["district"], inside, cell_km2, R["n"])})
+            packed.append(_pack_adv(adv, inside))
             better = adv > worst
             worst = np.where(better, adv, worst)
             day = np.where(better, fi, day)
@@ -2018,6 +2128,7 @@ def area_hazard(key, grids):
                                np.where((avc > 0) & (((avc >= 2) & (cum3 >= AV_POOR_MM)) | (cum3 >= AV_CRITICAL_MM)), 1, 0)).astype(np.int8)
                 per_frame.append({"warning_km2": round(float(cell_km2[(adv == 2) & inside].sum())), "watch_km2": round(float(cell_km2[(adv == 1) & inside].sum())),
                                   "by_district": _by_district(adv, cls["district"], inside, cell_km2, R["n"])})
+                packed.append(_pack_adv(adv, inside))
                 better = adv > worst
                 worst = np.where(better, adv, worst)
                 day = np.where(better, fi, day)
@@ -2075,6 +2186,15 @@ def area_hazard(key, grids):
     out["area_hazard"]["cell_km"] = round(AREA_RES * 111.32, 1)
     out["_area_worst"] = worst
     out["_area_day"] = day
+    # Per-FRAME advisory grids, so a susceptibility zone can be drawn for the day an operator
+    # picked rather than only for the worst of the window. worst + day cannot answer that: they
+    # say what the peak was and when, not what a cell was on some other day.
+    #
+    # Two bit planes per frame (adv >= 1, adv == 2) over the INSIDE cells only, which is what
+    # makes this affordable: the grid is 967 x 1200, but only 402,833 cells are in Pakistan, so a
+    # frame costs 2 x 402,833 / 8 = 98 kB instead of 1.16 MB, and nine frames come to under 0.9 MB
+    # per report. In-memory only - the _ keys are never written to disk or sent to a browser.
+    out["_area_levels"] = packed
     hit = (worst >= 1) & inside
     if out["area_hazard"]["kind"] == "landslide":
         out["_has_landslide_area"] = bool(hit.any())
@@ -2352,7 +2472,10 @@ _rp_lock = threading.Lock()
 def _road_csv(base, type_name):
     params = {"service": "WFS", "version": "1.0.0", "request": "GetFeature", "typeName": type_name,
               "outputFormat": "csv", "srsName": "EPSG:4326", "propertyName": "geom,route,name"}
-    r = requests.get(base, params=params, timeout=300, stream=True)
+    # (connect, read): a dead GeoServer must fail in seconds, not hold a build open for
+    # five minutes. Measured 14 Dec 2026 - gcop:settlements on a down host stalled a
+    # road-network build for the full 300 s before it raised.
+    r = requests.get(base, params=params, timeout=WFS_TIMEOUT, stream=True)
     r.raise_for_status()
     r.raw.decode_content = True
     reader = csv.DictReader(io.TextIOWrapper(r.raw, encoding="utf-8", newline=""))
@@ -2451,7 +2574,10 @@ def _settlement_rows():
     base, name = GEOSERVER_GCOP, "gcop:settlements"
     params = {"service": "WFS", "version": "1.0.0", "request": "GetFeature", "typeName": name,
               "outputFormat": "csv", "srsName": "EPSG:4326", "propertyName": "geom,places,hi_landslide"}
-    r = requests.get(base, params=params, timeout=300, stream=True)
+    # (connect, read): a dead GeoServer must fail in seconds, not hold a build open for
+    # five minutes. Measured 14 Dec 2026 - gcop:settlements on a down host stalled a
+    # road-network build for the full 300 s before it raised.
+    r = requests.get(base, params=params, timeout=WFS_TIMEOUT, stream=True)
     r.raise_for_status()
     r.raw.decode_content = True
     yield from csv.DictReader(io.TextIOWrapper(r.raw, encoding="utf-8", newline=""))
@@ -2589,15 +2715,13 @@ AV_POOR_MM = 10               # ... 10-20 cm already critical in poor conditions
 ADVISORY = ["Normal", "Watch", "Warning"]
 
 
-def road_impacts(key, grids):
-    """Per frame: road records + national totals, per-point (impact level, advisory) for the maps,
-    the road spec and the road list with its static susceptibility. None when not applicable/ready."""
-    spec = ROAD_SPECS.get(key)
-    P = road_points()
-    if spec is None or P is None:
-        return None
-    idx = _points_on_grid(P["lon"], P["lat"])
-    L = len(spec["bounds"]) + 1
+def _point_values(key, lon, lat, grids):
+    """Each frame's forecast value at each point, read from the point's own forecast cell.
+
+    Shared by every point network NCOP rates - the national table and the OpenStreetMap local
+    network - so neither can drift from the other on how a value is read.
+    """
+    idx = _points_on_grid(lon, lat)
     vals = []
     for grid in grids:
         flat = np.asarray(grid, np.float32).ravel()
@@ -2606,6 +2730,75 @@ def road_impacts(key, grids):
             cat = np.clip(np.nan_to_num(np.rint(v), nan=0).astype(int), 0, 7)
             v = np.asarray(PTYPE_SEVERITY, np.float32)[cat]
         vals.append(np.nan_to_num(v))
+    return vals
+
+
+def _point_levels(key, spec, vals, ls_cls, av_cls, T):
+    """(impact level, screening advisory, intensity-duration ratio) per frame, for ANY network.
+
+    This is the ONE place a road level is decided. The local OpenStreetMap network is rated by
+    calling it with that network's own terrain classes - identical thresholds, identical rules -
+    so a provincial road and a national highway can never be rated by two different standards.
+    """
+    out = []
+    for fi, v in enumerate(vals):
+        lv = np.searchsorted(np.asarray(spec["bounds"], np.float32), v, side="right").astype(np.int8)
+        adv = np.zeros(len(v), np.int8)
+        ratio = None
+        if T is not None:                                        # rainfall-triggered landslides (NCOP L4 rules)
+            d2 = v + (vals[fi - 1] if fi >= 1 else 0)
+            d3 = d2 + (vals[fi - 2] if fi >= 2 else 0)
+            ratio = np.maximum.reduce([v / T[24], d2 / T[48], d3 / T[72]])
+            exceeded = ratio >= 1
+            rainy = v >= LS_RAIN_GATE_MM
+            adv = np.where(exceeded & (ls_cls == 3), 2, np.where(exceeded | (rainy & (ls_cls == 3)), 1, 0)).astype(np.int8)
+        elif key == "ecmwf_snowfall":                            # avalanches onto the road
+            cum3 = v + (vals[fi - 1] if fi >= 1 else 0) + (vals[fi - 2] if fi >= 2 else 0)
+            terr = av_cls > 0
+            adv = np.where(terr & (av_cls >= 2) & (cum3 >= AV_CRITICAL_MM), 2,
+                           np.where(terr & (((av_cls >= 2) & (cum3 >= AV_POOR_MM)) | (cum3 >= AV_CRITICAL_MM)), 1, 0)).astype(np.int8)
+        out.append((lv, adv, ratio))
+    return out
+
+
+def osm_road_levels(key, grids):
+    """(level, advisory) per frame for the local OpenStreetMap network, or None.
+
+    Deliberately NOTHING else: no per-road record, no national total, no static table. The report's
+    road section stays the national network's, exactly as it was. road_impacts() builds a per-road
+    record with a `road == r` mask for every road, which is O(roads x points) - running that over
+    twenty thousand local roads would cost billions of operations for a table nobody reads. What
+    the board needs from this network is a level at each point, which is cheap.
+
+    None when the network has never been built, which is the normal state until
+    `manage.py build_osm_road_points` has been run. Nothing downstream may require it.
+    """
+    spec = ROAD_SPECS.get(key)
+    if spec is None:
+        return None
+    try:
+        from . import osm_road_points
+        P = osm_road_points.points()
+    except Exception:                                   # noqa: BLE001 - an absent network is normal
+        log.warning("local road network could not be read", exc_info=True)
+        return None
+    if P is None:
+        return None
+    vals = _point_values(key, P["lon"], P["lat"], grids)
+    T = _id_thresholds_mm() if key == "ecmwf_total_precip" else None
+    return [(lv, adv) for lv, adv, _ in
+            _point_levels(key, spec, vals, P["ls_class"], P["av_class"], T)]
+
+
+def road_impacts(key, grids):
+    """Per frame: road records + national totals, per-point (impact level, advisory) for the maps,
+    the road spec and the road list with its static susceptibility. None when not applicable/ready."""
+    spec = ROAD_SPECS.get(key)
+    P = road_points()
+    if spec is None or P is None:
+        return None
+    L = len(spec["bounds"]) + 1
+    vals = _point_values(key, P["lon"], P["lat"], grids)
     roads = P["roads"]
     nroads = len(roads)
     km, road, elev, slope = P["km"], P["road"].astype(np.int64), P["elev"], P["slope"]
@@ -2651,22 +2844,8 @@ def road_impacts(key, grids):
         top = np.argsort(-dk)[:4]
         return [dnames[i] for i in top if dk[i] >= 0.5]
 
-    for fi, v in enumerate(vals):
-        lv = np.searchsorted(np.asarray(spec["bounds"], np.float32), v, side="right").astype(np.int8)
-        adv = np.zeros(len(v), np.int8)
-        ratio = None
-        if T is not None:                                        # rainfall-triggered landslides (NCOP L4 rules)
-            d2 = v + (vals[fi - 1] if fi >= 1 else 0)
-            d3 = d2 + (vals[fi - 2] if fi >= 2 else 0)
-            ratio = np.maximum.reduce([v / T[24], d2 / T[48], d3 / T[72]])
-            exceeded = ratio >= 1
-            rainy = v >= LS_RAIN_GATE_MM
-            adv = np.where(exceeded & (ls_cls == 3), 2, np.where(exceeded | (rainy & (ls_cls == 3)), 1, 0)).astype(np.int8)
-        elif key == "ecmwf_snowfall":                            # avalanches onto the road
-            cum3 = v + (vals[fi - 1] if fi >= 1 else 0) + (vals[fi - 2] if fi >= 2 else 0)
-            terr = av_cls > 0
-            adv = np.where(terr & (av_cls >= 2) & (cum3 >= AV_CRITICAL_MM), 2,
-                           np.where(terr & (((av_cls >= 2) & (cum3 >= AV_POOR_MM)) | (cum3 >= AV_CRITICAL_MM)), 1, 0)).astype(np.int8)
+    for fi, (lv, adv, ratio) in enumerate(_point_levels(key, spec, vals, ls_cls, av_cls, T)):
+        v = vals[fi]
         levels.append((lv, adv))
         by_level = np.bincount(road * L + lv, weights=km, minlength=nroads * L).reshape(nroads, L)
         vmax = np.zeros(nroads)

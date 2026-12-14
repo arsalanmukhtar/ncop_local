@@ -92,12 +92,16 @@ class MeltTests(SimpleTestCase):
         self.assertEqual(st._melt(docs, None, _lead, META), [])
 
     def test_a_stale_snow_map_is_not_melted_at_all(self):
-        old = (TODAY - timedelta(days=st.MELT_SNOW_MAX_AGE_D + 1)).isoformat()
+        # Measured against the REAL clock, not the fixture's frozen TODAY: _melt reads the map's
+        # age with date.today(), so dating the map from TODAY made these two tests drift apart by
+        # a day for every day that passed - and the ageing one started failing on 14 Dec 2026,
+        # when the ten days of drift pushed its twelve-day-old map past the 21-day cutoff.
+        old = (date.today() - timedelta(days=st.MELT_SNOW_MAX_AGE_D + 1)).isoformat()
         docs = self._docs([6.0, -20.0], {"0": [0, 0, 300]}, {"0": 1500}, modis_to=old)
         self.assertEqual(st._melt(docs, None, _lead, META), [])
 
     def test_an_ageing_snow_map_lowers_confidence_and_says_so(self):
-        old = (TODAY - timedelta(days=st.MELT_SNOW_FRESH_D + 4)).isoformat()
+        old = (date.today() - timedelta(days=st.MELT_SNOW_FRESH_D + 4)).isoformat()
         docs = self._docs([6.0, -20.0], {"0": [0, 0, 300]}, {"0": 1500}, modis_to=old)
         sig = st._melt(docs, None, _lead, META)[0][1]
         self.assertEqual(sig["conf"], 0.4)

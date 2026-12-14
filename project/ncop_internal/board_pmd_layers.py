@@ -144,15 +144,32 @@ def _row(sid, label, state, detail, as_of=None):
 
 
 # =========================================================================== 1
+# Which provider actually answered the heat watch. Open-Meteo's free allowance is a daily one, and
+# when it is spent the view answers from MET Norway or from NCOP's own ECMWF IFS instead - so the
+# board must name the source it really got rather than the one it asked, and must never present a
+# model forecast as a current observation.
+HEAT_SOURCES = {"open_meteo": ("Open-Meteo", "Heat watch (Open-Meteo cities)"),
+                "met_no": ("MET Norway", "Heat watch (MET Norway cities, fallback)"),
+                "ecmwf_ifs": ("ECMWF IFS", "Heat watch (ECMWF IFS cities, fallback)")}
+
+
 def heat_watch(entries, status, locate, fetch):
-    """Open-Meteo city heat tiers: a second opinion on heat, Advisory at most alone."""
+    """City heat tiers: a second opinion on heat, Advisory at most alone.
+
+    Normally Open-Meteo. When its free daily allowance is spent the same view answers from MET
+    Norway (independent, keyless, CC BY) or from NCOP's own ECMWF IFS city forecast, and this
+    reports whichever one it actually received.
+    """
     try:
         fc = fetch("heatwave")
     except Exception as e:
-        status.append(_row("heat_watch", "Heat watch (Open-Meteo cities)", "unavailable",
+        status.append(_row("heat_watch", "Heat watch (cities)", "unavailable",
                            f"{type(e).__name__}: {str(e)[:110]}"))
         return
     feats = (fc or {}).get("features") or []
+    who, label = HEAT_SOURCES.get((fc or {}).get("source") or "open_meteo",
+                                  ("Open-Meteo", "Heat watch (Open-Meteo cities)"))
+    fallback_note = (fc or {}).get("note") or ""
     tiers, raised, newest = {}, 0, None
     for f in feats:
         p = f.get("properties") or {}
@@ -174,21 +191,22 @@ def heat_watch(entries, status, locate, fetch):
         capped = min(lvl, HEAT_ALONE_MAX)
         entries.append((i, {
             "h": "heat", "lvl": capped, "day": 0,
-            "v": (f"{t:.0f} °C now at {p.get('name')}{feels}{peak} — Open-Meteo puts this at "
+            "v": (f"{t:.0f} °C at {p.get('name')}{feels}{peak} — {who} puts this at "
                   f"{tier} (its tier starts at {HEAT_TIER_C.get(tier)} °C)" if t is not None
-                  else f"Open-Meteo puts {p.get('name')} at {tier}"),
-            "src": "Open-Meteo city heat watch", "conf": HEAT_CONF, "people": None,
+                  else f"{who} puts {p.get('name')} at {tier}"),
+            "src": f"{who} city heat watch", "conf": HEAT_CONF, "people": None,
             "note": (f"a second opinion from a different provider, held at {('', 'Watch', 'Advisory')[capped]} "
                      f"on its own because it reads one model's current temperature, not a station")
                     if lvl > capped else None}))
         raised += 1
     worst = max([HEAT_TIER.get(t, 0) for t in tiers], default=0)
     spread = ", ".join(f"{n} {t}" for t, n in sorted(tiers.items(), key=lambda kv: -kv[1]))
-    status.append(_row("heat_watch", "Heat watch (Open-Meteo cities)",
+    status.append(_row("heat_watch", label,
                        "ok" if feats else "unavailable",
                        (f"{len(feats)} cities: {spread}"
                         + (f"; {raised} district(s) given a heat level" if raised
-                           else "; nothing above Normal, so no heat level from this source"))
+                           else "; nothing above Normal, so no heat level from this source")
+                        + (f". {fallback_note}" if fallback_note else ""))
                        if feats else "no cities returned",
                        newest))
     return worst

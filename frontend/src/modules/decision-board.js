@@ -25,6 +25,7 @@
 
 import { exportBrief } from "./decision-board-brief.js";
 import { boundaryTileUrl } from "./boundary-tiles.js";
+import { osmRoadSpec } from "./road-layers.js";
 
 const API = `${window.location.origin}/api/decision-board/`;
 const MODAL_ID = "decisionBoardModal";
@@ -33,23 +34,81 @@ const SRC_ID = "decision-board-districts";
 const FILL_ID = "decision-board-fill";
 const LINE_ID = "decision-board-line";
 const LEGEND_ID = "decisionBoardLegend";
-// Road susceptibility: ONE source, three layers on it. Separate from the choropleth
-// above so neither can clear the other, and never added until an operator asks.
+// Hazard susceptibility: THREE sources at most, whatever is turned on - one for the national
+// road lines (shared by every hazard, each feature carrying its own colour), and one image source
+// for each of the two zone overlays. Separate from the choropleth above so neither can clear the
+// other, and never added until an operator asks.
 const SUS_SRC = "decision-board-sus";
-const SUS_GROUND_ID = "decision-board-sus-ground";   // static: snow-slide release ground
-const SUS_ROAD_ID = "decision-board-sus-road";       // dynamic: this day's road class
-const SUS_AV_ID = "decision-board-sus-av";           // dynamic: this day's snow-slide advisory
+const SUS_GROUND_ID = "decision-board-sus-ground";   // static: release ground along the road
+const SUS_ROAD_ID = "decision-board-sus-road";       // this day's road class
+const SUS_AV_ID = "decision-board-sus-av";           // this day's screening advisory on the road
+const SUS_ZONE_SRC = "decision-board-sus-zone";      // this day's hazard on the ground (image)
+const SUS_ZONE_ID = "decision-board-sus-zone-lyr";
+const SUS_GZONE_SRC = "decision-board-sus-ground-zone";   // the ground itself (image)
+// Every OTHER road. The national table names 11,363 km; OpenStreetMap holds 613,023 km, and six
+// fog-prone districts (Bhakkar, Layyah, Mianwali, Narowal, Sialkot, Khushab) carry no national
+// road at all. NCOP keeps no local-road geometry - osm_roads.py stores kilometres per pixel, not
+// lines - so the network is drawn from the same OpenFreeMap vector tiles the sidebar layer uses,
+// straight to the browser, for the viewport only. It costs NCOP no payload and no memory.
+const SUS_OSM_SRC = "decision-board-sus-osm";
+const SUS_OSM_CASE_ID = "decision-board-sus-osm-casing";
+const SUS_OSM_ID = "decision-board-sus-osm-road";
+const SUS_OSM_UNPAVED_ID = "decision-board-sus-osm-unpaved";
+const SUS_GZONE_ID = "decision-board-sus-ground-zone-lyr";
+// River flood swaths. These are NOT NCOP geometry: they are the same 20 published extent layers
+// the sidebar draws, from GeoServer's hydrological_global workspace, requested as vector tiles
+// straight by the browser for the viewport only. The board adds nothing to the payload for them
+// and never holds a polygon in memory. Ids are prefixed so they can coexist with the sidebar's.
+const SUS_RIV_PRE = "decision-board-sus-river-";
 const SUS_LEGEND_ID = "decisionBoardSusLegend";
-// Which hazards the road layers are about. Snow drives the blockage classes; snow slides
-// drive the advisory. Both read the same Snowfall report, so one fetch serves both.
-const SUS_HAZARDS = { snow: "road", avalanche: "av" };
+// The four hazards that have a susceptibility answer, and what each offers. Snow deliberately has
+// no zone: how much snow falls is a forecast field over the whole district, not a property of
+// particular ground, and drawing it as a zone would claim something the data does not say.
+const SUS_HAZARDS = {
+  snow: { road: "Snow on roads" },
+  avalanche: { road: "Snow slides on roads", zone: "Snow-slide zones", ground: "The slide ground" },
+  landslide: { road: "Landslides on roads", zone: "Landslide zones", ground: "The slope classes" },
+  fog: { road: "Low visibility on roads", zone: "Low-visibility zones" },
+  // Rivers have no "road" toggle and no forecast day: NCOP cannot rate a stretch of road against
+  // a flood (no flood depth along the network), and a swath belongs to the river, not to Tuesday.
+  flood: { zone: "River flood swaths" },
+};
+const SUS_TIPS = {
+  "snow:road": "The national network through this district, coloured by what this day's snow implies for it, plus every other road from OpenStreetMap drawn underneath",
+  "avalanche:road": "Where three days of new snow reach a critical load on release ground beside the road, plus every other road from OpenStreetMap drawn underneath",
+  "avalanche:zone": "The whole district: where new snow has reached a critical load on release ground",
+  "avalanche:ground": "The ground itself — release terrain, whatever the weather is doing",
+  "landslide:road": "The national network coloured by this day's rain, with the landslide advisory beside it, plus every other road from OpenStreetMap drawn underneath",
+  "landslide:zone": "The whole district: where rain over 1–3 days has crossed the threshold on ground that slides",
+  "landslide:ground": "The slope classes themselves — gentle, moderate, steep — whatever the weather is doing",
+  "fog:road": "The national network coloured by the fog level in each road point's own forecast cell, plus every other road from OpenStreetMap drawn underneath",
+  "fog:zone": "The whole district: where dawn air is saturated and the column stable enough for fog",
+  "flood:zone": "The published river flood envelopes that reach this district — high, medium and low flood magnitude — and everything inside each one. A susceptibility map, not a forecast of today",
+};
+// Screening-advisory colours, and the dashed release-ground colour. Hazard colours are DATA
+// colours in NCOP: these are the district report's own, so the board and the PDF agree.
+const SUS_ADV_COLORS = ["#64748b", "#f2c12e", "#d7301f"];
+const SUS_GROUND_COLOR = "#f2c12e";
+// Fallback order for the exposure table when the server does not send one.
+const SUS_EXPOSURE = [
+  ["population", "people"], ["settlements", "settlements"], ["built_up_km2", "km² built up"],
+  ["roads_km", "km of road, all of it"], ["roads_unpaved_km", "km known to be unpaved"],
+  ["highways_km", "km national highway"], ["motorways_km", "km motorway"],
+  ["bridges", "road bridges"], ["schools", "schools"], ["health", "health centres"],
+  ["airports", "airports"], ["rail_stations", "railway stations"], ["seaports", "seaports"],
+];
 const SRC_LAYER = "district_boundary";
 // Read at addSource time, so a host elected earlier in this session is used straight away
 // rather than after a round of failed tiles. See boundary-tiles.js.
 const DISTRICT_TILES = () => boundaryTileUrl("district_boundary");
 const DISTRICT_BOUNDS = [60.7795, 23.7445, 79.3996, 37.1575];   // = GCOP_TILE_BOUNDS.district_boundary
 const REFRESH_MS = 10 * 60 * 1000;
-const WINDOWS = [[0, "Today"], [2, "Next 3 days"], [6, "Next 7 days"]];
+// How far ahead the ranking may look. The last two were added once the board's horizon was
+// widened to what ECMWF actually publishes (15 days) and each hazard was given a measured
+// level horizon - see decision_board.HAZARD_HORIZON. Past a hazard's horizon its forecast is
+// still drawn, but it no longer ranks a district, so a 15-day window does NOT mean every
+// hazard speaks for 15 days.
+const WINDOWS = [[0, "Today"], [2, "Next 3 days"], [6, "Next 7 days"], [9, "Next 10 days"], [14, "Next 15 days"]];
 const LEAD_DECAY = (d) => (d <= 0 ? 1 : d <= 2 ? 0.85 : 0.6);
 // District risk classes (MHVRA, INFORM thresholds): data colours, never themed.
 const RISK_CLASSES = ["Very low", "Low", "Medium", "High", "Very high"];
@@ -159,7 +218,8 @@ export class DecisionBoardControl {
   // payload re-fetched every ten minutes, and would exhaust the forecast service's whole
   // daily allowance in a single refresh.
   #mg = new Map();            // district name -> doc
-  #mgState = new Map();       // district name -> "loading" | "failed"
+  #mgState = new Map();       // district name -> "loading" | "failed" | "quota"
+  #mgReason = new Map();      // district name -> why there is no curve, in plain words
   #mgPlay = false;
   #timer = null;
   #loading = false;
@@ -177,8 +237,10 @@ export class DecisionBoardControl {
   // Road susceptibility, one district-day at a time, and only once asked for.
   #sus = new Map();             // "district|day" -> doc
   #susState = new Map();        // "district|day" -> "loading" | "failed" | "preparing"
-  #susOn = { road: false, av: false };   // the two toggles, independent, both off by default
+  #susOn = {};                  // "<hazard>:<road|zone|ground>" -> true; every one off by default
   #susPick = null;              // the stretch last clicked on the map
+  #susRivKeys = [];             // the flood-extent layers currently added, so they can come off
+  #susWhy = new Map();          // "district|day|hazard" -> why it is unavailable, in words
   #susClick = null;             // the map handler, so it can be taken off again
   #susMove = null;
   #susLeave = null;
@@ -418,11 +480,24 @@ export class DecisionBoardControl {
     try {
       const r = await fetch(`${API}meteogram/?district=${encodeURIComponent(name)}`,
                             { credentials: "same-origin" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) {
+        // The one expected failure is the point service's free daily allowance running out, which
+        // is not an error in NCOP and must not read like one in the console. The reason travels in
+        // the body, so the card can say what happened instead of showing "HTTP 503".
+        let why = null;
+        try { why = await r.json(); } catch { /* not JSON: keep the status */ }
+        this.#mgReason.set(name, why?.detail || `The other forecast centres could not be reached (HTTP ${r.status}).`);
+        this.#mgState.set(name, why?.state === "quota" ? "quota" : "failed");
+        if (why?.state !== "quota") console.warn("[decision-board] meteogram", name, why || r.status);
+        if (this.#isOpen()) this.#draw();
+        return;
+      }
       this.#mg.set(name, await r.json());
       this.#mgState.delete(name);
+      this.#mgReason.delete(name);
     } catch (e) {
       console.warn("[decision-board] meteogram", name, e);
+      this.#mgReason.set(name, "The other forecast centres could not be reached.");
       this.#mgState.set(name, "failed");
     }
     if (this.#isOpen()) this.#draw();
@@ -562,11 +637,12 @@ export class DecisionBoardControl {
     // would read "163 Normal", which is not true — nothing has been assessed.
     // The reference tabs (inbox, sources, literature) do not depend on the
     // selection, so they stay usable.
-    const ranked = tab === "situation" || tab === "week" || tab === "outlook";
+    const ranked = tab === "situation" || tab === "week" || tab === "outlook" || tab === "provinces";
     body.innerHTML = `${this.#nothingPicked() ? "" : this.#summary(rows)}${this.#tabs()}<div class="db-tab">${
       this.#nothingPicked() && ranked ? this.#pickPrompt()
         : tab === "situation" ? this.#situation(rows) : tab === "week" ? this.#week(rows)
-          : tab === "outlook" ? this.#outlook() : tab === "inbox" ? this.#inbox()
+          : tab === "outlook" ? this.#outlook() : tab === "provinces" ? this.#provinces()
+          : tab === "inbox" ? this.#inbox()
           : tab === "lit" ? this.#literature()
           : tab === "accuracy" ? this.#accuracy()
           : tab === "district" ? this.#districtView() : this.#method()}</div>`;
@@ -739,7 +815,8 @@ export class DecisionBoardControl {
     const n = (this.#doc.inbox || []).length;
     const ol = this.#outlookDays().reduce((a, d) => a + d.recs.length, 0);
     return `<div class="db-tabs" role="tablist">${[["situation", "Situation", 0, "Which districts need attention now"],
-      ["week", "7 days", 0, "Level per district for each of the next seven days"],
+      ["week", `${(this.#ui.win ?? 6) + 1} days`, 0, "Level per district for each day of the window chosen above"],
+      ["provinces", "Provinces", 0, "The same districts rolled up by province: who is worst placed, how many people, and when"],
       ["outlook", "Outlook", ol, "The week in plain language: what is expected, where, what it does and what to do"],
       ["inbox", "Inbox", n, "Alerts issued by PMD, NDMA and the Flood Forecasting Division"],
       ["district", "District", 0, "One district in detail: its week, its numbers and its charts"],
@@ -862,16 +939,85 @@ export class DecisionBoardControl {
   #week(rows) {
     const doc = this.#doc, ui = this.#ui;
     const top = rows.filter((r) => r.worst > 0).slice(0, 30);
-    const days = [0, 1, 2, 3, 4, 5, 6];
+    const days = Array.from({ length: ui.win + 1 }, (_, k) => k);
     const label = (k) => this.#dayLabel(k);
+    const hz = doc.horizon || {};
+    const per = hz.per_hazard || {};
+    // The last day on which ANY selected hazard may still set a level. Columns past it exist
+    // only when a longer-reaching hazard is selected, so the header says which.
+    const reach = Math.max(0, ...Object.keys(doc.hazards || {}).filter((k) => this.#hzOn(k))
+      .map((k) => (per[k] == null ? (hz.default ?? 6) : per[k])));
     const body = top.map((r) => `<tr data-db-row="${esc(r.d.name)}"><td class="db-name"><b>${esc(r.d.name)}</b><small>${esc(r.d.province)}</small></td>${days.map((k) => {
       const es = r.d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) === k);
       const lv = Math.max(0, ...es.map((e) => e.lvl));
       const tip = es.filter((e) => e.lvl === lv).map((e) => `${doc.hazards[e.h]}: ${e.v}`).join("; ");
       return `<td class="db-cell" style="background:${lv ? doc.colors[lv] : "transparent"};color:${lv ? textOn(doc.colors[lv]) : "inherit"}" title="${esc(tip || "Normal")}">${lv || ""}</td>`;
     }).join("")}</tr>`).join("");
+    const far = days.filter((k) => k > reach).length;
     return `<p class="db-note">Worst level each day across the hazards selected (forecast hazards change by day; Watch levels and PMD warnings count for today). Hover a cell to see which hazard.</p>
-      <div class="db-tablewrap"><table class="db-table db-week"><thead><tr><th>District</th>${days.map((k) => `<th>${esc(label(k))}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="8" class="db-empty">Nothing above Normal.</td></tr>`}</tbody></table></div>`;
+      ${far ? `<p class="db-note"><b>The last ${num(far)} column${far > 1 ? "s are" : " is"} blank for every hazard selected.</b> Each hazard may set a level only as far ahead as its band survives a change of run, measured over four consecutive ECMWF runs: cold and heat reach ${num((per.cold ?? 14) + 1)} days, rain and wind ${num((per.rain ?? 9) + 1)}, snow and thunderstorms ${num((per.snow ?? 6) + 1)}. Beyond that the forecast is still drawn in the district charts, but it does not rank a district.</p>` : ""}
+      <div class="db-tablewrap"><table class="db-table db-week"><thead><tr><th>District</th>${days.map((k) => `<th${k > reach ? ' class="db-far" title="Past the level horizon of every hazard selected"' : ""}>${esc(label(k))}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="${days.length + 1}" class="db-empty">Nothing above Normal.</td></tr>`}</tbody></table></div>`;
+  }
+
+  // ------------------------------------------------------------------ provincial analysis
+  // Composed server-side in board_provinces.py from the SAME district rows the Situation tab
+  // ranks - nothing is fetched or recomputed here. Three rules carry over and the wording on
+  // screen states them, because each is a place where the obvious arithmetic is wrong:
+  //   a province takes its WORST district's level, never an average;
+  //   people are added up within a hazard and never across hazards;
+  //   a count of districts is meaningless without the population behind it.
+  #provinces() {
+    const doc = this.#doc, ui = this.#ui;
+    const pv = doc.provinces;
+    if (!pv || !pv.provinces) {
+      return `<p class="db-empty">The provincial roll-up is not in this board document. It is composed from the district rows and costs no extra data, so it reappears on the next build.</p>`;
+    }
+    const hz = doc.horizon || {}, per = hz.per_hazard || {};
+    const chosen = Object.keys(doc.hazards || {}).filter((k) => this.#hzOn(k));
+    const list = ui.province ? pv.provinces.filter((p) => p.name === ui.province) : pv.provinces;
+    const lvlCol = (k) => doc.colors[k] || "transparent";
+    const cards = list.map((p) => {
+      // Only the hazards the operator has selected, so this tab agrees with every other one.
+      const hazards = (p.ranked_hazards || []).filter((h) => chosen.includes(h));
+      const back = (p.background_hazards || []).filter((h) => chosen.includes(h));
+      const worst = Math.max(0, ...hazards.map((h) => p.hazards[h].worst));
+      const rows = hazards.map((h) => {
+        const s = p.hazards[h];
+        const cap = per[h] == null ? (hz.default ?? 6) : per[h];
+        const names = (s.names || []).slice(0, 6).map((x) => x.d).join(", ");
+        const more = (s.names || []).length > 6 ? ` +${(s.names || []).length - 6} more` : "";
+        const dayKeys = Object.keys(s.days || {}).filter((d) => d !== "static").map(Number).sort((a, b) => a - b);
+        const first = dayKeys.length ? dayKeys[0] : null;
+        const spark = dayKeys.length
+          ? `<span class="db-pvspark">${Array.from({ length: cap + 1 }, (_, k) => {
+            const lv = s.days[String(k)] || 0;
+            return `<i style="background:${lv ? lvlCol(lv) : "var(--db-rule, #d7dbe0)"}" title="${esc(`${this.#dayLabel(k)}: ${lv ? doc.ladder[lv] : "Normal"}`)}"></i>`;
+          }).join("")}</span>` : "";
+        return `<tr><td class="db-pvh">${esc(doc.hazards[h] || h)}</td>
+          <td><span class="db-lv" style="background:${lvlCol(s.worst)};color:${textOn(lvlCol(s.worst))}">${esc(doc.ladder[s.worst] || s.worst)}</span></td>
+          <td class="db-pvwhen">${first == null ? "now" : esc(whenTxt(first))}${spark}</td>
+          <td class="db-pvppl">${s.people ? `<b>${esc(people(s.people))}</b>` : "–"}</td>
+          <td class="db-pvwhere">${esc(names)}${more ? `<em>${esc(more)}</em>` : ""}</td></tr>`;
+      }).join("");
+      const lead = p.lead_hazard && chosen.includes(p.lead_hazard) ? p.lead_hazard : null;
+      return `<section class="db-pv" data-db-prov="${esc(p.name)}">
+        <header class="db-pvhead" style="--c:${lvlCol(worst)}">
+          <div><b>${esc(p.name)}</b> <small>${esc(num(p.districts))} districts · ${esc(people(p.population))} people</small></div>
+          <span class="db-lv" style="background:${lvlCol(worst)};color:${textOn(lvlCol(worst))}">${esc(doc.ladder[worst] || "Normal")}</span>
+        </header>
+        ${worst && p.at_worst && p.at_worst.length ? `<p class="db-pvnote">Worst placed: <b>${esc(p.at_worst.slice(0, 5).join(", "))}</b>${p.at_worst.length > 5 ? ` and ${p.at_worst.length - 5} more` : ""} — <b>${esc(people(p.people_at_worst))}</b> people live there, ${esc(Math.round((p.share_at_worst || 0) * 100))}% of the province. <em>A province takes its worst district, not an average.</em></p>` : ""}
+        ${lead && p.lead_people ? `<p class="db-pvnote"><b>${esc(people(p.lead_people))}</b> people are inside the affected area of <b>${esc((doc.hazards[lead] || lead).toLowerCase())}</b>${p.lead_day != null ? ` ${esc(whenTxt(p.lead_day))}` : ""}${Object.keys(p.lead_x || {}).length ? ` — ${Object.entries(p.lead_x).filter(([k]) => doc.infra_labels && doc.infra_labels[k]).slice(0, 4).map(([k, v]) => `<b>${esc(num(v))}</b> ${esc(doc.infra_labels[k])}`).join(" · ")}` : ""}. <em>That is one hazard, the largest; figures are never added across hazards, or the same person would be counted twice.</em></p>` : ""}
+        ${rows ? `<div class="db-tablewrap"><table class="db-table db-pvtab"><thead><tr><th>Hazard</th><th>Worst</th><th>From</th><th>People</th><th>Districts</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : `<p class="db-pvnote db-quiet">Nothing raised here among the hazards selected. That is not an all-clear: ${esc(num(p.districts))} districts were looked at.</p>`}
+        ${back.length ? `<p class="db-pvnote db-quiet">Background lanes present: ${esc(back.map((h) => doc.hazards[h] || h).join(", "))}. They never rank a province.</p>` : ""}
+      </section>`;
+    }).join("");
+    const head = pv.headline ? `<p class="db-note db-pvlead">${esc(pv.headline)}</p>` : "";
+    return `${head}
+      <p class="db-note">The same district rows as every other tab, added up by province. Nothing extra is fetched and no level changes. ${esc((pv.notes || [])[0] || "")}</p>
+      ${ui.province ? `<p class="db-note">Showing <b>${esc(ui.province)}</b> only — clear the province selector above to compare all ${esc(num(pv.provinces.length))}.</p>` : ""}
+      <div class="db-pvwrap">${cards}</div>
+      <details class="db-pvmore"><summary>How a province's figures are worked out</summary><ul>${(pv.notes || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul></details>`;
   }
 
   // ------------------------------------------------------------------ weekly outlook
@@ -1279,13 +1425,21 @@ export class DecisionBoardControl {
     };
     const lvl = (i) => (levels[i] == null ? band(vals[i]) : levels[i]);
     const zero = Math.min(H - padB, Math.max(2, y(0)));
+    // Past this day the board will not put a LEVEL on this quantity, because its band did not
+    // survive a change of run often enough (decision_board.HAZARD_HORIZON). The number is still
+    // the model's and is still drawn, so a cold spell building on day 12 is visible - but the
+    // bar is drawn hollow instead of filled with a level colour, because colouring it would be
+    // claiming a band the measurement says is not there.
+    const horizon = meta.horizon == null ? vals.length - 1 : meta.horizon;
     const bars = vals.map((v, i) => {
       if (v == null) return "";
       const x = padL + i * bw + bw * 0.18, w = bw * 0.64;
       const yv = y(v), top = Math.min(yv, zero), h = Math.max(0.8, Math.abs(zero - yv));
+      const far = i > horizon;
       const col = colors[lvl(i)] || "#9ca3af";
-      const lab = `${this.#shortDay(days[i], i)}: ${v} ${meta.unit}${(meta.labels || [])[lvl(i)] ? ` - ${(meta.labels || [])[lvl(i)]}` : ""}`;
-      return `<rect x="${x.toFixed(2)}" y="${top.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${col}" rx="0.6"><title>${esc(lab)}</title></rect>`;
+      const lab = `${this.#shortDay(days[i], i)}: ${v} ${meta.unit}${far ? " - signal only, too far ahead for a level" : (meta.labels || [])[lvl(i)] ? ` - ${(meta.labels || [])[lvl(i)]}` : ""}`;
+      const paint = far ? `fill="none" stroke="${col}" stroke-width="0.4" stroke-dasharray="1 0.8"` : `fill="${col}"`;
+      return `<rect x="${x.toFixed(2)}" y="${top.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" ${paint} rx="0.6"><title>${esc(lab)}</title></rect>`;
     }).join("");
     // Threshold lines for the bands that actually fall inside the drawn range.
     const lines = bounds.map((b, k) => (b > lo && b < hi)
@@ -1327,7 +1481,7 @@ export class DecisionBoardControl {
     // it can sit on a lower-level day.
     let wi = -1;
     vals.forEach((v, i) => {
-      if (v == null) return;
+      if (v == null || i > horizon) return;     // never headline a day past the level horizon
       if (wi < 0 || lvl(i) > lvl(wi)) { wi = i; return; }
       if (lvl(i) === lvl(wi) && (meta.cold ? v < vals[wi] : v > vals[wi])) wi = i;
     });
@@ -1338,7 +1492,7 @@ export class DecisionBoardControl {
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(meta.label)} by day">${lines}${base}${bars}${second}${labels}</svg>
       <div class="db-chartdays">${head}</div>
       ${meta.caution ? `<div class="db-chartnote db-warn">${esc(meta.caution)}</div>` : ""}
-      ${meta.what ? `<div class="db-chartnote">${esc(meta.what)}, in ${esc(meta.unit)}${meta.stat === "max" ? " (the district's most exposed cell)" : " (district average)"}. Bar colour is the level for that day, which is the worst band covering at least a tenth of the district - so a coloured bar can sit under a mild average. Dashed horizontal lines are the thresholds themselves.${others.length ? ` The dotted curve${others.length > 1 ? "s are" : " is"} ${esc(others.map((o) => o.m).join(", "))}, read on the same bands by the same rule: where the models part company the forecast is less settled than one line would suggest.${others.some((o) => o.v.filter((v) => v != null).length < vals.length) ? " A curve that stops short is a model that does not reach that far." : ""}` : ""}</div>` : ""}
+      ${meta.what ? `<div class="db-chartnote">${esc(meta.what)}, in ${esc(meta.unit)}${meta.stat === "max" ? " (the district's most exposed cell)" : " (district average)"}. Bar colour is the level for that day, which is the worst band covering at least a tenth of the district - so a coloured bar can sit under a mild average. Dashed horizontal lines are the thresholds themselves.${horizon < vals.length - 1 ? ` The last ${vals.length - 1 - horizon} bar${vals.length - horizon > 2 ? "s are" : " is"} drawn hollow: that far ahead two ECMWF runs a day apart no longer put the same day in the same band often enough, so the number is shown as a signal and no level is claimed from it.` : ""}${others.length ? ` The dotted curve${others.length > 1 ? "s are" : " is"} ${esc(others.map((o) => o.m).join(", "))}, read on the same bands by the same rule: where the models part company the forecast is less settled than one line would suggest.${others.some((o) => o.v.filter((v) => v != null).length < vals.length) ? " A curve that stops short is a model that does not reach that far." : ""}` : ""}</div>` : ""}
     </div>`;
   }
 
@@ -1546,7 +1700,8 @@ export class DecisionBoardControl {
     const doc = this.#mg.get(d.name);
     if (!doc) {
       const st = this.#mgState.get(d.name);
-      if (st === "failed") return `<p class="db-note db-warn">The other forecast centres could not be reached for ${esc(d.name)}.</p>`;
+      if (st === "quota") return `<p class="db-note">${esc(this.#mgReason.get(d.name) || "")}</p>`;
+      if (st === "failed") return `<p class="db-note db-warn">${esc(this.#mgReason.get(d.name) || `The other forecast centres could not be reached for ${d.name}.`)}</p>`;
       this.#loadMeteogram(d.name);
       return `<p class="db-note">Reading the other forecast centres for ${esc(d.name)}…</p>`;
     }
@@ -1576,6 +1731,7 @@ export class DecisionBoardControl {
       ${panels}${snow}
       <div class="db-mgaxis">${axis}</div>
       ${this.#mgDetail(doc)}
+      ${doc.stale_note ? `<p class="db-note db-warn">${esc(doc.stale_note)} Taken ${esc(num(Math.round((doc.stale_seconds || 0) / 3600)))} h ago.</p>` : ""}
       <p class="db-note">${esc(doc.past_note)}</p>
       <p class="db-note">${esc(doc.point_note)}</p>
       ${doc.normals ? `<p class="db-note${doc.normals.usable === false ? " db-warn" : ""}">${esc(doc.normals.note)}${doc.normals.usable === false ? "" : ` Source: ${esc(doc.normals.source)}.`}</p>` : ""}
@@ -1732,10 +1888,10 @@ export class DecisionBoardControl {
     if (t.dataset.dbAct === "mgplay") { this.#mgPlay = !this.#mgPlay; return this.#draw(); }
     if (t.dataset.dbAct === "chips") { this.#ui.chips = !this.#ui.chips; return this.#draw(); }
     if (t.dataset.dbAct === "sus") {
-      const k = t.dataset.k;
-      this.#susOn[k] = !this.#susOn[k];
+      const id = `${t.dataset.h}:${t.dataset.k}`;
+      this.#susOn[id] = !this.#susOn[id];
       this.#susPick = null;
-      return this.#draw();            // the block fetches the district-day if it needs to
+      return this.#draw();            // the block fetches the district-day-hazard if it needs to
     }
     if (t.dataset.dbAct === "ol-copy") {
       const txt = this.#outlookText();
@@ -1909,158 +2065,389 @@ export class DecisionBoardControl {
       `<div><i style="background:${k ? doc.colors[k] : "transparent"}"></i>${esc(doc.ladder[k])}<span>${n[k]}</span></div>`).join("")}`;
   }
 
-  // ------------------------------------------------------- road susceptibility
+  // ------------------------------------------------------- hazard susceptibility on the map
   // WHAT THIS IS, AND WHAT IT IS NOT
-  // Which stretches of the national road network a district's forecast snow lands on,
-  // and which of them sit under snow-slide release ground carrying a critical new-snow
-  // load. Every class here is computed by the Snowfall district report's own road model
-  // (the same one the report PDF prints) and only sliced to one district by the server -
-  // the browser invents no threshold and no colour of its own.
+  // For snow, snow slides, landslides and dense fog: which roads a hazard lands on, which ground
+  // it sits on, and who and what is inside it. Every class is computed on the server by a model
+  // NCOP already runs and already caches - the Snowfall and rainfall district reports' own road
+  // model, and the board's own Fog Stability Index lane - and only sliced to one district. The
+  // browser invents no threshold and no colour of its own.
   //
-  // It is a screening assessment, never an observation: NCOP has no live road-closure
-  // feed, so "likely closed" is what a forecast snow amount implies for a road, and a
-  // road crossing a susceptible stretch is not a closed road.
+  // THREE ANSWERS, KEPT APART, because they are three different questions:
+  //   roads   the NATIONAL network (NHA highways and motorways), named, stretch by stretch.
+  //           "Where do I send the plough." 11,363 km.
+  //   zone    this forecast day's hazard on the GROUND, as a small image overlay.
+  //           "Which side of the valley." A few hundred bytes to a few kB per district.
+  //   ground  the terrain itself, which does not move with the weather (slides only).
+  // and beside them, the EXPOSURE inside the zone, counted over ALL 613,023 km of
+  // OpenStreetMap road rather than only the national table - because 45 of the 162 districts
+  // carry no national road at all, and people leave on a district road.
   //
-  // THREE THINGS KEPT APART, because they are not the same question:
-  //   static    the ground (snow-slide release terrain) - dashed, does not move with the weather
-  //   dynamic   this forecast day on that ground - the road class and the advisory
-  //   exposure  what is spatially on the result - kilometres, places, and (labelled as a
-  //             different method) the report's area counts of people and facilities
+  // It is a screening assessment, never an observation: NCOP has no live road-closure feed, so
+  // "likely closed" is what a forecast implies for a road, and a road crossing a susceptible
+  // stretch is not a closed road.
   //
-  // Both toggles start OFF and nothing is fetched or drawn until one is turned on.
+  // Every toggle starts OFF and nothing is fetched or drawn until one is turned on.
 
-  /** Which susceptibility toggles this hazard selection makes sense for. */
+  /** The toggles this hazard offers, in card order. */
+  #susToggles(h) {
+    const t = [{ k: "road", label: SUS_HAZARDS[h]?.road }];
+    if (SUS_HAZARDS[h]?.zone) t.push({ k: "zone", label: SUS_HAZARDS[h].zone });
+    if (SUS_HAZARDS[h]?.ground) t.push({ k: "ground", label: SUS_HAZARDS[h].ground });
+    return t.filter((x) => x.label);
+  }
+
+  /** Which of the four hazards the operator has picked, in a fixed order. */
   #susKinds() { return Object.keys(SUS_HAZARDS).filter((h) => this.#hzOn(h)); }
 
-  /** The forecast day the road layers are drawn for.
-   *  The map's own day picker where it names one; "worst in window" and the static risk
-   *  map name no single day, and a susceptibility class belongs to one day, so those fall
-   *  back to today and the block says so. */
+  #susAnyOn(h) { return this.#susToggles(h).some((t) => this.#susOn[`${h}:${t.k}`]); }
+
+  /** Is any layer of any hazard on? Used to decide whether to draw or tear down. */
+  #susActive() { return this.#susKinds().filter((h) => this.#susAnyOn(h)); }
+
+  /** The forecast day the layers are drawn for.
+   *  The map's own day picker where it names one; "worst in window" and the static risk map name
+   *  no single day, and a susceptibility class belongs to one day, so those fall back to today
+   *  and the block says so. */
   #susDay() {
     const v = this.#ui.mapDay;
     return (v === "win" || v === "risk") ? 0 : Math.max(0, Number(v) || 0);
   }
 
-  #susKey(name, day) { return `${name}|${day}`; }
+  #susKey(name, day, h) { return `${name}|${day}|${h}`; }
 
-  #susDoc() {
+  /** The day THIS hazard is read for. River swaths have none - they are a property of the river,
+   *  not of a day - so they are fetched once per district and reused across every day. */
+  #susDayFor(h) { return h === "flood" ? 0 : this.#susDay(); }
+
+  #susDoc(h) {
     const name = this.#ui.sel;
-    return name ? this.#sus.get(this.#susKey(name, this.#susDay())) : null;
+    return name ? this.#sus.get(this.#susKey(name, this.#susDayFor(h), h)) : null;
   }
 
-  /** One district-day, fetched the first time a toggle asks for it and then kept. */
-  async #loadSus(name, day) {
-    const k = this.#susKey(name, day);
+  /** One district-day-hazard, fetched the first time a toggle asks for it and then kept. */
+  async #loadSus(name, day, h) {
+    const k = this.#susKey(name, day, h);
     if (!name || this.#sus.has(k) || this.#susState.get(k) === "loading") return;
     this.#susState.set(k, "loading");
     try {
-      const r = await fetch(`${API}susceptibility/?district=${encodeURIComponent(name)}&day=${day}`,
+      const r = await fetch(`${API}susceptibility/?district=${encodeURIComponent(name)}&day=${day}&hazard=${encodeURIComponent(h)}`,
                             { credentials: "same-origin" });
       if (r.status === 202) { this.#susState.set(k, "preparing"); }
-      else if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      else { this.#sus.set(k, await r.json()); this.#susState.delete(k); }
+      else if (!r.ok) {
+        // Carry the server's own reason through. A lane whose artefact has never been built says
+        // which command builds it, and that is worth far more than "not available".
+        const why = await r.json().catch(() => null);
+        if (why?.detail) this.#susWhy.set(k, String(why.detail));
+        throw new Error(`HTTP ${r.status}`);
+      }
+      else {
+        const body = await r.json();
+        // "beyond" is a 200: the fog index runs five days and the board's window runs seven, so
+        // the last days have NO FIGURE rather than a figure of zero.
+        if (body.state === "beyond") this.#susState.set(k, "beyond");
+        else { this.#sus.set(k, body); this.#susState.delete(k); }
+      }
     } catch (e) {
-      console.warn("[decision-board] susceptibility", name, day, e);
+      console.warn("[decision-board] susceptibility", name, day, h, e);
       this.#susState.set(k, "failed");
     }
     if (this.#isOpen()) this.#draw();
   }
 
-  /** The susceptibility block inside the district card.
-   *  Appears only when the operator has picked Snow or Snow slides, and draws nothing
-   *  until they turn a layer on. */
+  /** The susceptibility block inside the district card, one section per picked hazard. */
   #susBlock(d) {
     const kinds = this.#susKinds();
     if (!kinds.length || !d) return "";
-    const day = this.#susDay(), k = this.#susKey(d.name, day);
-    const st = this.#susState.get(k), doc = this.#sus.get(k);
-    const on = this.#susOn;
-    const dayTxt = whenTxt(day);
-    const note = (this.#ui.mapDay === "win" || this.#ui.mapDay === "risk")
-      ? ` <small>A blockage class belongs to one day, so this is <b>today</b>; pick a day on the map to move it.</small>` : "";
-    const btn = (kind, label, hint) => `<button type="button" class="db-f ${on[kind] ? "on" : ""}"
-        data-db-act="sus" data-k="${kind}" aria-pressed="${on[kind]}" title="${esc(hint)}">${esc(label)}</button>`;
-    const head = `<div class="db-sushead"><b>Roads — what the snow lands on</b>
-        <small>screening, ${esc(dayTxt)} · GCOP national network, every 500 m</small></div>
-      <div class="db-susacts">
-        ${this.#hzOn("snow") ? btn("road", "Snow on roads", "Draw the national network for this district, coloured by what this day's snow implies for it") : ""}
-        ${this.#hzOn("avalanche") ? btn("av", "Snow-slide screening", "Draw the snow-slide release ground along the road (dashed) and where three days of new snow reach a critical load") : ""}
-      </div>${note ? `<p class="db-note">${note}</p>` : ""}`;
-    if (!on.road && !on.av) return `<div class="db-sus">${head}
-      <p class="db-note">Turn a layer on to draw it. Nothing is fetched or drawn until you do.</p></div>`;
-    if (!doc && !st) this.#loadSus(d.name, day);   // first ask for this district-day
-    if (st === "loading" || (!doc && !st)) return `<div class="db-sus">${head}<p class="db-note">Loading…</p></div>`;
-    if (st === "preparing") return `<div class="db-sus">${head}<p class="db-note">The snowfall forecast is still being built. This fills in by itself.</p></div>`;
-    if (st === "failed" || !doc) return `<div class="db-sus">${head}<p class="db-note">Road susceptibility is not available right now.</p></div>`;
-    const sv = doc.stats;
-    if (!sv || !doc.roads.features.length) return `<div class="db-sus">${head}
-      <p class="db-note">No national highway or motorway runs through ${esc(d.name)}, so none can be rated. Local and district roads are not in the national table — this district can still be cut off.</p></div>`;
-    const cls = (doc.classes || []).filter((c) => c.k > 0 && (sv.by_class.find((b) => b.k === c.k)?.km || 0) > 0)
-      .map((c) => { const km = sv.by_class.find((b) => b.k === c.k)?.km || 0;
-        return `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${esc(num(km))} km</span></div>`; }).join("");
-    const kinds2 = [["km_motorway", "motorway"], ["km_highway", "national highway"]]
-      .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
-    const av = on.av ? `<div class="db-susav"><b>Snow-slide screening</b>
-        <div class="db-susrow"><span>Road under release ground (the ground itself, any weather)</span><b>${esc(num(sv.km_av_ground))} km</b></div>
-        <div class="db-susrow"><span>Three-day new snow at a critical load (${esc(doc.advisory?.[2]?.label || "Warning")})</span><b>${esc(num(sv.km_av_warning))} km</b></div>
-        <div class="db-susrow"><span>…at a load critical only in poor conditions (${esc(doc.advisory?.[1]?.label || "Watch")})</span><b>${esc(num(sv.km_av_watch))} km</b></div></div>` : "";
-    const ar = sv.area || {};
-    const areaBits = [["people", "people"], ["settlements", "settlements"], ["schools", "schools"], ["health", "health centres"], ["airports", "airports"]]
-      .filter(([f]) => ar[f] != null).map(([f, l]) => `<b>${f === "people" ? people(ar[f]) : num(ar[f])}</b> ${l}`).join(" · ");
-    const pick = this.#susPick ? `<div class="db-suspick"><b>${esc(this.#susPick.code || "")} ${esc(this.#susPick.name || "")}</b>
-        ${esc(num(this.#susPick.km))} km · ${esc(this.#susPick.lvl)}${this.#susPick.av > 0 ? ` · snow-slide ${esc(this.#susPick.avl)}` : ""}
-        · highest point ${esc(num(this.#susPick.elev))} m · hillside ${esc(num(this.#susPick.slope))}°
-        ${this.#susPick.avc > 0 ? ` · ${esc(this.#susPick.avcl)}` : ""}</div>` : "";
-    return `<div class="db-sus">${head}
-      <div class="db-susrow"><span>Network in this district</span><b>${esc(num(sv.km_network))} km</b></div>
-      <div class="db-susrow"><span>Potentially susceptible ${esc(dayTxt)}</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
-      ${kinds2 ? `<div class="db-susrow"><span>Of which</span><b>${kinds2}</b></div>` : ""}
-      ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
-      ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
-      ${av}
-      ${(doc.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${doc.places.map(esc).join(", ")}</p>` : ""}
-      ${areaBits ? `<p class="db-note"><b>In the forecast snow area of this district</b> (a different measurement — the whole district area, not the road): ${areaBits}.</p>` : ""}
-      ${pick}
-      <details class="db-susm"><summary>How this is worked out</summary>
-        ${["static", "dynamic", "exposure", "network"].map((f) => doc.method?.[f] ? `<p><b>${f === "static" ? "The ground (static)" : f === "dynamic" ? "This day (dynamic)" : f === "exposure" ? "Exposure" : "The network"}:</b> ${esc(doc.method[f])}</p>` : "").join("")}
-        <p><b>Limits:</b> ${esc(doc.limits || "")}</p>
-        <ul class="db-suscite">${(doc.sources || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></details>
-      ${doc.run ? `<p class="db-note">ECMWF IFS run ${esc(doc.run)}${doc.date ? ` · forecast for ${esc(doc.date)}` : ""}</p>` : ""}</div>`;
+    const day = this.#susDay();
+    // River swaths have no day at all, so a card showing only them must not carry a day note that
+    // implies one, nor a subtitle about the road network they are not measured on.
+    const dayed = kinds.filter((h) => h !== "flood");
+    const dayNote = (dayed.length && (this.#ui.mapDay === "win" || this.#ui.mapDay === "risk"))
+      ? `<p class="db-note">A susceptibility class belongs to one day, so this is <b>today</b>; pick a day on the map to move it.</p>` : "";
+    const sub = dayed.length
+      ? `screening, ${esc(whenTxt(day))} · national network every 500 m, exposure over every road`
+      : "susceptibility, no day · published river envelopes, exposure over every road";
+    return `<div class="db-sus"><div class="db-sushead"><b>What it lands on</b>
+        <small>${sub}</small></div>
+      ${dayNote}${kinds.map((h) => this.#susOne(d, h, day)).join("")}</div>`;
   }
 
-  /** The road layers on the board's OWN map instance: one source, three layers on it. */
-  #syncSus() {
-    const map = this.#map, on = this.#susOn;
-    if (!map) return;
-    const doc = (on.road || on.av) ? this.#susDoc() : null;
-    if (!doc) { this.#removeSus(); return; }
-    if (!map.isStyleLoaded?.()) { map.once("idle", () => this.#syncSus()); return; }
-    const data = doc.roads;
-    if (!map.getSource(SUS_SRC)) {
-      map.addSource(SUS_SRC, { type: "geojson", data });
-    } else {
-      map.getSource(SUS_SRC).setData(data);
+  #susOne(d, h, day) {
+    day = this.#susDayFor(h);
+    const k = this.#susKey(d.name, day, h);
+    const st = this.#susState.get(k), doc = this.#sus.get(k);
+    const title = esc(this.#doc.hazards[h] || h);
+    const btns = this.#susToggles(h).map(({ k: kind, label }) => {
+      const on = !!this.#susOn[`${h}:${kind}`];
+      return `<button type="button" class="db-f ${on ? "on" : ""}" data-db-act="sus" data-h="${h}" data-k="${kind}"
+          aria-pressed="${on}" title="${esc(SUS_TIPS[`${h}:${kind}`] || label)}">${esc(label)}</button>`;
+    }).join("");
+    const head = `<div class="db-sushz"><span class="db-sushzname">${title}</span><div class="db-susacts">${btns}</div></div>`;
+    if (!this.#susAnyOn(h)) return `${head}`;
+    if (!doc && !st) this.#loadSus(d.name, day, h);     // first ask for this district-day-hazard
+    if (st === "loading" || (!doc && !st)) return `${head}<p class="db-note">Loading…</p>`;
+    if (st === "preparing") return `${head}<p class="db-note">That forecast is still being built. This fills in by itself.</p>`;
+    if (st === "beyond") return `${head}<p class="db-note">The Fog Stability Index runs five days and this day is past it, so there is <b>no figure</b> for it — not a figure of zero.</p>`;
+    if (st === "failed" || !doc) return `${head}<p class="db-note">Not available right now.${this.#susWhy.get(k) ? ` <small>${esc(this.#susWhy.get(k))}</small>` : ""}</p>`;
+    return `${head}${this.#susBody(d, h, doc)}`;
+  }
+
+  #susBody(d, h, doc) {
+    const on = (kind) => !!this.#susOn[`${h}:${kind}`];
+    const sv = doc.stats;
+    const out = [];
+    if (doc.zone_note) out.push(`<p class="db-note">${esc(doc.zone_note)}</p>`);
+    if (doc.zone_error) out.push(`<p class="db-note">${esc(doc.zone_error)}</p>`);
+    // Fog level 0 means two different things — assessed and clear, or ground above the 850 hPa
+    // level where the index does not apply at all. Where much of a district is the second, say so,
+    // or a Karakoram district reads as a clear night the model never forecast.
+    if (h === "fog" && doc.low_ground != null && doc.low_ground < 0.995) {
+      out.push(`<p class="db-note">The index applies to <b>${esc(num(Math.round(doc.low_ground * 100)))}%</b> of this district${doc.low_ground < 0.05 ? " — effectively none of it" : ""}. The rest sits above the 850 hPa level the stability term is read at, so for that ground there is <b>no figure</b>, not a figure of no fog.</p>`);
     }
-    const cls = doc.classes || [];
-    const advc = (doc.advisory || []).map((a) => a.color);
-    const ground = doc.ground || [];
+
+    // --- the national network, named stretch by stretch
+    if (on("road")) {
+      if (!sv || !doc.roads.features.length) {
+        out.push(`<p class="db-note">No national highway or motorway runs through ${esc(d.name)}, so <b>no individual stretch can be named or rated</b> here — NCOP has a forecast value and terrain at the 66,737 points of the NHA network and nowhere else. Every other road <b>is</b> drawn on the map, from OpenStreetMap, and the figures below count all of them inside the zone. That is the only answer that works in the ${esc(num(45))} districts the national table does not reach.</p>`);
+      } else {
+        const cls = (doc.classes || []).filter((c) => c.k > 0 && (sv.by_class.find((b) => b.k === c.k)?.km || 0) > 0)
+          .map((c) => `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${esc(num(sv.by_class.find((b) => b.k === c.k)?.km || 0))} km</span></div>`).join("");
+        const split = [["km_motorway", "motorway"], ["km_highway", "national highway"]]
+          .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
+        out.push(`<div class="db-susrow"><span>National network here</span><b>${esc(num(sv.km_network))} km</b></div>
+          <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+          ${split ? `<div class="db-susrow"><span>Of which</span><b>${split}</b></div>` : ""}
+          ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
+          ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
+          ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
+          ${(doc.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${doc.places.map(esc).join(", ")}</p>` : ""}
+          <p class="db-note">The thicker coloured lines are the <b>national</b> network, named with its official N- and M- codes. Every other road is drawn under them from OpenStreetMap — 613,023 km against the national table's 11,363 — and the figures for the zone count all of it. Minor roads and the surface appear from zoom 12; below that the tiles carry only the major classes.</p>`);
+      }
+    }
+
+    // --- the local network: rated by the same rules, named separately on purpose
+    if (on("road")) out.push(this.#susLocal(d, doc));
+
+    // --- river flood swaths: no image, no day, one table per river
+    if (h === "flood") { out.push(this.#susRivers(d, doc)); return out.join("") + this.#susFoot(doc); }
+
+    // --- the hazard on the ground, this day, with everything inside it
+    if (on("zone")) out.push(this.#susArea(doc.area, "In the forecast zone", doc));
+    if (on("ground")) out.push(this.#susArea(doc.ground_area, "On that ground, whatever the weather", doc));
+
+    // --- the report's own district-wide band counts, which are a different measurement again.
+    // These hang off the REPORT, not off the road network, so a district with no national road
+    // still gets them - which is the only figure 45 districts have.
+    const band = doc.band;
+    if (band?.counts) {
+      const bits = (band.keys || []).filter(([, l]) => band.counts[l] != null && band.counts[l] !== 0)
+        .map(([key, l]) => `<b>${key === "population" ? people(band.counts[l]) : num(band.counts[l])}</b> ${esc(l)}`);
+      if (bits.length) out.push(`<p class="db-note"><b>Inside the forecast band for this district</b> — a different measurement again: the whole district area above the hazard's own threshold, not what sits on susceptible ground. ${bits.join(" · ")}.</p>`);
+    }
+
+    out.push(this.#susFoot(doc));
+
+    if (this.#susPick && this.#susPick.__h === h) {
+      const p = this.#susPick;
+      out.push(`<div class="db-suspick"><b>${esc(p.code || "")} ${esc(p.name || "")}</b>${p.net === "osm" ? ` <small>OpenStreetMap name, not NHA</small>` : ""}
+        ${esc(num(p.km))} km · ${esc(p.lvl)}${p.av > 0 ? ` · screening ${esc(p.avl)}` : ""}
+        · highest point ${esc(num(p.elev))} m · hillside ${esc(num(p.slope))}°${p.amtl ? ` · ${esc(p.amtl)}` : ""}${p.lscl ? ` · ${esc(p.lscl)}` : ""}</div>`);
+    }
+    return out.join("");
+  }
+
+  /**
+   * The local road network: OpenStreetMap trunk, primary, secondary and tertiary roads, sampled
+   * every 500 m exactly as the national table is and rated by the SAME function on the SAME
+   * terrain fields — so a provincial road and a national highway are never rated by two different
+   * standards. It is reported APART from the national figures because the codes are not official.
+   */
+  #susLocal(d, doc) {
+    const L = doc.local;
+    if (!L) return "";
+    const sv = L.stats;
+    if (!sv || !L.roads?.features?.length) {
+      return `<p class="db-note">No trunk, primary, secondary or tertiary road from OpenStreetMap runs through ${esc(d.name)} either, so the only roads here are local and last-mile ones — drawn on the map, counted in the figures below, and <b>not rated</b>, because NCOP has no terrain sampled at their own points.</p>`;
+    }
+    const cls = (doc.classes || []).filter((c) => c.k > 0 && (sv.by_class.find((b) => b.k === c.k)?.km || 0) > 0)
+      .map((c) => `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${esc(num(sv.by_class.find((b) => b.k === c.k)?.km || 0))} km</span></div>`).join("");
+    const kinds = (L.by_kind || []).filter((k) => k.km_affected > 0)
+      .map((k) => `<b>${esc(num(k.km_affected))} km</b> of ${esc(k.label)}`).join(" · ");
+    return `<div class="db-susav"><b>Beyond the national network — provincial and district roads</b>
+      <small>OpenStreetMap trunk / primary / secondary / tertiary, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
+      <div class="db-susrow"><span>Local network here</span><b>${esc(num(sv.km_network))} km</b></div>
+      <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      ${kinds ? `<div class="db-susrow"><span>Of which</span><b>${kinds}</b></div>` : ""}
+      ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
+      ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
+      ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
+      ${(L.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${L.places.map(esc).join(", ")}</p>` : ""}
+      <p class="db-note">These are drawn <b>thinner</b> than the national lines and their names come from <b>OpenStreetMap, not from NHA</b> — a community name, which is why they are counted here instead of being added to the national total. Everything below tertiary level stays drawn but unrated.</p></div>`;
+  }
+
+  /** The method, the limits and the sources. Every lane ends with these, river swaths included:
+   *  a figure on this card is only usable next to what it will not say. */
+  #susFoot(doc) {
+    return `<details class="db-susm"><summary>How this is worked out, and what it will not say</summary>
+      ${["static", "forecast", "dynamic", "exposure", "network"].map((f) => doc.method?.[f]
+        ? `<p><b>${f === "static" ? "The ground (static)" : (f === "dynamic" || f === "forecast") ? "This day (dynamic)" : f === "exposure" ? "Exposure" : "The network"}:</b> ${esc(doc.method[f])}</p>` : "").join("")}
+      <p><b>Limits:</b> ${esc(doc.limits || "")}</p>
+      <ul class="db-suscite">${(doc.sources || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></details>
+      ${doc.run ? `<p class="db-note">${esc(doc.source_report ? "ECMWF IFS run" : "Run")} ${esc(doc.run)}${doc.date ? ` · forecast for ${esc(doc.date)}` : ""}</p>` : ""}`;
+  }
+
+  /**
+   * River flood swaths: which published envelopes reach this district, how wide each is here,
+   * and everything inside it - beside what satellites have actually seen under water.
+   *
+   * The modelled swath and the observed record are kept APART on purpose. Nationally only 27% of
+   * the flooding seen between 2003 and 2018 fell inside any of these 20 envelopes, so an operator
+   * who reads them as the flood-prone land will be wrong three times in four.
+   */
+  #susRivers(d, doc) {
+    const out = [];
+    out.push(`<p class="db-note">This is a <b>susceptibility map, not a forecast</b> — it does not change with the day picker, and nothing here says a river is rising. Whether one is rising today is the <b>River floods</b> lane above, which leads with the Flood Forecasting Division.</p>`);
+
+    const rivers = doc.rivers || [];
+    if (!rivers.length) {
+      out.push(`<p class="db-note">No published river flood envelope reaches ${esc(d.name)}. That is not the same as no flood risk: these 20 swaths cover the seven main stems only, and water from urban drainage, a hill torrent or a flash flood away from a main river is outside every one of them.</p>`);
+    } else {
+      if (doc.swath_note) out.push(`<p class="db-note">${esc(doc.swath_note)}</p>`);
+      const order = doc.exposure_order || SUS_EXPOSURE;
+      for (const r of rivers) {
+        const sev = r.severities || [];
+        const legend = sev.map((x) => `<div><i style="background:${x.color}"></i>${esc(x.severity)} flood<span>${esc(num(x.km2))} km²</span></div>`).join("");
+        const rows = order.filter(([key]) => sev.some((x) => x.exposed?.[key]))
+          .map(([key, lbl]) => `<tr><td>${esc(lbl)}</td>${sev.map((x) =>
+            `<td>${x.exposed?.[key] == null ? "—" : (key === "population" ? people(x.exposed[key]) : num(x.exposed[key]))}</td>`).join("")}</tr>`).join("");
+        const table = rows ? `<table class="db-sustab"><thead><tr><th></th>${sev.map((x) =>
+          `<th style="color:${x.color}">${esc(x.severity)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`
+          : `<p class="db-note">The swath touches this district but nothing counted falls inside it.</p>`;
+        const miss = sev.length < (doc.severity_order || []).length
+          ? `<p class="db-note">This river publishes only ${sev.map((x) => esc(x.severity.toLowerCase())).join(" and ")} — that is the source dataset, not a gap here.</p>` : "";
+        const seen = r.observed_share == null ? ""
+          : `<p class="db-note">Satellites have caught <b>${esc(num(Math.round(r.observed_share * 100)))}%</b> of this river's swath under water somewhere between 2003 and 2018${r.observed_share < 0.35 ? ` — <b>low</b>, so this swath is far less tested than the Indus and Chenab ones, which is not the same as safer` : ""}.</p>`;
+        out.push(`<div class="db-susav"><b>${esc(r.river)}</b>
+          <small>widest swath here ${esc(num(r.widest_km2))} km²${sev[0]?.total_km2 ? `, of ${esc(num(sev[0].total_km2))} km² nationally across ${esc(sev[0].districts_touched)} districts` : ""}</small>
+          ${legend ? `<div class="db-suslegend">${legend}</div>` : ""}${table}${miss}${seen}</div>`);
+      }
+    }
+
+    // --- what has actually been seen here, which is a different question entirely
+    const hi = doc.history;
+    if (hi) {
+      const pct = hi.share == null ? null : Math.round(hi.share * 100);
+      out.push(`<div class="db-susav"><b>What has actually been seen under water here</b>
+        <small>observed, ${esc(num(hi.events))} events ${hi.years?.length ? `${hi.years[0]}–${hi.years[hi.years.length - 1]}` : ""} · not a forecast, not an envelope</small>
+        <div class="db-susrow"><span>Ever seen flooded</span><b>${esc(num(hi.ever_km2))} km²</b>${pct == null ? "" : ` <small>${pct}% of the district</small>`}</div>
+        ${hi.repeat_km2 ? `<div class="db-susrow"><span>Flooded three times or more</span><b>${esc(num(hi.repeat_km2))} km²</b></div>` : ""}
+        ${hi.sentence ? `<p class="db-note">${esc(hi.sentence)}</p>` : ""}
+        ${hi.national ? `<p class="db-note">Nationally, of the <b>${esc(num(hi.national.observed_flooded_km2))} km²</b> satellites saw flooded in that period, only <b>${esc(num(Math.round(hi.national.share_of_observed_inside_an_envelope * 100)))}%</b> fell inside any of the 20 swaths above. Water outside a swath is <b>normal</b>, not a surprise.</p>` : ""}
+        ${(hi.caveats || []).length ? `<ul class="db-suscite">${hi.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}</div>`);
+    }
+    return out.join("");
+  }
+
+  /** One area block: the size of the zone, then everything measured inside it. */
+  #susArea(area, title, doc) {
+    if (!area) return "";
+    const labels = area.labels || [];
+    const colors = area.colors || [];
+    const km2 = area.km2;
+    const ex = area.exposed;
+    if (!ex && !km2) return "";
+    const rows = labels.map((l, k) => {
+      if (!k && !(km2 && km2[0])) return "";
+      const v = km2 ? km2[k] : null;
+      return k ? `<div><i style="background:${colors[k] || "#64748b"}"></i>${esc(l)}<span>${v == null ? "" : `${num(v)} km²`}</span></div>` : "";
+    }).join("");
+    const hot = labels.map((l, k) => k).filter((k) => k > 0 && ex && Object.values(ex).some((a) => a[k]));
+    const table = hot.length ? `<table class="db-sustab"><thead><tr><th></th>${hot.map((k) =>
+      `<th style="color:${colors[k] || "inherit"}">${esc(labels[k])}</th>`).join("")}</tr></thead><tbody>${
+      (doc.exposure_order || SUS_EXPOSURE).filter(([key]) => ex[key] && hot.some((k) => ex[key][k]))
+        .map(([key, lbl]) => `<tr><td>${esc(lbl)}</td>${hot.map((k) =>
+          `<td>${key === "population" ? people(ex[key][k]) : num(ex[key][k])}</td>`).join("")}</tr>`).join("")
+      }</tbody></table>` : `<p class="db-note">Nothing in this district falls in a rated class ${title.startsWith("In the") ? "on this day" : ""}.</p>`;
+    return `<div class="db-susav"><b>${esc(title)}</b>
+      ${area.cell_km ? `<small>computed on ${esc(num(area.cell_km))} km cells${area.drawn_at_km ? `, drawn at ${esc(num(area.drawn_at_km))} km` : ""}</small>` : ""}
+      ${area.per_day === false ? `<p class="db-note">This zone is the <b>worst of the whole forecast window</b>, not this day alone: the report in memory was built before per-day zones were kept. It reverts to the day on the next run.</p>` : ""}
+      ${rows ? `<div class="db-suslegend">${rows}</div>` : ""}${table}</div>`;
+  }
+
+  /** The layers on the board's OWN map instance. One source per kind, never per hazard. */
+  #syncSus() {
+    const map = this.#map;
+    if (!map) return;
+    const active = this.#susActive();
+    if (!active.length) { this.#removeSus(); return; }
+    if (!map.isStyleLoaded?.()) { map.once("idle", () => this.#syncSus()); return; }
+
+    // --- lines: merge every hazard whose "road" toggle is on into one feature collection, each
+    // feature carrying the hazard it came from so the click handler can say which.
+    const feats = [];
+    for (const h of active) {
+      if (!this.#susOn[`${h}:road`]) continue;
+      const doc = this.#susDoc(h);
+      const col = (lv) => (doc.classes || []).find((c) => c.k === lv)?.color || "#64748b";
+      for (const f of (doc?.roads?.features || [])) {
+        feats.push({ ...f, properties: { ...f.properties, __h: h, __c: col(f.properties.lv) } });
+      }
+      // The local network, rated by the same rules and carried on the SAME source so it shares
+      // one click handler and cannot duplicate a layer. `net` tells the two apart everywhere.
+      for (const f of (doc?.local?.roads?.features || [])) {
+        feats.push({ ...f, properties: { ...f.properties, __h: h, __c: col(f.properties.lv) } });
+      }
+    }
+    this.#susLines(map, feats);
+
+    // --- the two image overlays, at most one of each
+    // `find` must skip the flood lane: it has a zone toggle but no image to put in the source,
+    // and taking it here would silently hide a landslide zone the operator also asked for.
+    const zh = active.find((h) => this.#susOn[`${h}:zone`] && this.#susDoc(h)?.zone);
+    const gh = active.find((h) => this.#susOn[`${h}:ground`]);
+    this.#susImage(map, SUS_ZONE_SRC, SUS_ZONE_ID, zh ? this.#susDoc(zh)?.zone : null, SUS_ROAD_ID);
+    this.#susImage(map, SUS_GZONE_SRC, SUS_GZONE_ID, gh ? this.#susDoc(gh)?.ground_zone : null, SUS_ZONE_ID);
+    // Every other road, under the rated national lines and over the zone, so an operator can see
+    // which of the routes people actually take run through the affected ground.
+    this.#susOsm(map, active.some((h) => this.#susOn[`${h}:road`]));
+    // The published river swaths, as vector tiles the browser fetches itself.
+    this.#susRiver(map, (active.includes("flood") && this.#susOn["flood:zone"]) ? this.#susDoc("flood") : null);
+    this.#susLegend(active);
+  }
+
+  #susLines(map, feats) {
+    const data = { type: "FeatureCollection", features: feats };
+    if (!feats.length) {
+      if (map.getSource(SUS_SRC)) map.getSource(SUS_SRC).setData(data);
+      for (const id of [SUS_GROUND_ID, SUS_ROAD_ID, SUS_AV_ID]) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
+      }
+      return;
+    }
+    if (!map.getSource(SUS_SRC)) map.addSource(SUS_SRC, { type: "geojson", data });
+    else map.getSource(SUS_SRC).setData(data);
     if (!map.getLayer(SUS_GROUND_ID)) {
       // Static first, so it sits under everything: the ground a slide could come from.
       map.addLayer({ id: SUS_GROUND_ID, type: "line", source: SUS_SRC,
         filter: [">=", ["coalesce", ["get", "avc"], 0], 2],
         layout: { "line-cap": "round" },
-        paint: { "line-width": 7, "line-opacity": 0.55, "line-dasharray": [1, 1.4],
-                 "line-color": ["match", ["get", "avc"], 3, ground[3]?.color || "#d7301f", ground[2]?.color || "#f2c12e", "#f2c12e"] } });
+        paint: { "line-width": 7, "line-opacity": 0.5, "line-dasharray": [1, 1.4], "line-color": SUS_GROUND_COLOR } });
       map.addLayer({ id: SUS_ROAD_ID, type: "line", source: SUS_SRC,
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.4, 13, 5],
-                 "line-color": ["match", ["get", "lv"],
-                                ...cls.flatMap((c) => [c.k, c.color]), cls[0]?.color || "#64748b"] } });
+        paint: { "line-width": ["case", ["==", ["get", "net"], "osm"],
+                   // Thinner: rated by the same rules, but a community-named provincial road
+                   // should not read as loudly as a national highway an operator can call in.
+                   ["interpolate", ["linear"], ["zoom"], 6, 0.9, 10, 2.0, 13, 3.2],
+                   ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.4, 13, 5]],
+                 // The colour travels ON the feature: four hazards share one source, and each has
+                 // its own palette, so a match expression here could only be right for one.
+                 "line-color": ["coalesce", ["get", "__c"], "#64748b"] } });
       map.addLayer({ id: SUS_AV_ID, type: "line", source: SUS_SRC,
         filter: [">=", ["coalesce", ["get", "av"], 0], 1],
         layout: { "line-cap": "round" },
         paint: { "line-width": 3, "line-offset": 4, "line-dasharray": [0.6, 0.8],
-                 "line-color": ["match", ["get", "av"], 2, advc[2] || "#d7301f", advc[1] || "#f2c12e", "#64748b"] } });
+                 "line-color": ["match", ["get", "av"], 2, SUS_ADV_COLORS[2], SUS_ADV_COLORS[1]] } });
       this.#susClick = (e) => {
         const f = e.features?.[0];
         if (!f) return;
@@ -2076,30 +2463,164 @@ export class DecisionBoardControl {
         map.on("mouseleave", id, this.#susLeave);
       }
     }
-    map.setLayoutProperty(SUS_ROAD_ID, "visibility", on.road ? "visible" : "none");
-    map.setLayoutProperty(SUS_AV_ID, "visibility", on.av ? "visible" : "none");
-    map.setLayoutProperty(SUS_GROUND_ID, "visibility", on.av ? "visible" : "none");
-    this.#susLegend(doc);
+    for (const id of [SUS_GROUND_ID, SUS_ROAD_ID, SUS_AV_ID]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "visible");
+    }
   }
 
-  #susLegend(doc) {
+  /**
+   * The whole OpenStreetMap vehicle network on the board's own map.
+   *
+   * It is NOT rated: NCOP has no forecast value and no terrain at these roads' own points, only
+   * per-pixel kilometres, so colouring them by class here would be inventing a number. What it
+   * does do is show WHERE they run, over a zone that is rated - which is the question the
+   * national-only layer could not answer in a district the NHA network never enters.
+   */
+  #susOsm(map, show) {
+    const ids = [SUS_OSM_CASE_ID, SUS_OSM_ID, SUS_OSM_UNPAVED_ID];
+    if (!show) {
+      for (const id of ids) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
+      return;
+    }
+    if (!map.getSource(SUS_OSM_SRC)) map.addSource(SUS_OSM_SRC, { ...osmRoadSpec.source });
+    if (!map.getLayer(SUS_OSM_ID)) {
+      // Under the board's own rated lines, so a named national stretch always reads on top.
+      const under = map.getLayer(SUS_ROAD_ID) ? SUS_ROAD_ID : undefined;
+      const base = { type: "line", source: SUS_OSM_SRC, "source-layer": osmRoadSpec.sourceLayer, minzoom: 5 };
+      map.addLayer({ ...base, id: SUS_OSM_CASE_ID,
+        filter: ["all", osmRoadSpec.isMajor, ["!=", ["get", "brunnel"], "bridge"]],
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": osmRoadSpec.casing, "line-opacity": 0.45, "line-width": osmRoadSpec.widthExpr(1.4) } }, under);
+      map.addLayer({ ...base, id: SUS_OSM_ID,
+        filter: ["all", osmRoadSpec.isClass, ["!", osmRoadSpec.unpaved]],
+        layout: { "line-join": "round", "line-cap": "round", "line-sort-key": osmRoadSpec.rank },
+        // Dimmer than the sidebar layer draws it: here it is context under a rated overlay, not
+        // the subject. The class colours are the sidebar's own, so the two agree.
+        paint: { "line-color": osmRoadSpec.colorByClass, "line-width": osmRoadSpec.roadWidth, "line-opacity": 0.55 } }, under);
+      map.addLayer({ ...base, id: SUS_OSM_UNPAVED_ID,
+        filter: ["all", osmRoadSpec.isClass, osmRoadSpec.unpaved],
+        layout: { "line-join": "round", "line-cap": "butt", "line-sort-key": osmRoadSpec.rank },
+        // Unpaved is the vulnerability signal: it washes out in rain a paved road shrugs off, and
+        // it is usually the only way into the village behind it. Dashed, as the sidebar draws it.
+        paint: { "line-color": osmRoadSpec.colorByClass, "line-width": osmRoadSpec.roadWidth,
+                 "line-opacity": 0.75, "line-dasharray": [2, 1.4] } }, under);
+    }
+    for (const id of ids) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", "visible");
+  }
+
+  /**
+   * The published river flood swaths that reach the selected district.
+   *
+   * These are the sidebar's own 20 GeoServer layers, requested as vector tiles by the browser for
+   * the viewport only, so the board's payload carries no geometry and NCOP stores none. Only the
+   * rivers that actually reach this district are added - at most three, nine layers - and they go
+   * on in High, Medium, Low order so the nested swaths stay visible: the smallest, yellow one
+   * (the land that floods even in a modest flood) ends up on top.
+   */
+  #susRiver(map, doc) {
+    const want = [];
+    if (doc?.tiles?.url) {
+      for (const r of (doc.rivers || [])) {
+        for (const x of (r.severities || [])) {
+          if ((x.km2 || 0) > 0) want.push({ key: x.key, color: x.color, river: r.river, severity: x.severity });
+        }
+      }
+      // High first so it lands at the bottom of the stack; Low last, drawn on top.
+      want.sort((a, b) => (doc.severity_order || []).indexOf(a.severity) - (doc.severity_order || []).indexOf(b.severity));
+    }
+    const keep = new Set(want.map((w) => w.key));
+    for (const key of this.#susRivKeys) {
+      if (keep.has(key)) continue;
+      for (const sfx of ["-fill", "-line"]) {
+        const id = `${SUS_RIV_PRE}${key}${sfx}`;
+        if (map.getLayer(id)) map.removeLayer(id);
+      }
+      if (map.getSource(SUS_RIV_PRE + key)) map.removeSource(SUS_RIV_PRE + key);
+    }
+    this.#susRivKeys = [...keep];
+    if (!want.length) return;
+    // Under the rated road lines and the district outline, over the basemap.
+    const under = map.getLayer(SUS_OSM_CASE_ID) ? SUS_OSM_CASE_ID
+      : (map.getLayer(SUS_ROAD_ID) ? SUS_ROAD_ID : (map.getLayer(LINE_ID) ? LINE_ID : undefined));
+    for (const w of want) {
+      const src = SUS_RIV_PRE + w.key;
+      if (!map.getSource(src)) {
+        map.addSource(src, { type: "vector", scheme: "tms", maxzoom: 22,
+          tiles: [doc.tiles.url.replace("{key}", w.key)] });
+      }
+      if (!map.getLayer(`${src}-fill`)) {
+        map.addLayer({ id: `${src}-fill`, type: "fill", source: src, "source-layer": w.key,
+          paint: { "fill-color": w.color, "fill-opacity": 0.3 } }, under);
+        map.addLayer({ id: `${src}-line`, type: "line", source: src, "source-layer": w.key,
+          paint: { "line-color": w.color, "line-width": 1.2 } }, under);
+      }
+      for (const sfx of ["-fill", "-line"]) map.setLayoutProperty(`${src}${sfx}`, "visibility", "visible");
+    }
+  }
+
+  /** A hazard zone as a Mapbox image source. The PNG arrives inline with the figures (a few
+   *  hundred bytes to a few kB), so there is no second request and nothing to cache-bust. */
+  #susImage(map, srcId, layerId, img, below) {
+    if (!img?.url) {
+      if (map.getLayer(layerId)) map.removeLayer(layerId);
+      if (map.getSource(srcId)) map.removeSource(srcId);
+      return;
+    }
+    const src = map.getSource(srcId);
+    if (src?.updateImage) {
+      src.updateImage({ url: img.url, coordinates: img.coordinates });
+    } else {
+      if (map.getLayer(layerId)) map.removeLayer(layerId);
+      if (map.getSource(srcId)) map.removeSource(srcId);
+      map.addSource(srcId, { type: "image", url: img.url, coordinates: img.coordinates });
+    }
+    if (!map.getLayer(layerId)) {
+      // Under the road lines, so a susceptible road stays readable on top of its own zone.
+      const under = map.getLayer(below) ? below : (map.getLayer(FILL_ID) ? LINE_ID : undefined);
+      map.addLayer({ id: layerId, type: "raster", source: srcId,
+        paint: { "raster-opacity": 0.72, "raster-resampling": "nearest", "raster-fade-duration": 0 } }, under);
+    }
+  }
+
+  #susLegend(active) {
     let el = document.getElementById(SUS_LEGEND_ID);
-    if (!doc) { el?.remove(); return; }
+    if (!active?.length) { el?.remove(); return; }
+    const parts = [];
+    for (const h of active) {
+      const doc = this.#susDoc(h);
+      if (!doc) continue;
+      const name = esc(this.#doc.hazards[h] || h);
+      if (this.#susOn[`${h}:road`] && doc.stats) {
+        parts.push(`<b>${name} — roads</b>` + (doc.classes || []).filter((c) => c.k > 0).map((c) => {
+          const km = (doc.stats.by_class || []).find((b) => b.k === c.k)?.km;
+          return `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${km == null ? "" : `${num(km)} km`}</span></div>`;
+        }).join(""));
+      }
+      if (this.#susOn[`${h}:zone`] && doc.area) {
+        parts.push(`<b>${name} — forecast zone</b>` + (doc.area.labels || []).map((l, k) => k
+          ? `<div><i style="background:${(doc.area.colors || [])[k] || "#64748b"}"></i>${esc(l)}<span>${doc.area.km2?.[k] == null ? "" : `${num(doc.area.km2[k])} km²`}</span></div>` : "").join(""));
+      }
+      if (h === "flood" && this.#susOn["flood:zone"]) {
+        const rows = (doc.rivers || []).map((r) => (r.severities || []).map((x) =>
+          `<div><i style="background:${x.color}"></i>${esc(r.river)} — ${esc(x.severity)}<span>${num(x.km2)} km²</span></div>`).join("")).join("");
+        parts.push(`<b>${name} — published swaths</b>` + (rows || `<div><span>no swath reaches this district</span></div>`));
+      }
+      if (this.#susOn[`${h}:ground`] && doc.ground_area) {
+        parts.push(`<b>${name} — the ground</b>` + (doc.ground_area.labels || []).map((l, k) => k
+          ? `<div><i style="background:${(doc.ground_area.colors || [])[k] || "#64748b"}"></i>${esc(l)}<span>${doc.ground_area.km2?.[k] == null ? "" : `${num(doc.ground_area.km2[k])} km²`}</span></div>` : "").join(""));
+      }
+    }
+    if (!parts.length) { el?.remove(); return; }
     if (!el) {
       el = document.createElement("div");
       el.id = SUS_LEGEND_ID;
       el.className = "db-maplegend db-suslegmap";
       document.getElementById("map")?.appendChild(el);
     }
-    const sv = doc.stats || {};
-    const road = this.#susOn.road ? (doc.classes || []).map((c) => {
-      const km = (sv.by_class || []).find((b) => b.k === c.k)?.km;
-      return `<div><i style="background:${c.color}"></i>${esc(c.label)}<span>${km == null ? "" : `${num(km)} km`}</span></div>`;
-    }).join("") : "";
-    const av = this.#susOn.av ? `<div><i style="background:${(doc.advisory || [])[2]?.color || "#d7301f"}"></i>Snow-slide load reached<span>${esc(num(sv.km_av_warning))} km</span></div>
-      <div><i style="background:${(doc.advisory || [])[1]?.color || "#f2c12e"}"></i>…in poor conditions<span>${esc(num(sv.km_av_watch))} km</span></div>
-      <div><i style="background:${(doc.ground || [])[2]?.color || "#f2c12e"};opacity:.55"></i>Release ground (dashed)<span>${esc(num(sv.km_av_ground))} km</span></div>` : "";
-    el.innerHTML = `<b>Roads — ${esc(doc.district || "")}</b><small>screening · ${esc(whenTxt(doc.day))} · not observed closures</small>${road}${av}`;
+    const osm = active.some((h) => this.#susOn[`${h}:road`])
+      ? `<b>Every other road</b><div><i style="background:${osmRoadSpec.casing};outline:1px solid #94a3b8"></i>OpenStreetMap network<span>not rated</span></div><div><i style="background:transparent;border-bottom:2px dashed #64748b"></i>recorded as unpaved<span>from zoom 12</span></div>`
+      : "";
+    el.innerHTML = `${parts.join("")}${osm}<small>screening · not observed closures</small>`;
   }
 
   #removeSus() {
@@ -2114,11 +2635,23 @@ export class DecisionBoardControl {
         if (this.#susLeave) map.off("mouseleave", id, this.#susLeave);
       }
       this.#susClick = this.#susMove = this.#susLeave = null;
-      for (const id of [SUS_AV_ID, SUS_ROAD_ID, SUS_GROUND_ID]) if (map.getLayer(id)) map.removeLayer(id);
-      if (map.getSource(SUS_SRC)) map.removeSource(SUS_SRC);
+      for (const key of this.#susRivKeys) {
+        for (const sfx of ["-fill", "-line"]) {
+          const id = `${SUS_RIV_PRE}${key}${sfx}`;
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(SUS_RIV_PRE + key)) map.removeSource(SUS_RIV_PRE + key);
+      }
+      this.#susRivKeys = [];
+      for (const id of [SUS_OSM_UNPAVED_ID, SUS_OSM_ID, SUS_OSM_CASE_ID,
+                        SUS_ZONE_ID, SUS_GZONE_ID, SUS_AV_ID, SUS_ROAD_ID, SUS_GROUND_ID]) {
+        if (map.getLayer(id)) map.removeLayer(id);
+      }
+      for (const id of [SUS_OSM_SRC, SUS_ZONE_SRC, SUS_GZONE_SRC, SUS_SRC]) {
+        if (map.getSource(id)) map.removeSource(id);
+      }
     } catch { /* style already gone */ }
   }
-
   #removeMapLayer() {
     const map = this.#map;
     this.#removeSus();

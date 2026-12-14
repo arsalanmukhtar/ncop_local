@@ -325,11 +325,158 @@ def _lead(day_iso):
         return None
 
 
+# ---------------------------------------------------------------------------
+# HOW FAR AHEAD THE BOARD IS ALLOWED TO SPEAK
+# ---------------------------------------------------------------------------
+# The board used to stop at seven days because that is what it had always done, not because
+# anything said it should. Two things were established before this was widened.
+#
+# 1. WHAT THE DATA REACHES. Measured 14 Dec 2026 against the live Earth Engine collection:
+#    the ECMWF IFS open run carries 85 steps to forecast_hours 360 - FIFTEEN days - and every
+#    band the board reads is published at all 85 of them. The ten-day cap this file inherited
+#    was a cap on NCOP, not on ECMWF. The five extra days cost almost nothing, because a
+#    district report is one computePixels over a 73 x 59 grid: 10 -> 15 days measured at
+#    1.0 -> 1.0 s for rain, 1.1 -> 1.2 s for the lowest temperature, 1.6 -> 1.2 s for gusts
+#    and 1.3 -> 2.0 s for snow (district_reports.HORIZON_DAYS).
+#
+# 2. WHAT THE DATA IS WORTH THERE, which is the part that decides this.
+#
+#    THE LITERATURE. WMO-No. 485, Manual on the GDPFS, Appendix I-4, defines the MEDIUM RANGE
+#    as beyond 72 h and up to 240 h - ten days - and the EXTENDED RANGE as beyond ten days and
+#    up to thirty, where it says forecasts are "usually averaged and expressed as a departure
+#    from climate values", NOT given as daily values. Zhang, Sun, Magnusson, Buizza, Lin, Chen
+#    & Emanuel (2019), "What Is the Predictability Limit of Midlatitude Weather?", J. Atmos.
+#    Sci. 76(4), 1077-1091, DOI 10.1175/JAS-D-18-0269.1, put the skilful lead time of
+#    instantaneous midlatitude weather at about 10 days, with an intrinsic limit near two
+#    weeks that no better model can pass. ECMWF's own scale-dependent verification (ECMWF
+#    Newsletter 174) loses useful precipitation skill - fractions skill score above 0.5 - after
+#    about 8 to 9 days even at 100-200 km scales, while 2 m temperature holds an anomaly
+#    correlation of 0.6 to about 10 days. Precipitation dies first; temperature lasts longest.
+#
+#    NCOP'S OWN MEASUREMENT, which matters more here because it is this board's own bands on
+#    this board's own grid. Four consecutive 00Z runs (10->11, 11->12, 12->13, 13->14 Dec 2026)
+#    were asked the same question: for the same valid day, do two runs a day apart put a cell
+#    in the same band? Pooled over all 4,307 ECMWF cells, counting only cells where at least
+#    one run fired:
+#
+#      lead        rain              lowest temp          gusts              snow
+#              same / within 1    same / within 1    same / within 1    same / within 1
+#       0       .41 / .97          .91 / 1.00         .61 / 1.00         .42 / .96
+#       3       .49 / 1.00         .88 / 1.00         .42 / .96          .49 / .97
+#       6       .38 / .99          .81 / .99          .31 / .99          .31 / .79
+#       7       .19 / .93          .71 / .92          .23 / .99          .14 / .54
+#       9       .16 / .92          .62 / .91          .22 / .97          .14 / .58
+#      11       .05 / .86          .59 / .89          .03 / .94          .10 / .59
+#      13        -  / -            .55 / .90          .13 / .99           -  / .83
+#
+#    Read the "within 1" column. TEMPERATURE is the only field that still lands within one band
+#    nine times in ten at a fortnight, which is exactly what the literature predicts. RAIN holds
+#    to about day 11 and then goes. SNOW falls off a cliff at day 7 - .79 at day 6, .54 at
+#    day 7 - so snow is NOT extended at all: its own numbers say it has no business past the
+#    week it already had. GUSTS stay within a band only because almost every firing cell sits
+#    just over the 62 km/h line; their exact band is a coin flip from day 7 and worthless by
+#    day 10, which agrees with the 9.4% IFS/GFS agreement already published on the Accuracy tab.
+#
+# THE RULE THIS PRODUCES. A hazard keeps a LEVEL - a place in the ranking, a share of the
+# priority index, a people total - only out to the last lead at which its band survives a
+# change of run. Past that the forecast is not thrown away: it is still drawn in the charts and
+# still worded in the outlook, but as a SIGNAL rather than a level, and it never ranks a
+# district or counts a person. No hazard's existing horizon is shortened by any of this.
+HORIZON_DAYS = 15                  # what ECMWF publishes, and what the charts and outlook cover
+MEDIUM_RANGE_DAYS = 10             # WMO-No. 485: the medium range ends at 240 h
+WEEK_DAYS = 7                      # what the board showed before this, kept as the default window
+
+# Last lead (days ahead, 0 = today) at which each hazard may still set a LEVEL. Anything not
+# listed keeps the week it already had. Values come from the table above, never from taste.
+HAZARD_HORIZON = {
+    "cold": 14,        # within one band .89-.93 all the way to day 13
+    "heat": 14,        # same field, same behaviour; and the 6 h maximum keeps the peak honest
+    "rain": 9,         # within one band .92 at day 9, .86 by day 11
+    "landslide": 9,    # read off the same rain report, so it cannot outlive it
+    "wind": 9,         # exact band already a coin flip by day 7; .06 by day 10
+    "snow": 6,         # .54 within one band at day 7: not extended
+    "avalanche": 6,    # read off the same snow report
+    "storm": 6,        # convection at a fortnight is not a forecast; CAPE is 6-hourly past 144 h
+    "air": 6,          # CAMS reaches about six days and no further
+}
+LEVEL_HORIZON_DEFAULT = 6          # everything else: the week it already had
+
+# Hazards that do NOT come from an NCOP forecast and so are not NCOP's to cap. A PMD warning
+# states its own validity and NCOP does not second-guess it; a GLOF sensor, a station reading,
+# a river swath and the background lanes are observations or standing facts, not model days.
+# They are limited by their own source's reach, which is why they are listed here rather than
+# given a number that nothing in the code would actually enforce - the cap below is applied by
+# _ranks(), and _ranks() is not on any of their paths. Publishing 6 for them was simply wrong:
+# PMD warnings were already landing on day 7 and would have been drawn in a column the board
+# had just labelled "past the horizon".
+SOURCE_SETS_OWN_HORIZON = ("pmd", "glof", "flood", "coastal", "food", "drought", "intrusion",
+                           "fog", "fire")
+
+
+def hazard_horizon(h):
+    """Last lead at which hazard `h` may set a level."""
+    if h in SOURCE_SETS_OWN_HORIZON:
+        return HORIZON_DAYS - 1
+    return HAZARD_HORIZON.get(h, LEVEL_HORIZON_DEFAULT)
+
+
+# Past the medium range, a hazard must clear ADVISORY to set a level. This is the one number
+# here that is not about whether the forecast is right - it is about whether it still tells
+# districts APART, which is the trap this project has walked into twice before (the Fog
+# Stability Index flagged 138 of 141 districts; rain once scored 99.97% in a dry month).
+#
+# MEASURED on the live board, 14 Dec 2026, over all 162 districts, the cold lane by lead:
+#
+#   lead      0    3    6    7    9   11   12   13   14
+#   Watch    20   26   10   14   27   31   54   65   76     <- inflates almost fourfold
+#   Advisory+ 46   43   43   53   54   60   63   55   45    <- flat across the fortnight
+#
+# At day 14 three quarters of the country carried a cold entry, and essentially every extra
+# one was a Watch: the forecast relaxes towards climatology, and late-December climatology
+# puts most of Pakistan under +4 degC at night somewhere over a tenth of its area. A Watch
+# covering 75% of districts tells an operator nothing. The SERIOUS end does not do this at
+# all - Advisory and above is 46 districts on day 0 and 45 on day 14 - so the extended range
+# is perfectly capable of carrying the cold that matters. Only the bottom rung is noise, and
+# only the bottom rung is dropped.
+EXTENDED_MIN_LEVEL = 2             # "Advisory" on the 0-4 ladder
+
+
+def _ranks(h, lead, lvl=None):
+    """May a reading of hazard `h` at this lead set a level and rank a district?
+
+    `lvl` is optional so a caller can ask the question once per FRAME, before it knows any
+    district's level, and again per district once it does. Leaving it out skips the
+    extended-range floor rather than applying it to an unknown level.
+    """
+    if lead is None or not 0 <= lead <= hazard_horizon(h):
+        return False
+    if lvl is None:
+        return True
+    if int(lvl) < 1:
+        return False               # Normal is not a reading; it never ranks, at any lead
+    if lead >= MEDIUM_RANGE_DAYS and h not in SOURCE_SETS_OWN_HORIZON:
+        return int(lvl) >= EXTENDED_MIN_LEVEL
+    return True
+
+
 def _conf_forecast(lead):
-    """Single-model forecast confidence by lead time (days ahead)."""
+    """Single-model forecast confidence by lead time (days ahead).
+
+    The first three steps are unchanged. The two beyond the week are set from the run-to-run
+    table above, scaled off the day-0 figure: at day 7-9 a temperature band survives a change
+    of run about three quarters of the time against nine tenths on day 0, and past day 10
+    only about three fifths. They are deliberately a little lower than that ratio, because
+    run-to-run agreement is an upper bound on skill - two runs can agree and both be wrong.
+    """
     if lead is None:
         return 0.6
-    return 0.8 if lead <= 2 else 0.7 if lead <= 5 else 0.6
+    if lead <= 2:
+        return 0.8
+    if lead <= 5:
+        return 0.7
+    if lead <= 6:
+        return 0.6
+    return 0.5 if lead < MEDIUM_RANGE_DAYS else 0.4
 
 
 def _age_txt(seconds):
@@ -374,7 +521,7 @@ def _storm(entries, docs):
     rain_by_date = {f["date"]: tp["records"][fi].get("mean") or [] for fi, f in enumerate(tp["frames"])}
     for date, by_district in peak.items():
         lead = _lead(date)
-        if lead is None or lead < 0 or lead > 6:
+        if not _ranks("storm", lead):
             continue
         rain = rain_by_date.get(date) or []
         for i, cape in by_district.items():
@@ -438,7 +585,7 @@ def _ecmwf(entries, status):
     if tp:
         for fi, f in enumerate(tp["frames"]):
             lead = _lead(f["date"])
-            if lead is None or lead < 0 or lead > 6:
+            if not _ranks("rain", lead):
                 continue
             rec, sm = tp["records"][fi], snow_by_date.get(f["date"])
             for i, (mean, lvl) in enumerate(zip(rec["mean"], rec.get("level") or [])):
@@ -446,7 +593,7 @@ def _ecmwf(entries, status):
                     continue
                 s = (sm[i] or 0) if sm else 0
                 rain, level, mostly_rain = _rain_only(mean, s, lvl)
-                if level >= 1:
+                if _ranks("rain", lead, level):
                     people = (rec.get("exposed") or {}).get("population", {}).get(str(i)) if level >= rain_from and mostly_rain else None
                     entries.append((i, {"h": "rain", "lvl": level, "day": lead, "v": (_area_note(f"{rain:.0f} mm rain on average", level, rain_bounds, " mm")
                                               if mostly_rain and rain < rain_bounds[level - 1] else f"{rain:.0f} mm rain (district average)"),
@@ -469,12 +616,12 @@ def _ecmwf(entries, status):
         frm = doc["spec"].get("exposure_from")
         for fi, f in enumerate(doc["frames"]):
             lead = _lead(f["date"])
-            if lead is None or lead < 0 or lead > 6:
+            if not _ranks(code, lead):
                 continue
             rec = doc["records"][fi]
             val = rec["max"] if doc["spec"].get("value") == "max" else rec["mean"]
             for i, lvl in enumerate(rec.get("level") or []):
-                if lvl >= 1:
+                if _ranks(code, lead, lvl):
                     people = (rec.get("exposed") or {}).get("population", {}).get(str(i)) if frm is not None and lvl >= frm else None
                     # Cold is the one ladder that crosses zero, where whole degrees cannot say
                     # which side of freezing a district is on: -0.4 and +0.4 both print as "0".
@@ -512,7 +659,7 @@ def _ecmwf(entries, status):
         ah = (doc or {}).get("area_hazard") or {}
         for fi, pf in enumerate(ah.get("per_frame") or []):
             lead = _lead(doc["frames"][fi]["date"])
-            if lead is None or lead < 0 or lead > 6:
+            if not _ranks(code, lead):
                 continue
             for i, (hi, po) in (pf.get("by_district") or {}).items():
                 level = 3 if hi >= 1 else 2 if po >= 1 else 0
@@ -619,7 +766,7 @@ def _air(entries, status, hawanama_fc):
                 lead_from_base = int(dd.get("lead") or 0)
                 day = (_lead(base) or 0) + lead_from_base
                 lvl = AQ_LEVEL.get(dd.get("category"), 0)
-                if not lvl or day < 0 or day > 6:
+                if not lvl or not _ranks("air", day):
                     continue
                 hit = {1: 0.71, 2: 0.65, 3: 0.61, 4: 0.61}.get(lead_from_base, 0.6)
                 txt = (f"{c['city']}: forecast PM2.5 {dd.get('pm25', 0):.0f} µg/m³ ({AQ_WORD[lvl]}; likely range AQI {dd.get('lo')}-{dd.get('hi')}; "
@@ -654,7 +801,7 @@ def _air(entries, status, hawanama_fc):
         best = {}
         for fi, f in enumerate(hawanama_fc["frames"]):
             lead = _lead(f.get("time") or f["date"])
-            if lead is None or lead < 0 or lead > 6:
+            if not _ranks("air", lead):
                 continue
             rec = hawanama_fc["records"][fi]
             for i, lvl in enumerate(rec.get("level") or []):
@@ -1061,7 +1208,7 @@ def _models(entries, status):
         if e["src"] == "ECMWF IFS" and e["h"] in ("rain", "snow", "heat"):
             ours.setdefault((i, e["day"]), []).append(e)
     n = dr.raster()["n"]
-    for lead in range(7):
+    for lead in range(hazard_horizon("rain") + 1):
         day = (_today() + timedelta(days=lead)).isoformat()
         L = ec.get(day)
         avail = [(short, dd[day], stale) for short, dd, stale in models if day in dd]
@@ -1298,7 +1445,7 @@ def _mb_air(entries, air):
     added = 0
     for iso, rec in air["dates"].items():
         lead = _lead(iso)
-        if lead is None or lead < 0 or lead > 6:
+        if not _ranks("air", lead):
             continue
         for i, lvl in enumerate(rec["level"]):
             lvl = int(lvl)
@@ -1799,7 +1946,12 @@ SERIES = [
     ("wind",  "ecmwf_cyclone",      "Strongest gust",          "wind"),
     ("cape",  "ecmwf_cape",         "Thunderstorm fuel",       "storm"),
 ]
-SERIES_DAYS = 8
+# The charts run the WHOLE horizon, including the days past a hazard's level horizon. Those
+# days are drawn as a signal with no coloured level (see `horizon` on each series' meta), which
+# is the point: an operator should be able to see a cold spell building on day 12 even though
+# the board refuses to rank a district on it. Measured cost of the extra days in the board
+# document: see the note on HORIZON_DAYS.
+SERIES_DAYS = HORIZON_DAYS
 
 
 # The one series whose band is NOT the hazard's level, and so the one place the charts'
@@ -1859,6 +2011,10 @@ def _series_meta(name, key, label, hazard):
     cold = bool(sp.get("cold"))
     bounds = sp.get("bounds") or []
     return {"k": name, "label": label, "h": hazard,
+            # Last day on this chart that the board will put a LEVEL on. Past it the bars are
+            # drawn uncoloured: the number is still the model's, but its band did not survive a
+            # change of run often enough to rank a district (see HAZARD_HORIZON).
+            "horizon": hazard_horizon(hazard) if hazard else HORIZON_DAYS - 1,
             "unit": sp["unit"],
             "bounds": [-b for b in bounds] if cold else list(bounds),
             "colors": sp["colors"], "labels": sp["labels"],
@@ -2007,6 +2163,10 @@ def _infra(rec, i):
 # The NWFC feed is read on a long cycle on purpose: while PMD's own site is behind
 # Cloudflare it contributes no level at all, and each attempt costs ~2.5 s waiting for
 # the challenge. Lightning gets the shortest cycle because an hour-old strike is history.
+# How long any ONE PMD sidebar feed may take before the build abandons it. Five feeds, so the task
+# can cost at most about two minutes even if every upstream is dead - against a browser that gives
+# up at four. No feed is worth the whole board.
+PL_DEADLINE_S = 25
 PL_TTL = {"heatwave": 600, "city": 1800, "monsoon": 600, "lightning": 180, "nwfc": 1800,
           # A 2018-21 survey and a fixed station list: once a day is often enough, and only
           # the derived per-district summary is kept, never the 6 MB of lake polygons.
@@ -2086,19 +2246,55 @@ def _glof_and_lakes(entries, status):
 
 def _pmd_layers(entries, status, inbox):
     from . import board_pmd_layers as pl
-    # Each feed is independent: one being down must not take the other four with it.
-    for fn in (lambda: pl.heat_watch(entries, status, _district_of_point, _pl_fetch),
-               lambda: pl.monsoon(entries, status, inbox, _district_of_point, _province_districts, _pl_fetch),
-               lambda: pl.lightning(entries, status, inbox, _district_of_point, _pl_fetch),
-               lambda: pl.nwfc(entries, status, _district_of_point, _pl_fetch, _known_station_points()),
-               # Last: the city forecast annotates entries the rest of the board has already made.
-               lambda: pl.cities(entries, status, _district_of_point, _pl_fetch)):
-        try:
-            fn()
-        except Exception as e:
-            log.warning("decision board: a PMD sidebar feed failed", exc_info=True)
-            status.append({"id": "pmd_layers", "label": "PMD sidebar feed", "state": "unavailable",
+    # Each feed is independent: one being down must not take the other four with it - and "down"
+    # has to include SLOW, not only raising. Measured 14 December 2026: when Open-Meteo's free
+    # daily allowance was spent it answered 429 with `Retry-After: 49694` (13.8 hours), urllib3
+    # slept on that header inside the request where the 8-second timeout could not see it, and the
+    # heat watch's forty cities hung this task - and with it the whole board - indefinitely. The
+    # board reported "being prepared" until the browser gave up at four minutes.
+    #
+    # So every feed now runs under a DEADLINE. A feed that overruns is abandoned, recorded as
+    # unavailable with the time it took, and the build moves on. Each one writes into its own
+    # scratch lists and they are merged only when it finishes, so an abandoned feed can never
+    # leave the board half-updated.
+    for name, label, fn in (
+            ("heatwave", "Heat watch (cities)", lambda e, s_, i: pl.heat_watch(e, s_, _district_of_point, _pl_fetch)),
+            ("monsoon", "Monsoon warnings", lambda e, s_, i: pl.monsoon(e, s_, i, _district_of_point, _province_districts, _pl_fetch)),
+            ("lightning", "Lightning", lambda e, s_, i: pl.lightning(e, s_, i, _district_of_point, _pl_fetch)),
+            ("nwfc", "NWFC stations", lambda e, s_, i: pl.nwfc(e, s_, _district_of_point, _pl_fetch, _known_station_points())),
+            # Last: the city forecast annotates entries the rest of the board has already made.
+            ("city", "ECMWF city forecast", lambda e, s_, i: pl.cities(e, s_, _district_of_point, _pl_fetch))):
+        mine = ([], [], [])
+        box = {}
+        t0 = time.time()
+
+        def run(fn=fn, mine=mine, box=box):
+            try:
+                fn(*mine)
+            except Exception as e:                       # noqa: BLE001
+                box["error"] = e
+
+        t = threading.Thread(target=run, name=f"board-pl-{name}", daemon=True)
+        t.start()
+        t.join(PL_DEADLINE_S)
+        took = time.time() - t0
+        if t.is_alive():
+            # Abandoned, not killed: the thread is a daemon and will finish or die with the
+            # process. Its scratch lists are DISCARDED, so nothing half-written reaches the board.
+            log.warning("decision board: PMD feed %s exceeded %.0f s; abandoned", name, PL_DEADLINE_S)
+            status.append({"id": "pmd_layers", "label": label, "state": "unavailable", "as_of": None,
+                           "detail": f"took longer than {PL_DEADLINE_S:.0f} s and was skipped so "
+                                     f"the board could finish"})
+            continue
+        if "error" in box:
+            e = box["error"]
+            log.warning("decision board: a PMD sidebar feed failed", exc_info=(type(e), e, e.__traceback__))
+            status.append({"id": "pmd_layers", "label": label, "state": "unavailable",
                            "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:110]}"})
+            continue
+        entries.extend(mine[0])
+        status.extend(mine[1])
+        inbox.extend(mine[2])
 
 
 # The ECMWF district reports the last _ecmwf() run read, kept so situation.build can compose from
@@ -2207,7 +2403,7 @@ def build():
     try:
         from . import board_outlook
         outlook = board_outlook.compose(districts, HAZARDS, LADDER, lanes=LANES, situation=sit,
-                                        infra_labels=INFRA_LABELS, today=_today())
+                                        infra_labels=INFRA_LABELS, today=_today(), days=HORIZON_DAYS)
     except Exception as e:                               # noqa: BLE001
         outlook = None
         status.append({"id": "outlook", "label": "Weekly outlook", "state": "unavailable",
@@ -2219,10 +2415,36 @@ def build():
                        "state": "ok", "as_of": None,
                        "detail": f"{n} outlook paragraphs over {len(outlook['days'])} days, worded "
                                  "from the district entries above; no extra data is fetched for them"})
+    # Provincial roll-up. Like the outlook, pure composition from the district rows just built -
+    # it fetches nothing, so it cannot fail the board. If it throws, the board goes out without
+    # the Provinces tab rather than not at all.
+    _horizon = {"days": HORIZON_DAYS, "week": WEEK_DAYS, "medium_range": MEDIUM_RANGE_DAYS,
+                "per_hazard": {h: hazard_horizon(h) for h in HAZARDS},
+                "capped": sorted(h for h in HAZARDS if h not in SOURCE_SETS_OWN_HORIZON),
+                "own": sorted(h for h in HAZARDS if h in SOURCE_SETS_OWN_HORIZON),
+                "default": LEVEL_HORIZON_DEFAULT}
+    try:
+        from . import board_provinces
+        provinces = board_provinces.compose(districts, HAZARDS, LADDER, lanes=LANES,
+                                            horizon=_horizon, infra_labels=INFRA_LABELS)
+        provinces["headline"] = board_provinces.headline(provinces, HAZARDS, LADDER)
+    except Exception as e:                               # noqa: BLE001
+        provinces = None
+        status.append({"id": "provinces", "label": "Provincial analysis", "state": "unavailable",
+                       "as_of": None, "detail": f"{type(e).__name__}: {str(e)[:120]}"})
+        log.warning("decision board: provincial roll-up failed", exc_info=True)
+    else:
+        raised = sum(1 for p in provinces["provinces"] if p["worst"] >= 1)
+        status.append({"id": "provinces", "label": "Provincial analysis (districts rolled up by province)",
+                       "state": "ok", "as_of": None,
+                       "detail": f"{len(provinces['provinces'])} provinces and territories, {raised} with "
+                                 f"something raised; a province takes its WORST district's level, never an "
+                                 f"average, and people are never added across hazards. No extra data is fetched"})
     doc = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "today": _today().isoformat(),
            "ladder": LADDER, "colors": LADDER_COLORS, "hazards": HAZARDS, "lanes": LANES, "mappings": MAPPINGS,
            "hazard_sources": HAZARD_SOURCES, "not_ready_states": list(NOT_READY_STATES),
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
+           "horizon": _horizon, "provinces": provinces,
            "method": board_method.catalogue(), "accuracy": board_accuracy.report(), "models": _model_agreement(),
            "series_days": series_days,
            "series_meta": [_series_meta(k, key, lab, hz) for k, key, lab, hz in SERIES],
@@ -2243,7 +2465,16 @@ def build():
                      "Dense fog leads with measured station visibility; the Fog Stability Index only fills in the days ahead, "
                      "and only where dawn humidity reaches 94%, because the index on its own flagged almost every district.",
                      "The Outlook tab words the same district entries shown here; it fetches nothing of its own. Its impact and "
-                     "action sentences are NCOP drafting unless they carry a citation, and NDMA has not approved them."]}
+                     "action sentences are NCOP drafting unless they carry a citation, and NDMA has not approved them.",
+                     f"The board reads {HORIZON_DAYS} days ahead, which is as far as the ECMWF open run goes. How far each "
+                     "hazard may still SET A LEVEL was measured, not chosen: four consecutive runs were asked whether they "
+                     "put the same cell in the same band for the same day. Temperature still lands within one band nine times "
+                     "in ten at a fortnight, rain holds to about day 10, and snow falls to barely half by day 7 - so snow and "
+                     "thunderstorms keep the week they had, rain and wind reach ten days, and cold and heat reach fifteen.",
+                     "Past a hazard's level horizon the forecast is still drawn in the charts and still worded in the outlook, "
+                     "but it does not rank a district, does not count towards the priority index and does not count people. "
+                     "WMO-No. 485 puts the medium range at ten days and says longer ranges are normally given as departures "
+                     "from climate rather than daily values."]}
     _task("rank", "done", f"{len(districts)} districts ranked", t)
     return doc
 
@@ -2340,9 +2571,24 @@ class DecisionBoardMeteogramView(View):
         lon, lat = row["centroid"][0], row["centroid"][1]
         try:
             doc = bmo.meteogram(lat, lon, name=row["name"])
+        except bmo.MeteoQuotaExceeded as e:
+            # Expected, not a fault: the free allowance is 10,000 units a day and one meteogram is
+            # about 70. Answered with a plain reason and the time it clears, so the card can say so
+            # instead of the browser logging a bare "HTTP 503".
+            wait = int(getattr(e, "retry_after", 0) or 0)
+            r = JsonResponse({"state": "quota", "detail":
+                              "The point-forecast service is out of free allowance for today. The "
+                              "other centres' curves come back when it resets at 00:00 UTC; the "
+                              "board's own lanes are unaffected.",
+                              "retry_after": wait}, status=503)
+            if wait:
+                r["Retry-After"] = str(wait)
+            r["Cache-Control"] = "no-store"
+            return r
         except Exception as e:                           # noqa: BLE001 - upstream is not ours
             log.warning("meteogram for %s unavailable", name, exc_info=True)
-            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+            return JsonResponse({"state": "failed",
+                                 "detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
         r = JsonResponse(doc)
         # The centres publish four runs a day at most, and the module caches for three hours.
         r["Cache-Control"] = "private, max-age=1800"
@@ -2379,8 +2625,20 @@ class DecisionBoardTehsilsView(View):
 
 
 class DecisionBoardSusceptibilityView(View):
-    """GET /api/decision-board/susceptibility/?district=Swat&day=1 - road susceptibility for
-    one district and one forecast day, for the board's own map.
+    """GET /api/decision-board/susceptibility/?district=Swat&day=1&hazard=snow - what a hazard
+    lands on in one district on one forecast day, for the board's own map.
+
+    hazard is one of snow, avalanche, landslide, fog, flood. The first four answer three separate
+    questions in one
+    payload - the named national stretches, the hazard on the ground as a small image overlay, and
+    what is inside it including ALL 613,023 km of OpenStreetMap road rather than only the 11,363 km
+    national table - so a card's toggles share one fetch and cannot duplicate a map source.
+
+    flood is the odd one out and deliberately so: it carries NO forecast and no day. It returns the
+    published river flood envelopes that reach the district - which rivers, how wide here, what is
+    inside each - beside what satellites have actually seen under water, and leaves which swath
+    applies today to the board's own flood lane. It reads two pre-built artefacts and nothing else,
+    so it is the cheapest lane here: about 8-10 kB and under 30 ms cold, 0 ms after.
 
     READ-ONLY, and on demand. It computes no susceptibility of its own: every class comes
     from the Snowfall district report's road model (district_reports.ROAD_SPECS and
@@ -2401,19 +2659,26 @@ class DecisionBoardSusceptibilityView(View):
         name = (request.GET.get("district") or "").strip()
         if not name:
             return JsonResponse({"detail": "district is required"}, status=400)
+        hazard = (request.GET.get("hazard") or "snow").strip().lower()
+        if hazard not in bsu.LANES:
+            return JsonResponse({"detail": f"no road layer for {hazard!r}"}, status=404)
         try:
             day = int(request.GET.get("day") or 0)
         except ValueError:
             return JsonResponse({"detail": "day must be a whole number"}, status=400)
         try:
-            state, body = bsu.build(name, day)
+            state, body = bsu.build(name, day, hazard)
         except Exception as e:                       # noqa: BLE001 - any failure is "not available"
-            log.warning("susceptibility for %s unavailable", name, exc_info=True)
+            log.warning("susceptibility for %s (%s) unavailable", name, hazard, exc_info=True)
             return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
         if state == "unknown":
             return JsonResponse({"detail": body.get("error") or "unknown district"}, status=404)
         if state == "preparing":
             return JsonResponse({"detail": body.get("error") or "preparing", "state": state}, status=202)
+        if state == "beyond":
+            # Not an error: the fog index runs five days and the board's window runs seven, so the
+            # last two days have no figure rather than a figure of zero.
+            return JsonResponse({**body, "state": state}, status=200)
         if state != "ok":
             return JsonResponse({"detail": body.get("error") or "not available", "state": state}, status=503)
         r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})

@@ -154,6 +154,19 @@ def pixel_levels(fsi, rh):
                                       np.where(fsi <= FSI_MODERATE, 1, 0)))).astype(np.int16)
 
 
+def _pack_px(level_px):
+    """One day's per-pixel fog level (0/1/2) as two packed bit planes."""
+    a = np.asarray(level_px)
+    return np.packbits(a >= 1), np.packbits(a == 2)
+
+
+def unpack_px(packed, n):
+    """The per-pixel fog level back out of _pack_px, as int8 over n pixels."""
+    a1 = np.unpackbits(packed[0], count=n).astype(np.int8)
+    a2 = np.unpackbits(packed[1], count=n).astype(np.int8)
+    return a1 + a2
+
+
 def _area_levels(level_px, n_levels):
     """District level from per-pixel levels: the highest level covering at least AREA_SHARE."""
     share = dr.district_level_share(level_px, n_levels)
@@ -344,12 +357,14 @@ def _build():
         log.warning("fog: GFS cross-check unavailable", exc_info=True)
 
     dates = {}
+    px_packed = {}                 # per day, the per-pixel level as two bit planes (see _pack_px)
     for (d, _), (fgrid, rgrid) in zip(live, grids):
         v = dr.pixel_values(fgrid, idx)
         v = np.where(v >= NODATA_MIN, np.nan, v)          # sentinel -> genuinely missing
         rh = dr.pixel_values(rgrid, idx)
         rh = np.where(rh <= -NODATA_MIN, np.nan, rh)
         level_px = pixel_levels(v, rh)
+        px_packed[d.isoformat()] = _pack_px(level_px)
         lvl, cum = _area_levels(level_px, 3)
         # Fog is a point-and-corridor hazard, not an area one, and the 10% area rule that suits
         # rain systematically misses it. Measured on 7 December 2026 against the 9 districts where
@@ -382,6 +397,13 @@ def _build():
             "clear_share": clear_share.get(d.isoformat()),
         }
     return {"model": "ECMWF IFS", "run": run_dt.isoformat(), "dates": dates,
+            # The per-pixel levels behind those district numbers, kept so the Decision Board can
+            # draw WHERE in a district the saturated, stable air sits, and work out which roads and
+            # how many people are under it. Two bit planes per day over NCOP's 145,032 in-country
+            # fine pixels: 36 kB a day, about 180 kB for the whole five-day run, in memory only and
+            # never sent to a browser. Without it the board can only say "this district", which for
+            # a hazard that closes a 20 km stretch of the M-2 is the wrong unit.
+            "_level_px": px_packed,
             "gfs_error": gfs_error, "has_gfs": bool(clear_share),
             "index": "Fog Stability Index (Air Weather Service form)",
             "thresholds": {"high": FSI_HIGH, "moderate": FSI_MODERATE, "rh_gate": RH_GATE}}

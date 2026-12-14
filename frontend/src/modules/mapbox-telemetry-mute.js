@@ -229,8 +229,17 @@ function _isGwcVectorTile(resource) {
     const first = args && args.length > 0 ? args[0] : "";
     if (typeof first !== "string") return false;
     if (first.indexOf("Failed to evaluate expression") !== -1) {
-      // Only the known-benign one: Mapbox's own `layer` filter seeing a null.
-      return first.indexOf('["get","layer"]') !== -1 || first.indexOf('["get", "layer"]') !== -1;
+      // Only the known-benign ones, both from a BASEMAP STYLE's own filters, not from any
+      // layer NCOP adds:
+      //   ["get","layer"]       - Mapbox's own layer filter seeing a null.
+      //   ["get","ref_length"]  - the US road-shield layers (us-interstate / us-highway /
+      //     us-state) of a Mapbox Streets style, which coerce ref_length to a number. Outside
+      //     the United States that field is null on almost every road, so the filter throws on
+      //     every tile of Pakistan. The shields are not drawn here either way.
+      for (const field of ['layer', 'ref_length']) {
+        if (first.indexOf(`["get","${field}"]`) !== -1 || first.indexOf(`["get", "${field}"]`) !== -1) return true;
+      }
+      return false;
     }
     return MUTED.some((m) => first.indexOf(m) !== -1);
   };

@@ -29,7 +29,10 @@ each of which these tests pin:
      warnings - which is the one failure mode that kills people.
 """
 
+import json
+import time
 from datetime import date, timedelta
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -277,3 +280,82 @@ class TheBoardWiresItIn(SimpleTestCase):
     def test_the_agreement_table_reaches_the_board(self):
         rep = db._model_agreement()
         self.assertTrue(rep and rep.get("rows"), "the Accuracy tab would have no model table")
+
+
+class RunningOutOfFreeAllowanceIsNotAnError(SimpleTestCase):
+    """Open-Meteo's free allowance is 10,000 units a day and one meteogram is about 70, so a busy
+    day reaches it. That is a known condition, not a fault, and it must not reach the browser as a
+    bare HTTP 503 with a Python exception in the body."""
+
+    def setUp(self):
+        bm._METEO.clear()
+        self.addCleanup(bm._METEO.clear)
+        # The quota gate is a PROCESS-WIDE fact (every Open-Meteo caller in NCOP shares one
+        # allowance), so a test that provokes a 429 would otherwise leak into the next one.
+        from .views import _om_quota_clear
+        _om_quota_clear()
+        self.addCleanup(_om_quota_clear)
+
+    def _r(self, status, body=None, headers=None):
+        class R:
+            status_code = status
+            text = ""
+
+            def __init__(self):
+                self.headers = headers or {}
+
+            def json(self):
+                return body or {}
+
+            def raise_for_status(self):
+                if status >= 400:
+                    raise AssertionError("raise_for_status must not be reached for 429")
+        return R()
+
+    def test_a_429_raises_its_own_type_and_says_when_it_clears(self):
+        ses = mock.Mock()
+        ses.get.return_value = self._r(429)
+        with self.assertRaises(bm.MeteoQuotaExceeded) as cm:
+            bm.meteogram(34.0, 73.0, name="Mansehra", session=ses)
+        self.assertGreater(cm.exception.retry_after, 0)
+        self.assertLessEqual(cm.exception.retry_after, 86400)
+
+    def test_an_explicit_retry_after_header_is_honoured(self):
+        ses = mock.Mock()
+        ses.get.return_value = self._r(429, headers={"Retry-After": "120"})
+        with self.assertRaises(bm.MeteoQuotaExceeded) as cm:
+            bm.meteogram(34.0, 73.0, session=ses)
+        self.assertEqual(cm.exception.retry_after, 120)
+
+    def test_an_expired_reading_is_served_rather_than_nothing(self):
+        """A meteogram from this morning is still a true record of what the centres published."""
+        key = (34.0, 73.0)
+        bm._METEO[key] = (time.time() - bm.METEO_CACHE_S - 7200, {"days": ["2026-12-14"], "vars": []})
+        ses = mock.Mock()
+        ses.get.return_value = self._r(429)
+        doc = bm.meteogram(34.0, 73.0, session=ses)
+        self.assertEqual(doc["days"], ["2026-12-14"])
+        self.assertGreaterEqual(doc["stale_seconds"], bm.METEO_CACHE_S)
+        self.assertIn("out of free allowance", doc["stale_note"])
+        # The cached doc itself must not be rewritten: the next fresh build replaces it cleanly.
+        self.assertNotIn("stale_note", bm._METEO[key][1])
+
+    def test_a_fresh_reading_is_never_labelled_stale(self):
+        bm._METEO[(34.0, 73.0)] = (time.time(), {"days": ["2026-12-14"], "vars": []})
+        ses = mock.Mock()
+        ses.get.side_effect = AssertionError("a warm cache must not be re-fetched")
+        self.assertNotIn("stale_note", bm.meteogram(34.0, 73.0, session=ses))
+
+    def test_the_view_answers_with_a_plain_reason_and_a_retry_time(self):
+        from django.test.client import RequestFactory
+        with mock.patch.object(bm, "meteogram", side_effect=bm.MeteoQuotaExceeded(retry_after=3600)):
+            r = db.DecisionBoardMeteogramView.as_view()(
+                RequestFactory().get("/x", {"district": "Mansehra"}))
+        self.assertEqual(r.status_code, 503)
+        body = json.loads(r.content)
+        self.assertEqual(body["state"], "quota")
+        self.assertEqual(r["Retry-After"], "3600")
+        self.assertEqual(r["Cache-Control"], "no-store")
+        self.assertIn("00:00 UTC", body["detail"])
+        self.assertNotIn("Error", body["detail"], "no exception type in anything a user reads")
+        self.assertNotIn("HTTP", body["detail"])

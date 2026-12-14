@@ -660,28 +660,195 @@ PAKISTAN_HEATWAVE_CITIES = [
 _HEATWAVE_API_SEMAPHORE = threading.Semaphore(8)
 # Single shared session with retry/backoff.
 _heatwave_session = requests.Session()
+def _heatwave_retry():
+    """Retry policy for Open-Meteo that can never sleep until tomorrow.
+
+    Measured 14 December 2026: when the free daily allowance is spent, Open-Meteo answers 429 with
+    `Retry-After: 49694` - 13.8 HOURS - and urllib3 honours that header by default, sleeping for it
+    INSIDE the request, where the 8-second timeout cannot see it. Forty cities doing that behind an
+    8-wide semaphore hung the Decision Board's build indefinitely; the board never finished and the
+    card reported "the board is being prepared" forever.
+
+    The quota is honoured by NOT CALLING (see _om_quota_blocked), never by sleeping in a request.
+    """
+    # 429 is deliberately NOT in status_forcelist. urllib3 turns an exhausted retry into a raised
+    # MaxRetryError instead of returning the response, so retrying a 429 here hid the response -
+    # and with it the X-RateLimit-Reset header the quota gate is built on, which is why the gate
+    # stayed open and all forty cities kept calling. A daily-allowance 429 is not transient; it is
+    # answered by not calling again, not by calling again sooner.
+    kw = dict(total=2, backoff_factor=0.4, status_forcelist=(500, 502, 503, 504),
+              allowed_methods=("GET",), respect_retry_after_header=False)
+    try:
+        return Retry(**kw)
+    except TypeError:                     # very old urllib3: allowed_methods was method_whitelist
+        kw["method_whitelist"] = kw.pop("allowed_methods")
+        return Retry(**kw)
+
+
 _heatwave_session.mount(
     "https://",
-    HTTPAdapter(
-        max_retries=Retry(
-            total=2,
-            backoff_factor=0.4,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=("GET",),
-        ),
-        pool_connections=16,
-        pool_maxsize=32,
-    ),
+    HTTPAdapter(max_retries=_heatwave_retry(), pool_connections=16, pool_maxsize=32),
 )
+
+# Open-Meteo's free allowance is a DAILY one (10,000 requests, X-RateLimit-Window 86400) and it is
+# shared by every part of NCOP that calls the API - the heat watch, the popup charts and the
+# board's meteogram. Once it is spent, asking again cannot succeed before the reset, so the gate
+# below remembers the reset time and the callers return the cache instead of queuing 40 requests
+# that are all certain to fail.
+_OM_QUOTA = {"until": 0.0, "note": ""}
+_OM_QUOTA_LOCK = threading.Lock()
+
+
+def _om_quota_blocked():
+    """True while Open-Meteo's daily allowance is known to be spent."""
+    return time.time() < _OM_QUOTA["until"]
+
+
+def _om_quota_note():
+    return _OM_QUOTA["note"] if _om_quota_blocked() else ""
+
+
+def _om_quota_clear():
+    """Forget a recorded quota block. For tests, and for an operator who knows the allowance was
+    raised or the window rolled over and does not want to wait for the recorded reset."""
+    with _OM_QUOTA_LOCK:
+        _OM_QUOTA.update(until=0.0, note="")
+
+
+def _om_note_quota(response):
+    """Remember a daily-quota 429, so the next caller does not repeat it.
+
+    The reset time comes from the upstream's own X-RateLimit-Reset (a unix time). Retry-After is
+    deliberately NOT used to sleep anywhere - only to work out when it is worth asking again.
+    """
+    until = None
+    for header, absolute in (("X-RateLimit-Reset", True), ("Retry-After", False)):
+        raw = response.headers.get(header)
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        until = v if absolute else time.time() + v
+        break
+    if until is None:
+        until = time.time() + 3600
+    # Never gate for more than a day: the window IS a day, and a clock skew must not lock NCOP out.
+    until = min(until, time.time() + 86400)
+    with _OM_QUOTA_LOCK:
+        if until > _OM_QUOTA["until"]:
+            left = max(0, int(until - time.time()))
+            _OM_QUOTA.update(
+                until=until,
+                note=(f"Open-Meteo's free daily allowance is spent; it resets in about "
+                      f"{left // 3600} h {left % 3600 // 60} min. Cached readings are shown "
+                      f"until then."))
+            logger.warning("Open-Meteo daily quota exhausted; not calling again for %d s", left)
+
+
+# --------------------------------------------------------------------------- MET Norway
+# An independent, keyless, open-licence source for the same quantities Open-Meteo serves, used as
+# a FALLBACK only: while Open-Meteo's allowance holds, this costs exactly nothing. MET Norway's
+# terms require an identifying User-Agent and that clients cache rather than re-poll, so every
+# city's reading is kept on disk until the upstream's own Expires time, the shared 8-wide
+# semaphore caps concurrency, and only cities whose cached reading has expired are fetched.
+# Licence: Norwegian Licence for Open Government Data / CC BY 4.0, attribution carried in the
+# payload's `attribution` field so whatever renders it can show the credit the licence asks for.
+METNO_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+# Identifies the application, as MET Norway asks. Deliberately carries NO personal detail.
+METNO_UA = "NCOP/1.0 (National Common Operating Picture; operational multi-hazard monitoring)"
+METNO_ATTRIBUTION = "Forecast from MET Norway (api.met.no), NLOD / CC BY 4.0"
+METNO_TTL_S = 1800              # floor; the upstream's Expires header extends it when it is later
+METNO_TIMEOUT = 8
+
+_metno_session = requests.Session()
+_metno_session.headers.update({"User-Agent": METNO_UA, "Accept": "application/json"})
+_metno_session.mount("https://", HTTPAdapter(max_retries=_heatwave_retry(),
+                                             pool_connections=8, pool_maxsize=16))
+
+
+def _metno_city(city):
+    """One city's current conditions from MET Norway, from disk where still fresh, else fetched."""
+    ck = f"metno-now:{city['name']}:{round(float(city['lat']), 3)}:{round(float(city['lon']), 3)}"
+    hit = _heatwave_disk_get(ck, METNO_TTL_S)
+    if hit is not None:
+        return hit
+    with _HEATWAVE_API_SEMAPHORE:
+        try:
+            r = _metno_session.get(METNO_URL, params={"lat": round(float(city["lat"]), 4),
+                                                      "lon": round(float(city["lon"]), 4)},
+                                   timeout=METNO_TIMEOUT)
+            if r.status_code != 200:
+                logger.warning("MET Norway non-200 (%s) for %s", r.status_code, city["name"])
+                return None
+            doc = r.json()
+        except Exception as exc:
+            logger.warning("MET Norway fetch failed for %s: %s", city["name"], exc)
+            return None
+    series = ((doc.get("properties") or {}).get("timeseries") or [])
+    if not series:
+        return None
+    step = series[0]
+    inst = (((step.get("data") or {}).get("instant") or {}).get("details") or {})
+    temp = inst.get("air_temperature")
+    if temp is None:
+        return None
+    nxt = lambda k, f: (((step.get("data") or {}).get(k) or {}).get("details") or {}).get(f)
+    # Daily max/min come from the next 6 hours where MET publishes them; they are a SHORT-RANGE
+    # max, not a calendar-day max, so they are only used to fill a gap and never relabelled.
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [city["lon"], city["lat"]]},
+        "properties": {
+            "name": city["name"], "province": city.get("province", ""),
+            "temperature": temp,
+            "apparent_temperature": None,
+            "humidity": inst.get("relative_humidity"),
+            "precipitation": nxt("next_1_hours", "precipitation_amount"),
+            "wind_speed": inst.get("wind_speed"),
+            "weather_code": None,
+            "weather": ((step.get("data") or {}).get("next_1_hours") or {}).get("summary", {}).get("symbol_code"),
+            "temp_max": nxt("next_6_hours", "air_temperature_max"),
+            "temp_min": nxt("next_6_hours", "air_temperature_min"),
+            "alert_level": _heatwave_alert(temp),
+            "updated": step.get("time"),
+            "source": "met_no",
+            "is_forecast": True,
+        },
+    }
+    _heatwave_disk_put(ck, feature)
+    return feature
+
+
+def _heatwave_alert(temp):
+    """Heatwave alert tier (PMD-style thresholds for Pakistan). One definition, both sources."""
+    if not isinstance(temp, (int, float)):
+        return "Normal"
+    if temp >= 48:
+        return "Extreme"
+    if temp >= 44:
+        return "Severe"
+    if temp >= 40:
+        return "High"
+    if temp >= 36:
+        return "Elevated"
+    return "Normal"
 
 
 def _heatwave_get(url, params, timeout=8):
-    """Rate-limited GET wrapper for Open-Meteo. Returns (json, error)."""
+    """Rate-limited GET wrapper for Open-Meteo. Returns (json, error).
+
+    Returns immediately, without a request, while the daily allowance is known to be spent: forty
+    cities each discovering that for themselves is forty pointless round trips on every build.
+    """
+    if _om_quota_blocked():
+        return None, {"status": 429, "quota": True, "body": {"reason": _om_quota_note()}}
     with _HEATWAVE_API_SEMAPHORE:
         try:
             r = _heatwave_session.get(url, params=params, timeout=timeout)
             if r.status_code == 200:
                 return r.json(), None
+            if r.status_code == 429:
+                _om_note_quota(r)
             # Surface upstream error messages (helps debug 4xx mistakes).
             try:
                 body = r.json()
@@ -832,17 +999,7 @@ class HeatwaveMonitoringView(View):
             t_min = (daily.get("temperature_2m_min") or [None])[0]
         except Exception:
             t_max = t_min = None
-        # Heatwave alert tier (PMD-style thresholds for Pakistan)
-        alert = "Normal"
-        if isinstance(temp, (int, float)):
-            if temp >= 48:
-                alert = "Extreme"
-            elif temp >= 44:
-                alert = "Severe"
-            elif temp >= 40:
-                alert = "High"
-            elif temp >= 36:
-                alert = "Elevated"
+        alert = _heatwave_alert(temp)
         feature = {
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [city["lon"], city["lat"]]},
@@ -867,6 +1024,108 @@ class HeatwaveMonitoringView(View):
             _heatwave_disk_put(ck, feature)
         return feature
 
+    # ---------------------------------------------------------------- open-source fallback
+    # When Open-Meteo's daily allowance is spent, NCOP does not go blank: it answers from ECMWF
+    # IFS, which it already holds. pmd_live.city_forecast() is built from the same Earth Engine
+    # IFS run the district reports use, covers 49 named Pakistani cities, and costs no external
+    # quota at all. Every feature says which source it came from, because an IFS FORECAST is not
+    # a station observation and must never be presented as one.
+    FALLBACK_SOURCE = "ECMWF IFS (via Earth Engine), the same run as NCOP's district reports"
+
+    def _from_metno(self):
+        """The heat watch rebuilt from MET Norway: an independent, keyless, open-licence model.
+
+        Only reached when Open-Meteo cannot answer, so in normal operation it costs nothing. Each
+        city is cached on disk, so even in the degraded state a build fetches only what expired.
+        """
+        feats = []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for fut in as_completed([ex.submit(_metno_city, c)
+                                     for c in PAKISTAN_HEATWAVE_CITIES]):
+                try:
+                    f = fut.result()
+                except Exception:
+                    continue
+                if f:
+                    feats.append(f)
+        if not feats:
+            return None
+        return {"type": "FeatureCollection", "features": feats, "source": "met_no",
+                "fallback": True, "attribution": METNO_ATTRIBUTION,
+                "note": ("These are MET Norway FORECAST values for each city, not current "
+                         "observations. "
+                         + (_om_quota_note() or "Open-Meteo could not be reached.")).strip(),
+                "source_detail": "MET Norway Locationforecast 2.0 (api.met.no)"}
+
+    def _fallback(self):
+        """Every source NCOP can answer the heat watch from, in COST order.
+
+        The order is deliberate. MET Norway is an independent external model and the closest
+        substitute for what this layer claims to show, so it goes first once Open-Meteo is out;
+        NCOP's own ECMWF IFS city forecast needs no external call at all and is the floor under
+        both. Whichever answers, the payload says which one it was and that it is a forecast.
+        """
+        for fn in (self._from_metno, self._from_ifs):
+            try:
+                got = fn()
+            except Exception:
+                logger.warning("heat-watch fallback %s failed", fn.__name__, exc_info=True)
+                continue
+            if got:
+                return got
+        return None
+
+    def _from_ifs(self):
+        """The heat watch rebuilt from the ECMWF IFS city forecast, or None if that is empty too."""
+        try:
+            from . import pmd_live
+            doc = pmd_live.city_forecast()
+        except Exception:
+            logger.warning("IFS fallback for the heat watch failed", exc_info=True)
+            return None
+        feats = (doc or {}).get("features") or []
+        if not feats:
+            return None
+        province = {c["name"].strip().lower(): c.get("province", "")
+                    for c in PAKISTAN_HEATWAVE_CITIES}
+        out = []
+        for f in feats:
+            p = f.get("properties") or {}
+            temp = p.get("temp")
+            if temp is None:
+                continue
+            out.append({
+                "type": "Feature", "geometry": f.get("geometry"),
+                "properties": {
+                    "name": p.get("name"),
+                    "province": province.get(str(p.get("name") or "").strip().lower(), ""),
+                    "temperature": temp,
+                    # IFS does not publish an apparent temperature, and inventing one from
+                    # temperature alone would be a different quantity wearing the same label.
+                    "apparent_temperature": None,
+                    "humidity": p.get("humidity"),
+                    "precipitation": p.get("precipitation"),
+                    "wind_speed": p.get("wind_speed"),
+                    # Not an Open-Meteo WMO code; the IFS lane carries a worded summary instead.
+                    "weather_code": None,
+                    "weather": p.get("weather"),
+                    "temp_max": p.get("temp_max"),
+                    "temp_min": p.get("temp_min"),
+                    "alert_level": _heatwave_alert(temp),
+                    "updated": (doc or {}).get("run"),
+                    "source": "ecmwf_ifs",
+                    "is_forecast": True,
+                },
+            })
+        if not out:
+            return None
+        return {"type": "FeatureCollection", "features": out, "source": "ecmwf_ifs",
+                "fallback": True, "run": (doc or {}).get("run"),
+                "note": ("These are ECMWF IFS FORECAST values for each city, not current "
+                         "observations. "
+                         + (_om_quota_note() or "Open-Meteo could not be reached.")).strip(),
+                "source_detail": self.FALLBACK_SOURCE}
+
     def _read_cache(self):
         with self._cache_lock:
             if self._cache["data"] and self._cache["ts"]:
@@ -875,8 +1134,12 @@ class HeatwaveMonitoringView(View):
         return None
 
     def _write_cache(self, data):
+        # MUTATE the shared dict rather than rebinding self._cache: `self._cache = {...}` creates
+        # an INSTANCE attribute that shadows the class one, and Django builds a new instance per
+        # request, so the "hot in-memory cache" never survived a single request. Measured: two
+        # consecutive calls both rebuilt the whole 40-city aggregate.
         with self._cache_lock:
-            self._cache = {"data": data, "ts": datetime.now()}
+            type(self)._cache.update(data=data, ts=datetime.now())
 
     def get(self, request, *args, **kwargs):
         # 1. Hot in-memory cache
@@ -891,7 +1154,17 @@ class HeatwaveMonitoringView(View):
             self._write_cache(disk_cached)
             return JsonResponse(disk_cached)
 
-        # 3. Network — _fetch_city_now itself reads/writes per-city disk
+        # 3. Allowance spent? Then do not queue forty requests that are all certain to fail -
+        # answer from ECMWF IFS, which NCOP already holds and which costs no external quota.
+        if _om_quota_blocked():
+            fb = self._fallback()
+            if fb is not None:
+                self._write_cache(fb)
+                r = JsonResponse(fb)
+                r["Cache-Control"] = "public, max-age=600"
+                return r
+
+        # 4. Network — _fetch_city_now itself reads/writes per-city disk
         # entries, so cities whose samples are still fresh skip the API.
         features = []
         with ThreadPoolExecutor(max_workers=10) as executor:
@@ -904,7 +1177,17 @@ class HeatwaveMonitoringView(View):
                 except Exception as exc:
                     logger.debug("Heatwave city fetch failed: %s", exc)
 
-        geojson = {"type": "FeatureCollection", "features": features}
+        if not features:
+            # Nothing came back - quota, outage or a blocked network. Answer from IFS rather than
+            # handing the map an empty layer that reads as "no heat anywhere".
+            fb = self._fallback()
+            if fb is not None:
+                self._write_cache(fb)
+                r = JsonResponse(fb)
+                r["Cache-Control"] = "public, max-age=600"
+                return r
+
+        geojson = {"type": "FeatureCollection", "features": features, "source": "open_meteo"}
         self._write_cache(geojson)
         if features:
             _heatwave_disk_put(disk_key, geojson)

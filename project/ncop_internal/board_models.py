@@ -656,6 +656,26 @@ _POFF = {}             # (lat, lon) -> (at, offset degC or None)
 _METEO = {}            # (lat, lon) -> (at, doc)
 
 
+class MeteoQuotaExceeded(Exception):
+    """Open-Meteo's free daily allowance is spent (HTTP 429).
+
+    A normal, expected condition rather than a fault: the allowance is 10,000 units a day and one
+    meteogram is about 70, so a day of heavy use reaches it. Raised as its own type so the view
+    can say what happened and when it clears, instead of putting a raw HTTPError in the response.
+    """
+
+    def __init__(self, retry_after=None):
+        self.retry_after = retry_after
+        super().__init__("the free daily allowance of the forecast point service is spent")
+
+
+def _until_utc_midnight():
+    """Seconds until Open-Meteo's daily counter resets (00:00 UTC)."""
+    now = datetime.now(timezone.utc)
+    nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return int((nxt - now).total_seconds())
+
+
 def _bounded(cache, limit):
     if len(cache) >= limit:
         for k in sorted(cache, key=lambda k: cache[k][0])[:len(cache) // 2]:
@@ -769,6 +789,23 @@ def meteogram(lat, lon, name=None, session=None):
     hit = _METEO.get(ckey)
     if hit and time.time() - hit[0] < METEO_CACHE_S:
         return hit[1]
+    # The allowance is Open-Meteo's DAILY one and every part of NCOP shares it, so if the heat
+    # watch has already discovered it is spent there is no point in this lane finding out again.
+    # An expired meteogram is still a true record of what the centres published, so it is served
+    # with its age rather than spending a request that is certain to fail.
+    try:
+        from .views import _om_quota_blocked, _om_quota_note
+        spent = _om_quota_blocked()
+    except Exception:                                # noqa: BLE001 - the gate is an optimisation
+        spent, _om_quota_note = False, lambda: ""
+    if spent:
+        if hit:
+            doc = dict(hit[1])
+            doc["stale_seconds"] = int(time.time() - hit[0])
+            doc["stale_note"] = ("The point service is out of free allowance for today, so this is "
+                                 "the last reading NCOP took rather than a fresh one.")
+            return doc
+        raise MeteoQuotaExceeded(retry_after=_until_utc_midnight())
     get = (session or requests).get
     r = get(METEO_URL, timeout=METEO_TIMEOUT,
             headers={"User-Agent": "ncop-early-warning/1.0"},
@@ -777,6 +814,27 @@ def meteogram(lat, lon, name=None, session=None):
                     "models": ",".join(c[0] for c in CENTRES),
                     "past_days": METEO_PAST_DAYS, "forecast_days": METEO_FCST_DAYS,
                     "timezone": "UTC"})
+    if r.status_code == 429:
+        # Record it centrally, so the heat watch and every other caller stop asking too.
+        try:
+            from .views import _om_note_quota
+            _om_note_quota(r)
+        except Exception:                            # noqa: BLE001
+            pass
+        # Out of allowance. A meteogram from this morning is still a true record of what the
+        # centres published, so an EXPIRED one is served with its age rather than nothing at all -
+        # and only when there is none does the card get told why there is no curve.
+        if hit:
+            doc = dict(hit[1])
+            doc["stale_seconds"] = int(time.time() - hit[0])
+            doc["stale_note"] = ("The point service is out of free allowance for today, so this is "
+                                 "the last reading NCOP took rather than a fresh one.")
+            return doc
+        try:
+            wait = int(r.headers.get("Retry-After") or 0)
+        except (TypeError, ValueError):
+            wait = 0
+        raise MeteoQuotaExceeded(retry_after=wait or _until_utc_midnight())
     r.raise_for_status()
     js = r.json()
     if isinstance(js, list):
