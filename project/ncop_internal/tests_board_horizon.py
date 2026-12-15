@@ -245,6 +245,18 @@ class TheProvincialRollUpAvoidsItsThreeTraps(SimpleTestCase):
         self.assertEqual(doc["provinces"][0]["hazards"]["rain"]["people"], 350_000)
         self.assertEqual(doc["provinces"][0]["lead_day"], 2)
 
+    def test_a_hazard_that_counts_nobody_says_so_rather_than_saying_zero(self):
+        """Air pollution carries no exposure figure by design. "0 people" reads as an all-clear."""
+        rows = [district(0, "Lahore", "Punjab", 11_000_000, [e("rain", 3, 1, people=None)])]
+        doc = self.compose(rows)
+        self.assertIsNone(doc["provinces"][0]["hazards"]["rain"]["people"])
+        self.assertIsNone(doc["provinces"][0]["lead_people"])
+
+    def test_a_hazard_that_does_count_people_still_reports_them(self):
+        rows = [district(0, "Lahore", "Punjab", 11_000_000, [e("rain", 3, 1, people=5)])]
+        doc = self.compose(rows)
+        self.assertEqual(doc["provinces"][0]["hazards"]["rain"]["people"], 5)
+
     def test_a_district_count_always_carries_the_population_behind_it(self):
         """37 Balochistan districts and 36 Punjab ones are not the same thing."""
         rows = [district(0, "Awaran", "Balochistan", 150_000, [e("rain", 2, 1)]),

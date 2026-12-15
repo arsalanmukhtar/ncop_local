@@ -535,6 +535,34 @@ def _storm(entries, docs):
                                 "people": None, "x": None}))
 
 
+_AREA_KM2 = {"v": None}
+
+
+def _district_area_km2():
+    """Ground area of every district, in km2. Static - the boundaries never move.
+
+    Counted on the raster the whole board already uses, with each cell weighted by cos(lat):
+    a 0.025 deg cell covers about 13% less ground at Khunjerab than at Karachi, and an unweighted
+    count would hand the northern districts an area they do not have. The reports need this to
+    say "isolated", "scattered" or "widespread", which are AREAL coverage terms (WMO/NWS usage) -
+    counting districts instead weights Islamabad the same as Chagai.
+    """
+    if _AREA_KM2["v"] is not None:
+        return _AREA_KM2["v"]
+    R = dr.raster()
+    h, w = R["shape"]
+    did = np.where(R["pos"] >= 0, R["d"][np.maximum(R["pos"], 0)] + 1, 0).reshape(h, w)
+    # Row 0 is the north edge of the board's own window; cell centres, not edges.
+    lat = dr._WIN["north"] - (np.arange(h) + 0.5) * dr._FINE
+    cell = (dr._FINE * 111.32) ** 2                       # km2 at the equator
+    wgt = (np.cos(np.radians(lat)) * cell)[:, None]
+    n = len(R["meta"])
+    out = np.zeros(n + 1)
+    np.add.at(out, did.ravel(), np.broadcast_to(wgt, did.shape).ravel())
+    _AREA_KM2["v"] = [round(float(out[i + 1]), 1) for i in range(n)]
+    return _AREA_KM2["v"]
+
+
 def _rain_only(total_mm, snow_mm, total_level):
     """(rain in mm, its level) once the snow has been taken out of the total precipitation.
 
@@ -2357,6 +2385,7 @@ def build():
     by = {}
     for i, e in entries:
         by.setdefault(i, []).append(e)
+    area_km2 = _district_area_km2()
     districts = []
     for i, m in enumerate(meta):
         prov = (m.get("province") or "").replace("_", " ")
@@ -2364,7 +2393,8 @@ def build():
             continue                                     # outside the area NCOP's authorities act on
         hz = sorted(by.get(i, []), key=lambda e: (-e["lvl"], e["day"] if e["day"] is not None else 99))
         districts.append({"i": i, "name": m["name"], "province": prov, "bbox": m.get("bbox"),
-                          "population": int(round(float(pop[i]))) if pop is not None else None, "hazards": hz})
+                          "population": int(round(float(pop[i]))) if pop is not None else None,
+                          "area_km2": area_km2[i], "hazards": hz})
     # The static district risk profile. This was defined and never called, which left every
     # district without a "risk" key: the MHVRA map view had nothing to colour and the risk
     # card never opened, although mhvra.districts() had a profile for all 163 districts.

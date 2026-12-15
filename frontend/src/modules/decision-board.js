@@ -23,7 +23,7 @@
 // "beta" entries (low-confidence gridded fills) are marked and never counted in
 // people totals.
 
-import { exportBrief } from "./decision-board-brief.js";
+import { exportBoardReport, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
 import { boundaryTileUrl } from "./boundary-tiles.js";
 import { osmRoadSpec } from "./road-layers.js";
 
@@ -33,6 +33,12 @@ const BTN_ID = "decisionBoardToggle";
 const SRC_ID = "decision-board-districts";
 const FILL_ID = "decision-board-fill";
 const LINE_ID = "decision-board-line";
+// Slow enough to read a line as it passes; a wall screen is watched, not scanned. The lap time
+// is derived from this, so a long list takes longer rather than moving faster.
+const AUTOSCROLL_PX_S = 16;
+const AUTOSCROLL_MIN_S = 18;
+const AUTOSCROLL_TARGET = { situation: ".db-list", outlook: ".db-ol" };
+
 const LEGEND_ID = "decisionBoardLegend";
 // Hazard susceptibility: THREE sources at most, whatever is turned on - one for the national
 // road lines (shared by every hazard, each feature carrying its own colour), and one image source
@@ -211,7 +217,11 @@ export class DecisionBoardControl {
   // key on first open, so the board answered a question nobody had asked and
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "" };
+  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf",
+    // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
+    // asked for - which is also what anyone who has set "reduce motion" needs.
+    auto: { situation: false, outlook: false } };
+  #tick = { el: null };   // the one panel currently wrapped as a marquee, so it can be unwrapped
   #rows = [];
   // The multi-centre meteogram, one district at a time. Never part of the board document:
   // six centres x six variables x fifteen days for 163 districts would be megabytes on a
@@ -315,6 +325,7 @@ export class DecisionBoardControl {
   #teardown() {
     clearInterval(this.#timer);
     clearTimeout(this._soon);
+    this.#stopScroll();                  // a closed panel must not keep a doubled list behind it
     this.#watchProgress(false);
     this.#timer = null;
     document.getElementById(BTN_ID)?.classList.remove("active-decision-board");
@@ -657,6 +668,7 @@ export class DecisionBoardControl {
     this.#syncMap();
     this.#syncSus();
     this.#syncFrame();
+    this.#syncScroll();        // the markup was just replaced: re-attach to the new element
   }
 
   /** Shown instead of a ranking until the operator has chosen what to rank by. */
@@ -739,6 +751,7 @@ export class DecisionBoardControl {
 
   #header() {
     const doc = this.#doc;
+    const ui = this.#ui;
     const bad = doc ? doc.sources.filter((s) => s.state !== "ok").length : 0;
     const noPick = doc && this.#nothingPicked() ? " disabled data-nopick" : "";
     return `<div class="db-head">
@@ -746,10 +759,13 @@ export class DecisionBoardControl {
       <div class="db-title"><b>Decision Board</b><span>${doc ? `${esc(ago(doc.generated_at))} · ${doc.districts.length} districts · ${doc.sources.length} sources${bad ? ` · <span class="db-warnchip" title="See Sources & method">${bad} need attention</span>` : ""}` : "Which districts need attention, for what, how many people, how soon"}</span></div>
       <div class="db-head-actions">
         <span class="db-refreshing" role="status" aria-live="polite"></span>
-        ${doc ? `<span class="db-export" role="group" aria-label="Daily brief"><span>Brief</span>
-          <button type="button" data-db-act="brief" data-fmt="pdf"${noPick} title="${noPick ? "Pick at least one hazard first: a brief built from an empty selection would report every district as Normal when nothing has been assessed." : "Daily brief as PDF (print dialog), with the map as shown"}">PDF</button>
-          <button type="button" data-db-act="brief" data-fmt="word"${noPick} title="${noPick ? "Pick at least one hazard first." : "Daily brief as a Word document, with the map as shown"}">Word</button>
-          <button type="button" data-db-act="brief" data-fmt="csv"${noPick} title="${noPick ? "Pick at least one hazard first." : "Every district and hazard in the current view, as a spreadsheet (CSV)"}">CSV</button></span>` : ""}
+        ${doc ? `<span class="db-export" role="group" aria-label="Reports"><span>Reports</span>
+          <select data-db-ui="rptfmt" aria-label="Report format" title="Which format the report comes out in. Word and Web page are fully editable after download; PDF opens the print dialogue.">
+            ${REPORT_FORMATS.map(([v, lab, tip]) => `<option value="${v}"${ui.rptFmt === v ? " selected" : ""} title="${esc(tip)}">${esc(lab)}</option>`).join("")}
+          </select>
+          <button type="button" data-db-act="report" data-kind="advisory" title="${esc(REPORT_KINDS.advisory.title)}">Advisory</button>
+          <button type="button" data-db-act="report" data-kind="weekly" title="${esc(REPORT_KINDS.weekly.title)}">Weekly</button>
+          <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${noPick ? "Pick a hazard first: an alert report is written about one hazard." : `${esc(REPORT_KINDS.alert.title)}. Uses the hazard and province now selected.`}">Alert</button></span>` : ""}
         <button type="button" data-db-act="refresh" title="Refresh now">↻</button>
         <button type="button" data-db-act="reset" title="Reset size and position" aria-label="Reset size and position">⤢</button>
         <button type="button" data-db-act="close" aria-label="Close" title="Close">×</button>
@@ -862,8 +878,13 @@ export class DecisionBoardControl {
       </div>`;
     }).join("");
     const card = this.#card(rows.find((r) => r.d.name === this.#ui.sel) || rows[0]);
-    return `<div class="db-split">
-      <div class="db-list">${list || `<p class="db-note">No district matches.</p>`}
+    const auto = this.#ui.auto.situation;
+    return `<div class="db-sitbar">
+        <span class="db-note" style="margin:0">${shown.length} district${shown.length === 1 ? "" : "s"}, worst first.</span>
+        ${this.#autoToggle("situation", "the ranked list")}
+      </div>
+      <div class="db-split">
+      <div class="db-list${auto ? " db-scroll" : ""}">${list || `<p class="db-note">No district matches.</p>`}
         ${rows.length > shown.length ? `<p class="db-note">Top ${shown.length} of ${rows.length}; search or filter by province for the rest.</p>` : ""}</div>
       <aside class="db-card">${card}</aside></div>`;
   }
@@ -951,10 +972,22 @@ export class DecisionBoardControl {
       const es = r.d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) === k);
       const lv = Math.max(0, ...es.map((e) => e.lvl));
       const tip = es.filter((e) => e.lvl === lv).map((e) => `${doc.hazards[e.h]}: ${e.v}`).join("; ");
-      return `<td class="db-cell" style="background:${lv ? doc.colors[lv] : "transparent"};color:${lv ? textOn(doc.colors[lv]) : "inherit"}" title="${esc(tip || "Normal")}">${lv || ""}</td>`;
+      return `<td class="db-cell" style="background:${lv ? doc.colors[lv] : "transparent"};color:${lv ? textOn(doc.colors[lv]) : "inherit"}"
+        title="${esc(`${r.d.name}, ${label(k)} \u2014 ${doc.ladder[lv]}${tip ? `. ${tip}` : ""}`)}"
+        aria-label="${esc(`${doc.ladder[lv]}`)}">${lv || ""}</td>`;
     }).join("")}</tr>`).join("");
     const far = days.filter((k) => k > reach).length;
+    // A grid of coloured numbers says nothing on its own: the number is the rung, and only the
+    // ladder gives it a name. Level colours are never themed, so they are read from the document.
+    const legend = `<div class="db-wkleg">
+      <span class="db-wkleg-t">What a cell means</span>
+      ${(doc.ladder || []).map((w, i) => (i === 0
+        ? `<span class="db-wkk db-wkk0"><i aria-hidden="true"></i>blank &middot; ${esc(w)}</span>`
+        : `<span class="db-wkk"><i style="background:${doc.colors[i]};color:${textOn(doc.colors[i])}">${i}</i>${esc(w)}</span>`)).join("")}
+      <span class="db-wkleg-n">The figure is the rung on the ladder, ${esc(doc.ladder[0])} to ${esc(doc.ladder[doc.ladder.length - 1])}. An empty cell means nothing above ${esc(doc.ladder[0])} <em>for the hazards you have selected</em> &mdash; not that the district was checked and found quiet.</span>
+    </div>`;
     return `<p class="db-note">Worst level each day across the hazards selected (forecast hazards change by day; Watch levels and PMD warnings count for today). Hover a cell to see which hazard.</p>
+      ${legend}
       ${far ? `<p class="db-note"><b>The last ${num(far)} column${far > 1 ? "s are" : " is"} blank for every hazard selected.</b> Each hazard may set a level only as far ahead as its band survives a change of run, measured over four consecutive ECMWF runs: cold and heat reach ${num((per.cold ?? 14) + 1)} days, rain and wind ${num((per.rain ?? 9) + 1)}, snow and thunderstorms ${num((per.snow ?? 6) + 1)}. Beyond that the forecast is still drawn in the district charts, but it does not rank a district.</p>` : ""}
       <div class="db-tablewrap"><table class="db-table db-week"><thead><tr><th>District</th>${days.map((k) => `<th${k > reach ? ' class="db-far" title="Past the level horizon of every hazard selected"' : ""}>${esc(label(k))}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="${days.length + 1}" class="db-empty">Nothing above Normal.</td></tr>`}</tbody></table></div>`;
   }
@@ -1150,8 +1183,9 @@ export class DecisionBoardControl {
       <div class="db-ol-bar">
         <button type="button" data-db-act="ol-copy" title="Copy the whole week as plain text">Copy the week</button>
         <span class="db-ol-issued">Issued ${esc(ol.issued || doc.today || "")}</span>
+        ${this.#autoToggle("outlook", "the week")}
       </div>
-      <div class="db-ol">${sections}</div>
+      <div class="db-ol${this.#ui.auto.outlook ? " db-scroll" : ""}">${sections}</div>
       <details class="db-ol-more"><summary>Where this wording comes from, and what is not approved</summary>
         <ul class="db-ol-notes">${(ol.notes || []).map((n) => `<li>${esc(n)}</li>`).join("")}</ul>
         ${gaps.map((h) => {
@@ -1208,25 +1242,51 @@ export class DecisionBoardControl {
     if (!cat.length) return `<p class="db-note">The method catalogue is not in this board document.</p>`;
     const cites = cat.reduce((s, g) => s + g.rows.reduce((t, r) => t + (r.cites || []).length, 0), 0);
     const rows = cat.reduce((s, g) => s + g.rows.length, 0);
+    // An entry whose rule was set here rather than taken from a published standard is marked, and
+    // the mark is earned by the absence of a citation rather than written by hand anywhere.
+    const housed = (r) => !(r.cites || []).length || /NCOP rule/i.test(r.formula || "");
+    const nHouse = cat.reduce((n, g) => n + g.rows.filter(housed).length, 0);
+    let seq = 0;
     const body = cat.map((g) => `
       <section class="db-lit-group">
-        <h4>${esc(g.group)}</h4>
-        ${g.note ? `<p class="db-note">${esc(g.note)}</p>` : ""}
-        ${g.rows.map((r) => `<article class="db-lit">
-          <h5>${esc(r.what)}</h5>
+        <header class="db-lit-gh">
+          <h4>${esc(g.group)}</h4>
+          <span class="db-lit-count">${g.rows.length} ${g.rows.length === 1 ? "entry" : "entries"}</span>
+        </header>
+        ${g.note ? `<p class="db-lit-gnote">${esc(g.note)}</p>` : ""}
+        ${g.rows.map((r) => {
+          const n = (r.cites || []).length;
+          const own = housed(r);
+          return `<article class="db-lit${own ? " own" : ""}">
+          <header class="db-lit-h">
+            <span class="db-lit-no">${String(++seq).padStart(2, "0")}</span>
+            <h5>${esc(r.what)}</h5>
+            ${own ? `<span class="db-lit-tag own" title="This rule was set inside NCOP and is not drawn from a published standard.">NCOP rule</span>` : ""}
+            <span class="db-lit-tag" title="How often this is refreshed">${esc(r.refresh)}</span>
+          </header>
           <dl>
             <dt>Data</dt><dd>${esc(r.data)}</dd>
-            <dt>Updated</dt><dd>${esc(r.refresh)}</dd>
             <dt>How the number is worked out</dt><dd>${esc(r.formula)}</dd>
-            <dt class="db-lit-lim">What it cannot tell you</dt><dd class="db-lit-lim">${esc(r.limits)}</dd>
           </dl>
-          <ul class="db-cites">${(r.cites || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
-        </article>`).join("")}
+          <div class="db-lit-lim"><span>What it cannot tell you</span><p>${esc(r.limits)}</p></div>
+          ${n ? `<details class="db-lit-src"><summary>${n} reference${n === 1 ? "" : "s"}</summary>
+            <ol class="db-cites">${r.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></details>`
+            : `<p class="db-lit-nosrc">No external reference &mdash; this rule is NCOP’s own.</p>`}
+        </article>`;
+        }).join("")}
       </section>`).join("");
-    return `<p class="db-note"><b>${rows} datasets and calculations, ${cites} references.</b> Every row says what is
-      measured, from which dataset, by what rule, where that rule was published, and what it cannot tell you.
-      Rules marked “NCOP rule” were set here and are not drawn from a published standard; the 0–4 ladder itself
-      is an NCOP proposal that NDMA has not approved.</p>${body}`;
+    return `<div class="db-lit-head">
+        <div class="db-lit-stats">
+          <span><b>${rows}</b>datasets &amp; calculations</span>
+          <span><b>${cites}</b>published references</span>
+          <span><b>${nHouse}</b>NCOP’s own rules</span>
+          <span><b>${cat.length}</b>groups</span>
+        </div>
+        <p>Every entry says what is measured, from which dataset, by what rule, where that rule was
+        published, and <b>what it cannot tell you</b>. An entry marked <em>NCOP rule</em> was set here
+        and is not drawn from a published standard. The 0–4 ladder itself is an NCOP proposal that
+        <b>NDMA has not approved</b>.</p>
+      </div>${body}`;
   }
 
   // How accurate the board actually is. Every other tab says what the board THINKS; this one
@@ -1238,57 +1298,113 @@ export class DecisionBoardControl {
     if (!a) return `<p class="db-note">The accuracy record is not in this board build.</p>`;
     const doc = this.#doc;
     const pct = (v) => `${(v * 100).toFixed(0)}%`;
-    const STATE = { measured: ["Measured", "ok"], published: ["Published only", "check"], "not-checked": ["Not checked", "unavailable"] };
+    const STATE = {
+      measured: ["Measured", "ok", "Scored against a reanalysis, lead by lead."],
+      published: ["Published only", "check", "The method has published skill; this board's own output has not been scored."],
+      "not-checked": ["Not checked", "unavailable", "Nobody has scored this lane. Read its level as an opinion."],
+    };
+    const RANK = { measured: 0, published: 1, "not-checked": 2 };
     const n = a.lanes.reduce((m, l) => ({ ...m, [l.status]: (m[l.status] || 0) + 1 }), {});
 
-    const tests = a.tests.map((t) => `
-      <h5>${esc(t.name)}</h5>
-      <p class="db-note">${esc(t.sample)}. Event scored: ${esc(t.event)}.</p>
-      <table class="db-table db-src"><thead><tr>
-        <th title="Days ahead">Lead</th>
-        <th title="Pearson correlation between forecast and reanalysis">r</th>
-        <th title="Mean forecast minus mean reanalysis: positive means the forecast runs high">Bias (${esc(t.unit)})</th>
-        <th title="Mean absolute error">MAE (${esc(t.unit)})</th>
-        <th title="Forecast and reanalysis landed in the same NCOP band">Same band</th>
-        <th title="How often the event actually happened. Every rate to its right is meaningless without this.">Base rate</th>
-        <th title="Probability of detection: share of real events the forecast caught">POD</th>
-        <th title="False-alarm ratio: share of alerts that did not verify">FAR</th>
-        <th title="Peirce skill score: 0 is no better than chance, 1 is perfect">PSS</th>
-      </tr></thead><tbody>${t.skill.map((k) => `<tr>
-        <td>${k.lead} ${k.lead === 1 ? "day" : "days"}</td><td>${k.r.toFixed(2)}</td>
-        <td>${k.bias > 0 ? "+" : ""}${k.bias.toFixed(2)}</td><td>${k.mae.toFixed(2)}</td>
-        <td>${pct(k.exact)}</td><td>${pct(k.base)}</td>
-        <td>${pct(k.pod)}</td><td>${pct(k.far)}</td><td>${k.pss.toFixed(2)}</td></tr>`).join("")}</tbody></table>
-      <p class="db-note"><b>What this says.</b> ${esc(t.verdict)}</p>
-      <p class="db-note db-warn"><b>The worst number here.</b> ${esc(t.worst)}</p>`).join("");
-
-    const lanes = a.lanes.map((l) => {
-      const [word, cls] = STATE[l.status] || [l.status, "check"];
-      return `<tr><td>${esc(doc.hazards[l.h] || l.h)}</td>
-        <td><span class="db-state st-${cls}">${esc(word)}</span></td>
-        <td>${esc(l.on)}</td><td>${esc(l.says)}</td><td>${esc(l.gap)}</td></tr>`;
+    // Each test gets a card shaped like a literature entry: a number, the sample it was measured
+    // on, the lead-by-lead table, then the two sentences that matter - what it says, and the
+    // worst number in it. The worst number is a block of its own because it is the one a duty
+    // officer needs before relying on the lane, not a footnote under the table.
+    let seq = 0;
+    const tests = a.tests.map((t) => {
+      const first = t.skill?.[0];
+      return `<article class="db-acc-test">
+        <header class="db-lit-h">
+          <span class="db-lit-no">${String(++seq).padStart(2, "0")}</span>
+          <h5>${esc(t.name)}</h5>
+          <span class="db-lit-tag" title="What the event scored is">${esc(t.event)}</span>
+        </header>
+        <p class="db-acc-sample">${esc(t.sample)}.</p>
+        ${first ? `<div class="db-acc-kpi" title="At the shortest lead measured: ${first.lead} day${first.lead === 1 ? "" : "s"} ahead">
+          <div><b>${first.r.toFixed(2)}</b><span>correlation</span></div>
+          <div><b>${first.bias > 0 ? "+" : ""}${first.bias.toFixed(2)}</b><span>bias, ${esc(t.unit)}</span></div>
+          <div><b>${pct(first.exact)}</b><span>same band</span></div>
+          <div class="base"><b>${pct(first.base)}</b><span>base rate</span></div>
+          <div><b>${pct(first.pod)}</b><span>events caught</span></div>
+          <div class="${first.far >= 0.5 ? "bad" : ""}"><b>${pct(first.far)}</b><span>false alarms</span></div>
+          <div><b>${first.pss.toFixed(2)}</b><span>skill over chance</span></div>
+        </div>` : ""}
+        <div class="db-tablewrap"><table class="db-table db-src db-nums"><thead><tr>
+          <th title="Days ahead">Lead</th>
+          <th title="Pearson correlation between forecast and reanalysis">r</th>
+          <th title="Mean forecast minus mean reanalysis: positive means the forecast runs high">Bias (${esc(t.unit)})</th>
+          <th title="Mean absolute error">MAE (${esc(t.unit)})</th>
+          <th title="Forecast and reanalysis landed in the same NCOP band">Same band</th>
+          <th class="db-acc-base" title="How often the event actually happened. Every rate to its right is meaningless without this.">Base rate</th>
+          <th title="Probability of detection: share of real events the forecast caught">POD</th>
+          <th title="False-alarm ratio: share of alerts that did not verify">FAR</th>
+          <th title="Peirce skill score: 0 is no better than chance, 1 is perfect">PSS</th>
+        </tr></thead><tbody>${t.skill.map((k) => `<tr>
+          <td>${k.lead} ${k.lead === 1 ? "day" : "days"}</td><td>${k.r.toFixed(2)}</td>
+          <td>${k.bias > 0 ? "+" : ""}${k.bias.toFixed(2)}</td><td>${k.mae.toFixed(2)}</td>
+          <td>${pct(k.exact)}</td><td class="db-acc-base">${pct(k.base)}</td>
+          <td>${pct(k.pod)}</td><td class="${k.far >= 0.5 ? "db-badnum" : ""}">${pct(k.far)}</td>
+          <td>${k.pss.toFixed(2)}</td></tr>`).join("")}</tbody></table></div>
+        <div class="db-acc-says"><span>What this says</span><p>${esc(t.verdict)}</p></div>
+        <div class="db-lit-lim"><span>The worst number here</span><p>${esc(t.worst)}</p></div>
+      </article>`;
     }).join("");
 
-    return `<h4>How accurate is this board?</h4>
-      <p class="db-note">${esc(a.headline)}</p>
-      <div class="db-ladder"><span class="db-state st-ok">${n.measured || 0} measured</span>
-        <span class="db-state st-check">${n.published || 0} published only</span>
-        <span class="db-state st-unavailable">${n["not-checked"] || 0} never checked</span></div>
+    // The lanes as cards rather than table rows, worst-known first: eighteen rows of prose in a
+    // five-column table is unreadable in a 720px dock, and the status is the thing being looked
+    // up. Sorted measured first so "what has actually been checked" is answered at a glance.
+    const lanes = [...a.lanes].sort((x, y) =>
+      (RANK[x.status] ?? 9) - (RANK[y.status] ?? 9) || String(doc.hazards[x.h] || x.h).localeCompare(String(doc.hazards[y.h] || y.h))
+    ).map((l) => {
+      const [word, cls, why] = STATE[l.status] || [l.status, "check", ""];
+      return `<article class="db-acc-lane st-${cls}">
+        <header><h6>${esc(doc.hazards[l.h] || l.h)}</h6>
+          <span class="db-state st-${cls}"${why ? ` title="${esc(why)}"` : ""}>${esc(word)}</span></header>
+        <dl>
+          <dt>Built on</dt><dd>${esc(l.on)}</dd>
+          <dt>What the check says</dt><dd>${esc(l.says)}</dd>
+        </dl>
+        <div class="db-acc-gap"><span>The gap</span><p>${esc(l.gap)}</p></div>
+      </article>`;
+    }).join("");
 
-      <h4>Measured skill</h4>
-      <p class="db-note">${esc(a.how)} Last run ${esc(a.measured_on)}.</p>
-      ${tests}
+    const cites = (a.cites || []).length;
+    return `<div class="db-lit-head">
+        <div class="db-lit-stats">
+          <span><b>${a.lanes.length}</b>hazard lanes on the board</span>
+          <span><b>${n.measured || 0}</b>scored against reanalysis</span>
+          <span><b>${n.published || 0}</b>published skill only</span>
+          <span><b>${n["not-checked"] || 0}</b>never checked</span>
+        </div>
+        <p>${esc(a.headline)}</p>
+      </div>
 
-      <h4>Every lane, and what is known about it</h4>
-      <table class="db-table db-src"><thead><tr><th>Hazard</th><th>Checked?</th><th>Built on</th>
-        <th>What the check says</th><th>The gap</th></tr></thead><tbody>${lanes}</tbody></table>
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Measured skill</h4>
+          <span class="db-lit-count">${a.tests.length} test${a.tests.length === 1 ? "" : "s"} · run ${esc(a.measured_on)}</span></header>
+        <p class="db-lit-gnote">${esc(a.how)}</p>
+        ${tests}
+      </section>
 
-      ${this.#modelAgreement()}
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Every lane, and what is known about it</h4>
+          <span class="db-lit-count">${a.lanes.length} lanes</span></header>
+        <p class="db-lit-gnote">Checked first, then the lanes carrying published skill only, then the ones nobody has scored. A lane that has never been checked is not a lane that is wrong - it is one whose level the room should read as an opinion, and the gap says what it would take to settle it.</p>
+        <div class="db-acc-lanes">${lanes}</div>
+      </section>
 
-      <h4>How to read all of this</h4>
-      <p class="db-note"><b>Truth is a reanalysis, not a rain gauge.</b> ${esc(a.truth_note)}</p>
-      <p class="db-note"><b>Scored on the grid, not per district.</b> ${esc(a.grid_note)}</p>
-      <ul class="db-notes">${a.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+      <section class="db-lit-group">${this.#modelAgreement()}</section>
+
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>How to read all of this</h4>
+          <span class="db-lit-count">${cites} reference${cites === 1 ? "" : "s"}</span></header>
+        <div class="db-acc-read">
+          <div><span>Truth is a reanalysis, not a rain gauge</span><p>${esc(a.truth_note)}</p></div>
+          <div><span>Scored on the grid, not per district</span><p>${esc(a.grid_note)}</p></div>
+        </div>
+        ${cites ? `<details class="db-lit-src"><summary>${cites} reference${cites === 1 ? "" : "s"} behind these scores</summary>
+          <ol class="db-cites">${a.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></details>` : ""}
+      </section>`;
   }
 
   /** How often the second model picks the same band as ECMWF - measured, and conditioned.
@@ -1320,9 +1436,10 @@ export class DecisionBoardControl {
         <td>${r.r.toFixed(3)}</td>
         <td>${esc(r.says)}</td></tr>`;
     }).join("");
-    return `<h4>Does a second model agree? (measured ${esc(m.measured_on)})</h4>
-      <p class="db-note">${esc(m.how)}</p>
-      <div class="db-tablewrap"><table class="db-table db-src"><thead><tr>
+    return `<header class="db-lit-gh"><h4>Does a second model agree?</h4>
+        <span class="db-lit-count">measured ${esc(m.measured_on)}</span></header>
+      <p class="db-lit-gnote">${esc(m.how)}</p>
+      <div class="db-tablewrap"><table class="db-table db-src db-wide"><thead><tr>
         <th>Hazard</th>
         <th title="Which model was compared with ECMWF, and how many days ahead it reaches">Model</th>
         <th title="Share of district-days on which both models picked the same band, counting only the days when at least one of them was above Normal">Same band, when either fires</th>
@@ -1334,10 +1451,11 @@ export class DecisionBoardControl {
         <th>What that means</th></tr></thead><tbody>${rows}</tbody></table></div>
       ${m.how_extra ? `<p class="db-note">${esc(m.how_extra)}</p>` : ""}
       ${this.#snowAgreement(m.snow)}
-      <p class="db-note db-warn">${esc(m.note)}</p>
-      ${m.gaps?.length ? `<h5>Where there is still only one model</h5>
-        <ul class="db-notes">${m.gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
-      <ul class="db-notes">${(m.cites || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+      <div class="db-lit-lim"><span>What agreement is not</span><p>${esc(m.note)}</p></div>
+      ${m.gaps?.length ? `<div class="db-acc-gap"><span>Where there is still only one model</span>
+        <ul>${m.gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></div>` : ""}
+      ${(m.cites || []).length ? `<details class="db-lit-src"><summary>${m.cites.length} reference${m.cites.length === 1 ? "" : "s"}</summary>
+        <ol class="db-cites">${m.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></details>` : ""}`;
   }
 
   /** Snow's own block: three questions about snow, measured separately because they got
@@ -1370,7 +1488,7 @@ export class DecisionBoardControl {
         `Where two models both have snow, the amounts barely correlate: ${esc(am.r)}`, am.says, true),
     ].filter(Boolean).join("");
     return `<h5>Snow: three questions, three different answers</h5>
-      <div class="db-tablewrap"><table class="db-table db-src"><thead><tr>
+      <div class="db-tablewrap"><table class="db-table db-src db-wide"><thead><tr>
         <th>What was asked of the other models</th>
         <th>What came back</th>
         <th title="Measured ${esc(sn.measured_on || "")}">Measured</th>
@@ -1781,7 +1899,8 @@ export class DecisionBoardControl {
       const c = doc.colors[e.lvl];
       return `<td class="db-wkc" style="background:${c};color:${textOn(c)}" title="${esc(`${doc.ladder[e.lvl]} — ${e.v} (${e.src})`)}">${e.lvl}</td>`;
     }).join("")}</tr>`).join("");
-    return `<table class="db-table db-week2"><thead><tr><th>Hazard</th>${head}</tr></thead><tbody>${rows}</tbody></table>`;
+    // 420px minimum against a 720px dock that the reader can narrow: it needs the scroller.
+    return `<div class="db-tablewrap"><table class="db-table db-week2"><thead><tr><th>Hazard</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   /** Every reading the board holds for this district, as numbers rather than prose. */
@@ -1849,20 +1968,95 @@ export class DecisionBoardControl {
       ${this.#background({ per: [], d })}${this.#riskCard(d)}`;
   }
 
+  /* The Sources & method tab. Same chrome as Literature and Accuracy, because the three answer
+   * one question between them: where a number came from, how it was turned into a level, and how
+   * often that has been right. Sources are sorted PROBLEMS FIRST - with 54 of them, "which feed
+   * is down" is the question being asked, and it should not need scrolling to find.
+   */
   #method() {
     const doc = this.#doc;
-    const src = doc.sources.map((s) => `<tr><td>${esc(s.label)}</td><td><span class="db-state st-${esc(s.state)}">${esc({ ok: "Up to date", stale: "Stale", preparing: "Being prepared", unavailable: "Unavailable", check: "Check" }[s.state] || s.state)}</span></td><td>${esc(s.as_of ? ago(s.as_of) : "")}</td><td>${esc(s.detail || "")}</td></tr>`).join("");
-    const map = Object.entries(doc.mappings).map(([k, v]) => `<tr><td>${esc(doc.hazards[k])}</td><td>${esc(v)}</td></tr>`).join("");
-    return `<h4>Sources</h4><table class="db-table db-src"><thead><tr><th>Source</th><th>State</th><th>Updated</th><th>Detail</th></tr></thead><tbody>${src}</tbody></table>
-      <h4>One ladder for every hazard</h4>
-      <div class="db-ladder">${doc.ladder.map((l, k) => `<span style="background:${doc.colors[k]};color:${textOn(doc.colors[k])}">${k} ${esc(l)}</span>`).join("")}</div>
-      <table class="db-table db-src"><thead><tr><th>Hazard</th><th>How its own scale becomes 0–4</th></tr></thead><tbody>${map}</tbody></table>
-      <h4>Ranking</h4>
-      <p class="db-note"><b>Worst level first</b> (default): the district's highest level across the hazards selected; ties broken by the number of hazards at Warning or worse, people in the affected area, the soonest time, then confidence. A single Severe hazard is never ranked below a district whose worst is Warning.</p>
-      <p class="db-note"><b>Priority index</b> (0–100): each hazard adds s = (level/4)² × confidence × lead decay (1.0 today, 0.85 in 2–3 days, 0.6 later); they combine like independent chances, 1 − Π(1 − s), and are scaled by exposure 0.6 + 0.4 × log10(people) / log10(people of the largest district) and by the district's vulnerability and lack of coping capacity from its risk profile (0.7 for the most resilient to 1.0 for the least). Useful to spot where several medium hazards stack up in the places least able to cope.</p>
-      <p class="db-note"><b>Risk profile (MHVRA)</b>: a static district index on the INFORM method. Hazard &amp; exposure (river floods: people in the 1-in-100-year floodplain; earthquakes: GEM 475-year shaking; landslides: people on ground over 25°; drought: months in severe drought since 1991, weighted to rural people; heat: days of 40 °C+ a year), vulnerability (relative wealth, children under 5 and people over 65, rural share) and lack of coping capacity (travel time to a city, health facilities, schools and roads per person or area). Risk = geometric mean of the three; classes are fifths of Pakistan's districts. It compares districts; it is not a loss estimate. Rebuilt monthly (manage.py build_mhvra).</p>
-      <p class="db-note">A district's level for an area hazard counts only when it covers at least ${Math.round(doc.area_share * 100)}% of the district. Confidence: official and observed sources high; forecasts medium falling to low with lead time; stale sources lowered.</p>
-      <ul class="db-notes">${doc.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+    const STATE = {
+      ok: ["Up to date", "ok"], stale: ["Stale", "check"], preparing: ["Being prepared", "check"],
+      unavailable: ["Unavailable", "unavailable"], check: ["Check", "check"],
+    };
+    const RANK = { unavailable: 0, stale: 1, check: 2, preparing: 3, ok: 4 };
+    const n = doc.sources.reduce((m, x) => ({ ...m, [x.state]: (m[x.state] || 0) + 1 }), {});
+    const trouble = (n.unavailable || 0) + (n.stale || 0) + (n.check || 0);
+
+    const src = [...doc.sources].sort((a, b) =>
+      (RANK[a.state] ?? 9) - (RANK[b.state] ?? 9) || String(a.label).localeCompare(String(b.label))
+    ).map((x) => {
+      const [word, cls] = STATE[x.state] || [x.state, "check"];
+      return `<tr><td>${esc(x.label)}</td>
+        <td><span class="db-state st-${cls}">${esc(word)}</span></td>
+        <td class="db-num">${esc(x.as_of ? ago(x.as_of) : "—")}</td>
+        <td>${esc(x.detail || "")}</td></tr>`;
+    }).join("");
+
+    const map = Object.entries(doc.mappings)
+      .map(([k, v]) => `<tr><td>${esc(doc.hazards[k] || k)}</td><td>${esc(v)}</td></tr>`).join("");
+
+    const RANKING = [
+      ["Worst level first", "the default",
+       "The district's highest level across the hazards selected; ties broken by the number of hazards at Warning or worse, people in the affected area, the soonest time, then confidence. A single Severe hazard is never ranked below a district whose worst is Warning."],
+      ["Priority index", "0–100",
+       "Each hazard adds s = (level/4)² × confidence × lead decay (1.0 today, 0.85 in 2–3 days, 0.6 later); they combine like independent chances, 1 − Π(1 − s), and are scaled by exposure 0.6 + 0.4 × log10(people) / log10(people of the largest district) and by the district's vulnerability and lack of coping capacity from its risk profile (0.7 for the most resilient to 1.0 for the least). Useful to spot where several medium hazards stack up in the places least able to cope."],
+      ["Risk profile (MHVRA)", "static, rebuilt monthly",
+       "A static district index on the INFORM method. Hazard & exposure (river floods: people in the 1-in-100-year floodplain; earthquakes: GEM 475-year shaking; landslides: people on ground over 25°; drought: months in severe drought since 1991, weighted to rural people; heat: days of 40 °C+ a year), vulnerability (relative wealth, children under 5 and people over 65, rural share) and lack of coping capacity (travel time to a city, health facilities, schools and roads per person or area). Risk = geometric mean of the three; classes are fifths of Pakistan's districts. It compares districts; it is not a loss estimate. Rebuilt monthly with manage.py build_mhvra."],
+    ].map(([t, tag, body]) => `<article class="db-meth">
+        <header><h5>${esc(t)}</h5><span class="db-lit-tag">${esc(tag)}</span></header>
+        <p>${esc(body)}</p></article>`).join("");
+
+    return `<div class="db-lit-head">
+        <div class="db-lit-stats">
+          <span><b>${doc.sources.length}</b>sources behind this board</span>
+          <span><b>${n.ok || 0}</b>up to date</span>
+          <span><b>${trouble}</b>stale, being prepared or unavailable</span>
+          <span><b>${Object.keys(doc.mappings).length}</b>hazards on one ladder</span>
+        </div>
+        <p>Every feed the board read, what state it was in, and how each hazard's own scale — millimetres,
+        degrees, an index — becomes the same 0–4 ladder. Sources with a problem are listed first.
+        A source that is stale or unavailable does not silence its hazard; it <b>lowers confidence</b> and
+        says so, because a missing feed and a quiet one are not the same thing.</p>
+      </div>
+
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Sources</h4>
+          <span class="db-lit-count">${trouble ? `${trouble} needing attention` : "all up to date"}</span></header>
+        <div class="db-tablewrap"><table class="db-table db-src db-wide"><thead><tr>
+          <th>Source</th><th>State</th><th>Updated</th><th>Detail</th>
+        </tr></thead><tbody>${src}</tbody></table></div>
+      </section>
+
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>One ladder for every hazard</h4>
+          <span class="db-lit-count">${Object.keys(doc.mappings).length} hazards</span></header>
+        <p class="db-lit-gnote">The ladder is an NCOP proposal and <b>NDMA has not approved it</b>. A district
+          takes the worst band covering at least ${Math.round(doc.area_share * 100)}% of its <b>area</b> — it is
+          not a band of the district's average.</p>
+        <div class="db-ladder">${doc.ladder.map((l, k) => `<span style="background:${doc.colors[k]};color:${textOn(doc.colors[k])}">${k} ${esc(l)}</span>`).join("")}</div>
+        <div class="db-tablewrap"><table class="db-table db-src db-wide"><thead><tr>
+          <th>Hazard</th><th>How its own scale becomes 0–4</th>
+        </tr></thead><tbody>${map}</tbody></table></div>
+      </section>
+
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Ranking</h4>
+          <span class="db-lit-count">3 orderings</span></header>
+        <p class="db-lit-gnote">Which district goes to the top of the list, and why. None of the three changes
+          a level; they only change the order the same levels are read in.</p>
+        <div class="db-meths">${RANKING}</div>
+        <div class="db-acc-read"><div><span>Confidence</span><p>Official and observed sources start high;
+          forecasts start medium and fall with lead time; a source older than its normal refresh is marked
+          stale and lowered. Confidence here is about the <b>source</b>, not a calibrated probability of
+          the event.</p></div></div>
+      </section>
+
+      ${doc.notes?.length ? `<section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Notes on this build</h4>
+          <span class="db-lit-count">${doc.notes.length}</span></header>
+        <ul class="db-notes">${doc.notes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      </section>` : ""}`;
   }
 
   // ---------------------------------------------------------------- events
@@ -1873,7 +2067,7 @@ export class DecisionBoardControl {
     if (t.dataset.dbAct === "refresh") { this.#watchProgress(true); return this.#load(); }
     if (t.dataset.dbAct === "zoom") return this.#zoom(t.dataset.name);
     if (t.dataset.dbAct === "dpick") { this.#ui.dsel = t.dataset.name; this.#ui.tab = "district"; return this.#draw(); }
-    if (t.dataset.dbAct === "brief") return this.#brief(t.dataset.fmt, t);
+    if (t.dataset.dbAct === "report") return this.#report(t.dataset.kind, this.#ui.rptFmt, t);
     if (t.dataset.dbSet) {
       this.#ui[t.dataset.dbSet] = t.dataset.dbSet === "win" ? Number(t.dataset.v) : t.dataset.v;
       if (!["win", "risk"].includes(this.#ui.mapDay) && Number(this.#ui.mapDay) > this.#ui.win) this.#ui.mapDay = "win";
@@ -1927,19 +2121,137 @@ export class DecisionBoardControl {
     if (k === "province") { this.#ui.province = e.target.value; this.#draw(); }
     if (k === "map") { this.#ui.mapOn = e.target.checked; this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
     if (k === "mapday") { this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
+    if (k === "rptfmt") { this.#ui.rptFmt = e.target.value; }   // no redraw: the choice is the control's own state
+    if (k === "auto") {
+      this.#ui.auto[e.target.dataset.tab] = e.target.checked;
+      this.#draw();                       // the container needs its scroller class either way
+    }
   }
 
-  async #brief(fmt, btn) {
+  /**
+   * The three NDMA-shaped products. They RENDER the board; they never decide a level, so every
+   * hazard the board carries is reportable without a per-hazard template. The alert report is
+   * about ONE hazard: it takes the worst of those selected, over the province filter in force.
+   */
+  async #report(kind, fmt, btn) {
     if (!this.#doc) return;
     const ui = this.#ui;
-    const ctx = { doc: this.#doc, rows: this.#rows, ui,
-      windowLabel: WINDOWS.find(([v]) => v === ui.win)?.[1] || "",
-      methodLabel: ui.method === "priority" ? "Priority index" : "Worst level first",
-      mapLabel: ui.mapDay === "win" ? undefined : ui.mapDay === "risk" ? "district risk class, MHVRA" : ui.mapDay === "0" ? "today" : ui.mapDay === "1" ? "tomorrow" : this.#dayLabel(Number(ui.mapDay)) };
+    const ctx = { doc: this.#doc };
+    if (kind === "alert") {
+      // The lead hazard of the current selection: worst level first, then the most districts.
+      const want = [...ui.hazards];
+      const score = new Map();
+      for (const d of this.#doc.outlook?.days || []) {
+        for (const r of d.recs || []) {
+          if (!want.includes(r.h) || r.h === "pmd") continue;   // see NOT_REPORTED in board-reports.js
+          if (ui.province && !(r.where || []).some((w) => w.p === ui.province)) continue;
+          const n = (r.where || []).reduce((a, w) => a + (ui.province && w.p !== ui.province ? 0 : (w.d || []).length), 0);
+          const cur = score.get(r.h) || [0, 0];
+          score.set(r.h, [Math.max(cur[0], r.lvl), cur[1] + n]);
+        }
+      }
+      // Worst level first, then the board's own reporting precedence - see leadOrder() in
+      // board-reports.js for why level alone picks the wrong hazard in a dry December.
+      const ord = this.#doc.outlook?.hazard_order || [];
+      const lead = [...score.entries()].sort((a, b) => (b[1][0] - a[1][0])
+        || ((ord.indexOf(a[0]) + 1 || 99) - (ord.indexOf(b[0]) + 1 || 99))
+        || (b[1][1] - a[1][1]))[0];
+      if (!lead) { alert("None of the selected hazards is above Normal in this region, so there is nothing to alert on."); return; }
+      ctx.hazard = lead[0];
+      ctx.provinces = ui.province ? new Set([ui.province]) : null;
+      ctx.regionLabel = ui.province || "Pakistan";
+    }
     btn.disabled = true;
-    try { await exportBrief(ctx, fmt, ui.mapOn ? this.#map : null); }
-    catch (e) { console.warn("[decision-board] brief", e); alert(`The brief could not be made: ${e.message}`); }
+    try { await exportBoardReport(kind, ctx, fmt, ui.mapOn ? this.#map : null); }
+    catch (e) { console.warn("[decision-board] report", kind, e); alert(`The ${REPORT_KINDS[kind].label.toLowerCase()} could not be made: ${e.message}`); }
     finally { btn.disabled = false; }
+  }
+
+  /* ---------------------------------------------------------------- hands-free scrolling
+   * A duty room leaves the board on a screen nobody is holding a mouse for. These two tabs are
+   * the long ones, so each can run itself past the viewer as a continuously moving script -
+   * the same technique as the horizontal news ticker along the bottom of the dashboard, turned
+   * ninety degrees: the rendered content is duplicated once and the pair is translated upwards
+   * by exactly the height of the first copy, forever. When the copy reaches where the original
+   * started, the frame is pixel-identical, so the loop has no seam and nothing ever jumps.
+   *
+   * Four things make it usable rather than annoying, and each is deliberate:
+   *   - it RUNS CONTINUOUSLY in one direction. A list that reverses makes the reader track it;
+   *     one that loops lets them stand still and wait for the entry they want to come round;
+   *   - it PAUSES while the pointer is over the panel or anything inside it has focus, so
+   *     reading or clicking a district never fights the scroll;
+   *   - the lap distance is MEASURED from the laid-out copies, margins and gaps included,
+   *     rather than assumed from scrollHeight - anything less and the seam shows;
+   *   - it does not start at all when the content already fits, because a marquee on a short
+   *     list is movement with nothing to show.
+   * The animation is CSS, not a frame loop, so it keeps time on a compositor thread and costs
+   * nothing while the board is busy drawing a map.
+   * Off by default, which is also the right behaviour for "prefers reduced motion".
+   */
+  #autoScroll(sel) {
+    this.#stopScroll();
+    const el = this.#el?.querySelector(sel);
+    if (!el || !el.firstChild) return;
+    // The rendered content becomes the first copy; the track holds both.
+    const half = document.createElement("div");
+    half.className = "db-mq-half";
+    while (el.firstChild) half.appendChild(el.firstChild);
+    const track = document.createElement("div");
+    track.className = "db-mq";
+    track.appendChild(half);
+    el.appendChild(track);
+    this.#tick.el = el;
+    // Measure it the way it will RUN. Switched on, the panel has no scrollbar; measuring with
+    // one still there leaves the content a few pixels narrower, so it lays out taller and the
+    // lap overshoots - which is exactly what a seam looks like.
+    el.classList.add("db-mq-on");
+    if (half.getBoundingClientRect().height <= el.clientHeight + 2) {
+      el.classList.remove("db-mq-on");        // it already fits: a marquee here is only noise
+      return;
+    }
+    const echo = half.cloneNode(true);
+    echo.classList.add("db-mq-echo");
+    echo.setAttribute("aria-hidden", "true");          // a screen reader reads the list once
+    // Clicks on the copy still work - the handlers are delegated and read data attributes - but
+    // it is out of the tab order and carries no duplicate ids, so nothing else can see double.
+    echo.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    echo.querySelectorAll("a, button, input, select, textarea, summary, [tabindex]")
+      .forEach((n) => { n.tabIndex = -1; });
+    track.appendChild(echo);
+    const span = echo.offsetTop - half.offsetTop;     // one lap, exactly
+    if (span < 2) { el.classList.remove("db-mq-on"); return; }
+    track.style.setProperty("--db-mq-span", `${span}px`);
+    track.style.setProperty("--db-mq-dur", `${Math.max(AUTOSCROLL_MIN_S, span / AUTOSCROLL_PX_S)}s`);
+  }
+
+  /** Puts the panel back the way it was rendered, so a redraw never inherits a doubled list. */
+  #stopScroll() {
+    const el = this.#tick.el;
+    if (el?.isConnected) {
+      el.classList.remove("db-mq-on");
+      const track = el.querySelector(":scope > .db-mq");
+      const half = track?.querySelector(":scope > .db-mq-half");
+      if (track && half) {
+        while (half.firstChild) el.appendChild(half.firstChild);
+        track.remove();
+      }
+    }
+    this.#tick = { el: null };
+  }
+
+  /** Re-attached after every redraw: innerHTML is replaced, so the old element is gone. */
+  #syncScroll() {
+    const tab = this.#ui.tab;
+    const sel = this.#ui.auto[tab] ? AUTOSCROLL_TARGET[tab] : null;
+    if (sel) this.#autoScroll(sel); else this.#stopScroll();
+  }
+
+  /** The toggle itself, so both tabs show the same control in the same words. */
+  #autoToggle(tab, what) {
+    const on = this.#ui.auto[tab];
+    return `<label class="db-auto${on ? " on" : ""}" title="Run ${what} past the screen as a continuously looping script, for a wall nobody is standing at. Pauses while the pointer is over it, and does not start if the list already fits.">
+      <input type="checkbox" data-db-ui="auto" data-tab="${esc(tab)}"${on ? " checked" : ""}>
+      <span class="db-auto-dot" aria-hidden="true"></span>Auto-scroll</label>`;
   }
 
   #zoom(name) {

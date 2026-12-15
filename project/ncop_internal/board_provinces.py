@@ -133,7 +133,11 @@ def compose(districts, hazards, ladder, lanes=None, horizon=None, infra_labels=N
                 cap = per_hazard_horizon.get(h)
                 if day is not None and cap is not None and day > cap:
                     continue           # past this hazard's measured level horizon: it may not rank
-                slot = by_hz.setdefault(h, {"worst": 0, "days": {}, "names": {}, "people": 0,
+                # people starts as None, NOT 0. Several hazards carry no exposure figure at all
+                # (air pollution counts nobody by design, and a background lane has no area), and
+                # printing "0 people affected" where the honest answer is "not counted" is a
+                # statement the data does not support - it reads as an all-clear.
+                slot = by_hz.setdefault(h, {"worst": 0, "days": {}, "names": {}, "people": None,
                                             "pop_at": {}, "x": {}, "conf": []})
                 slot["worst"] = max(slot["worst"], lvl)
                 dk = "static" if day is None else int(day)

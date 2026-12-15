@@ -1,9 +1,39 @@
 # NCOP Decision Board — Reporting Plan
 
-**Status: a plan to study, not built.** Nothing in this document has been implemented. The two
-items that *were* implemented alongside it — the 15-day horizon and the provincial analysis —
-are already live and are documented on the `/docs/` page under *Fifteen days, and how far each
-hazard may speak* and *Provincial analysis*.
+**Status: BUILT, 15 December 2026 — Track 1, for all three products.** The products shipped are
+not the three sketched in §1 of this plan; they are the three NDMA formats that were actually
+asked for and prototyped first:
+
+| Shipped | This plan's name | Where |
+|---|---|---|
+| **Advisory** — the NDMA weather-advisory letter, every hazard | closest to C | `frontend/src/modules/board-reports.js` |
+| **Weekly weather report** — the NEOC Weekly Weather Watch, meteorological parameters only | closest to B | same |
+| **Alert report** — the NDMA DEW one-pager, one hazard, one region | A | same |
+
+All three are on the board's header in a **Reports** group beside *Brief*; print-to-PDF, or
+Shift for Word. Documented on `/docs/` under *Three reports the board writes*. Track 2
+(server-side ReportLab, scheduled delivery) remains unbuilt and unrequested — §4 still stands.
+
+One board change was needed and made: `doc.districts[].area_km2`, counted on the board's own
+raster with each cell weighted by cos(latitude), so "isolated / scattered / widespread" can be
+measured as area rather than by counting districts. It validates within 0.3% of the published
+provincial figures. §8's rule held otherwise — no new data source, no second copy of the hazard
+logic.
+
+The decisions in §6 are still NDMA's and are still unanswered; the products print the gaps on
+the page rather than filling them. §6.1 (the ladder mapping) — the sheets print NCOP's own ladder
+word and say whose ladder it is. §6.2 (the DEW reference) — left blank, as this plan insisted.
+§6.3 (Urdu) — bilingual headings on the alert sheet, English body. §6.4 (who may issue) — a
+DRAFT watermark that does not print away.
+
+Two lanes have **no impact or action wording** in `board_outlook.copy`: `coastal` (rough seas)
+and `intrusion` (seawater in the delta). Their alert sheets print a marked blank. That is a
+content gap in the board, not in the reports, and filling it is drafting work for someone who
+can ground it.
+
+---
+
+*Original plan below, drafted before any of this was built.*
 
 **Drafted** 14 December 2026, against the NDMA/NEOC landslide alert sheets for Gilgit-Baltistan
 and Khyber Pakhtunkhwa dated 02-12-26 (valid 3–6 December 2026).
