@@ -754,6 +754,64 @@ CATALOG = [
                 "57(3) 219-233; Park, Buizza & Leutbecher 2008, QJRMS 134(637) 2029-2050, on "
                 "TIGGE; Bougeault et al. 2010, BAMS 91(8) 1059-1072).",
         "rows": [
+            {"what": "How the models are combined: the ensembling rule itself",
+             "data": "Every model this group lists, after each has been graded on NCOP's own bands "
+                     "over NCOP's own district raster - ECMWF IFS, NOAA GFS, NOAA GEFS, PMD WRF, "
+                     "Environment Canada GDPS and Meteoblue, per lane as each lane's rows set out",
+             "refresh": "Each board build, in memory, from models already fetched. Combining them "
+                        "costs no extra request.",
+             "formula": "This is a POOR MAN'S ENSEMBLE - separate deterministic forecasts counted "
+                        "as members, not a single centre's perturbed run - and it is combined by "
+                        "COUNTING members, never by averaging fields. Averaging would invent a "
+                        "forecast no centre issued and would smear a sharp rain band across the "
+                        "districts either side of it. The arithmetic is one line: a member in ECMWF's "
+                        "own band is an AGREEMENT (+0.08), one band away is half of one (+0.04 - on "
+                        "the rain lane a full one, because that lane is graded on rain-or-snow as "
+                        "water, where a single band is already coarse), and a member that sees "
+                        "nothing above Normal while NCOP is at Advisory or worse is a DISAGREEMENT "
+                        "(-0.12). The terms are ADDED, one per member, and confidence is multiplied "
+                        "by 1 + their sum, then clamped to 0.30-0.95. Adding rather than "
+                        "multiplying is itself a choice: three agreeing models must count for more "
+                        "than one, where three factors multiplied together would compound. "
+                        "Three design choices follow from the published work and each is deliberate. "
+                        "(1) The result moves CONFIDENCE and never the level, because the agreed "
+                        "spread of an ensemble is a statement about uncertainty, not an observation "
+                        "(WMO-No. 1091). (2) Disagreement weighs MORE than agreement (0.12 against "
+                        "0.08), because members share physics, boundary data and often ancestry, so "
+                        "agreement is partly correlated error while a lone objection is new "
+                        "information (Knutti, Masson & Gettelman 2013). (3) Raising a hazard "
+                        "ECMWF does not see needs TWO members, and then takes the LOWER of the two "
+                        "highest levels - a majority, read down. The clamp means no amount of "
+                        "agreement ever reaches certainty.",
+             "limits": "The members are NOT independent, so the counts are not a probability and "
+                       "must not be read as one: three agreeing models can be wrong together, and "
+                       "the share of centres agreeing is at best a rough frequency (Ebert 2001). "
+                       "The weights were reasoned, not fitted - no Pakistani verification archive "
+                       "long enough to fit them on is published - so the one claim the board makes "
+                       "for them is the direction, not the size. Members are not equal and are not "
+                       "pretended to be: where a model has a MEASURED bias on a lane the lane is "
+                       "asymmetric about it, which is why a warm-running model gets only -0.04 for "
+                       "being quiet about frost but +0.12 for being colder than ECMWF anyway. "
+                       "Adding members has falling returns and can hurt: a weak member dilutes a "
+                       "strong one, which is the measured reason Meteoblue may now only agree on "
+                       "snow and never object, and the reason this board carries six models rather "
+                       "than every feed it could reach (Weigel, Liniger & Appenzeller 2008). A lane "
+                       "with one model gets no agreement term at all, and the board says 'one "
+                       "model's opinion' rather than filling the gap.",
+             "cites": ["WMO-No. 1091 (2012), Guidelines on Ensemble Prediction Systems and "
+                       "Forecasting - spread as a confidence statement, not a level",
+                       "Ebert (2001), Mon. Wea. Rev. 129(10), 2461-2480 - the poor man's ensemble, "
+                       "and what counting members can and cannot be read as",
+                       "Krishnamurti et al. (1999), Science 285(5433), 1548-1550 - combining "
+                       "separate centres' forecasts beats any one of them",
+                       "Hagedorn, Doblas-Reyes & Palmer (2005), Tellus A 57(3), 219-233 - why, and "
+                       "what the gain depends on",
+                       "Weigel, Liniger & Appenzeller (2008), QJRMS 134(630), 241-260 - when "
+                       "another member makes a combination worse",
+                       "Knutti, Masson & Gettelman (2013), Geophys. Res. Lett. 40(6), 1194-1199 - "
+                       "shared ancestry, and why agreement counts for less than it looks",
+                       "NCOP rule: the weights, the clamp and the two-member floor"]},
+
             {"what": "NOAA GFS as the board-wide second model",
              "data": "NOAA GFS 0.25 deg through Earth Engine (NOAA/GFS0P25), read by NCOP's own "
                      "district machinery: lowest temperature, heat index, strongest gust, mean "

@@ -31,9 +31,31 @@ from ncop_internal.layer_catalog_parser import parse_layer_catalog
 # real docs but scoped to internal integration/ops details an end user
 # asking the assistant questions has no reason to see — deliberately
 # excluded from the knowledge base (not deleted, just not ingested).
+# NOTE (15 Dec 2026): "TEMPORAL_LAYERS_GUIDE.md" sat in this list for months as a bare
+# root path and was silently skipped on every run - the file had been moved into
+# Functionality_documentation/. The whole `doc` bucket was therefore CONTEXT.md alone.
+# Paths here are repo-root-relative and a missing one only prints "Skipping missing doc",
+# so check that line in the output after editing this list.
+#
+# What is deliberately NOT ingested, and why:
+#   - PLAN and RESEARCH documents (NCOP_BOARD_REPORTING_PLAN.md, MULTI_HAZARD_EXPANSION_PLAN.md,
+#     NCOP_DSS_UPGRADE_RESEARCH.md). These describe work that is proposed or still being
+#     studied. An assistant that has read them will describe unbuilt features as if they
+#     exist, which for an NDMA-facing tool is worse than not answering.
+#   - GCOP/CCOP integration guides, the Tailscale guide, PMD scraping methodology, machine
+#     setup - internal integration and ops detail an end user has no reason to see (the
+#     original policy for this list; kept).
+#   - folder_tree_updated.txt, commit summaries, logs, the thesis and the overview PDF -
+#     either noise, or not text this pipeline reads.
 DOC_FILES = [
     "CONTEXT.md",
-    "TEMPORAL_LAYERS_GUIDE.md",
+    "Functionality_documentation/TEMPORAL_LAYERS_GUIDE.md",
+    "Functionality_documentation/TEMPORAL_SLIDER_OPACITY_ANIMATION.md",
+    # The two deep hazard methodologies: the subject matter the assistant is asked about most,
+    # and the only places the full early-warning reasoning is written down.
+    "Functionality_documentation/FLASH_FLOOD_EARLY_WARNING_METHODOLOGY.md",
+    "Functionality_documentation/LANDSLIDE_EARLY_WARNING_METHODOLOGY.md",
+    "Functionality_documentation/story-mode-export-report-guide.md",
 ]
 GRAPH_REPORT_FILE = "graphify-out/GRAPH_REPORT.md"
 MAP_LAYERS_FILE = "frontend/src/modules/map-layers.js"
