@@ -204,11 +204,23 @@ project/media/pmd_params/
 # Backend cache (heatwave / weather snapshots)
 project/cache/
 
-# graphifyy working cache (raw extraction cache, not the graph deliverables
-# themselves — graph.json/graph.html/GRAPH_REPORT.md are regenerable in a
-# couple minutes via `graphify update .` but are kept committed so
-# CONTEXT.md's graph links work without re-running the tool)
-graphify-out/cache/
+# graphifyy outputs. ONE file is kept: GRAPH_REPORT.md. It is not a convenience here, it is a
+# real build INPUT on stage and production — project/cache/ (the assistant's Chroma vectors) is
+# ignored above, so `manage.py ingest_chat_knowledge` has to run on every environment, and that
+# command reads this file (ingest_chat_knowledge.GRAPH_REPORT_FILE). Deployment is a manual
+# `git pull` with no CI, so nothing would regenerate it on the server.
+#
+# Everything else here is a developer browsing or bookkeeping artifact that NO code ever opens:
+#   graph.json   13.7 MB, and rewrote ~378,000 lines on its last regeneration. Committed, the
+#                history grows by that much every time the graph is rebuilt, and the file can
+#                never merge — two people regenerating it is always a conflict.
+#   graph.html   0.44 MB interactive visualisation, for a human with a browser.
+#   manifest.json / .graphify_analysis.json / .graphify_labels.json*  tool bookkeeping.
+#   cache/, converted/  raw extraction working cache.
+# All of it is regenerable locally in 2–3 minutes with `graphify update .` (graphifyy is pinned
+# in requirements.txt), which is why none of it belongs in the history.
+graphify-out/*
+!graphify-out/GRAPH_REPORT.md
 
 # Flash-flood model runtime cache (see FLASH_FLOOD_EARLY_WARNING_METHODOLOGY.md,
 # ncop_internal/flood_model.py + flood_exposure.py). Per-catchment DEM/HAND
