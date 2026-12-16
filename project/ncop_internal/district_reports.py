@@ -69,6 +69,22 @@ ASSETS = {
     "rail_stations": (GEOSERVER_INFRA, "infrastructure_global:railway_stations", "", "Railway stations"),
     "seaports": (GEOSERVER_INFRA, "infrastructure_global:seaports", "", "Seaports"),
 }
+# Fallback sources for ASSETS keys that exist on more than one GeoServer.
+# `settlements` and `airports` were verified by counting (see
+# NCOP_DECISION_BOARD.md section 7): infrastructure_global on .21 holds the
+# same 150,978 settlements / 52 airports as the long-standing gcop:* copy on
+# .35, so .21 is tried first and .35 kept only as an unverified fallback for
+# when it comes back. `schools` has no second source and is not listed here.
+ASSET_SOURCES = {
+    "settlements": (
+        (GEOSERVER_INFRA, "infrastructure_global:settlements"),
+        (GEOSERVER_GCOP, "gcop:settlements"),
+    ),
+    "airports": (
+        (GEOSERVER_INFRA, "infrastructure_global:airports"),
+        (GEOSERVER_GCOP, "gcop:airports"),
+    ),
+}
 # Classes built from open rasters / OpenStreetMap instead of GeoServer. key -> (unit, label, source)
 GHSL_BUILT = "JRC/GHSL/P2023A/GHS_BUILT_S/2020"
 EXTRA = {
@@ -422,11 +438,34 @@ def _built_up_km2():
                                         max_pixels=1024, strips=12))
 
 
+def _fetch_asset(key, base, name, unit):
+    """One ASSETS class, trying every ASSET_SOURCES fallback before giving up."""
+    sources = ASSET_SOURCES.get(key, ((base, name),))
+    trouble = []
+    for src_base, src_name in sources:
+        try:
+            return _lines_km(src_base, src_name) if unit == "km" else _points(src_base, src_name)
+        except Exception as e:                       # noqa: BLE001 - any failure: try the next source
+            trouble.append(f"{src_name}: {type(e).__name__}")
+    raise RuntimeError(f"{key}: " + "; ".join(trouble))
+
+
 def _build_exposure(path):
     t0 = time.time()
     parts = {"population": _population(), "built_up_km2": _built_up_km2()}
+    # One dead class (a GeoServer host down, a layer renamed) used to cost
+    # every other class in the file - a single ConnectionError aborted the
+    # whole build, so the live, reachable highways/motorways/health data was
+    # thrown away along with the one that actually failed. Each class is now
+    # fetched independently and a failure just drops that class, the way
+    # missing keys are already handled downstream (_read_exposure, exposed(),
+    # exposure_totals() all key off whichever classes are actually present).
     for key, (base, name, unit, _) in ASSETS.items():
-        parts[key] = _lines_km(base, name) if unit == "km" else _points(base, name)
+        try:
+            parts[key] = _fetch_asset(key, base, name, unit)
+        except Exception:
+            log.warning("district exposure: %s unavailable from every source, skipping this class",
+                        key, exc_info=True)
     from . import osm_roads
     parts.update(osm_roads.exposure())              # whatever manage.py build_osm_roads last wrote
     tmp = f"{path}.tmp{uuid.uuid4().hex[:6]}.npz"
@@ -512,6 +551,20 @@ def exposure(block=False):
         except Exception as e:
             _E["failed_at"], _E["error"] = time.time(), f"{type(e).__name__}: {str(e)[:160]}"
             log.warning("district exposure build failed", exc_info=True)
+            # The non-blocking path already serves a stale file while a
+            # rebuild runs in the background (line ~501 above re-reads it
+            # before this run() even starts). A *blocking* caller
+            # (tehsil_profile.exposure(block=True)) had no such fallback: a
+            # failed rebuild left _E["data"] at None even when a perfectly
+            # usable, merely-past-EXPOSURE_MAX_AGE_S file was on disk, so
+            # /api/decision-board/tehsils/ kept 503ing on a server that
+            # actually had the data. Fall back to the stale file here too.
+            if _E["data"] is None and os.path.exists(path):
+                try:
+                    _E["data"] = _read_exposure(path)
+                    log.warning("serving stale district exposure (%s) after failed rebuild", path)
+                except Exception:
+                    log.warning("stale district exposure unreadable too: %s", path, exc_info=True)
         finally:
             _E["building"] = False
 
