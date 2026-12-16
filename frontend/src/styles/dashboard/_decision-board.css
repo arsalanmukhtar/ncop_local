@@ -141,6 +141,58 @@
 .decision-board .db-f.on { border-color: var(--ndma-blue); color: var(--text-primary); background: color-mix(in srgb, var(--ndma-blue) 16%, transparent); }
 .decision-board .db-f .cnt { background: var(--ndma-blue); color: var(--white); border-radius: 999px; padding: 0 5px; font-size: 9.5px; font-weight: 700; }
 .decision-board .db-f em { font-style: normal; opacity: .6; }
+/* ------------------------------------------------------------------ day player
+   Steps the map through the days of the window (see decision-board.js #player()).
+   Built from the same tokens as the rest of the control rows, with one exception
+   that is deliberate: the day ticks take their colour from the LEVEL, written
+   inline as --c from the board document, because hazard and ladder colours are
+   never themed anywhere in NCOP. */
+.decision-board .db-playrow { gap: 6px; }
+.decision-board .db-play {
+    background: color-mix(in srgb, var(--ndma-blue) 14%, transparent);
+    border: 1px solid var(--border-light); color: var(--text-secondary);
+    border-radius: 7px; padding: 3px 9px; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+}
+.decision-board .db-play:hover { border-color: var(--ndma-blue); color: var(--text-primary); }
+.decision-board .db-play.on {
+    border-color: var(--ndma-blue); color: var(--text-primary); font-weight: 600;
+    background: color-mix(in srgb, var(--ndma-blue) 30%, transparent);
+}
+.decision-board .db-pbtn {
+    background: var(--glass-lighter); border: 1px solid var(--border-light); color: var(--text-secondary);
+    border-radius: 6px; min-width: 24px; padding: 3px 5px; font-size: 10px; cursor: pointer; line-height: 1;
+}
+.decision-board .db-pbtn:hover:not(:disabled) { border-color: var(--ndma-blue); color: var(--text-primary); }
+.decision-board .db-pbtn:disabled { opacity: .4; cursor: not-allowed; }
+/* The scrubber and its day scale read as one control, so they share a column. */
+.decision-board .db-ptrack { flex: 1 1 170px; min-width: 130px; display: grid; gap: 1px; }
+.decision-board .db-prange {
+    width: 100%; margin: 0; height: 13px; cursor: pointer;
+    accent-color: var(--ndma-blue); color-scheme: var(--db-scheme, dark);
+}
+.decision-board .db-pticks { display: flex; gap: 2px; }
+.decision-board .db-pseg {
+    flex: 1 1 0; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer;
+    display: grid; gap: 1px; justify-items: stretch;
+}
+.decision-board .db-pseg i {
+    display: block; height: 4px; border-radius: 2px; background: var(--c);
+    box-shadow: inset 0 0 0 1px var(--border-light);
+}
+.decision-board .db-pseg span {
+    font-size: 8.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: clip;
+}
+.decision-board .db-pseg:hover span { color: var(--text-secondary); }
+.decision-board .db-pseg.on i { height: 6px; box-shadow: inset 0 0 0 1px var(--text-primary); }
+.decision-board .db-pseg.on span { color: var(--text-primary); font-weight: 700; }
+.decision-board .db-pday {
+    font-size: 10.5px; font-weight: 600; color: var(--text-primary); min-width: 62px; text-align: center; white-space: nowrap;
+}
+.decision-board .db-pnote { font-size: 9.5px; color: var(--text-muted); flex: 1 1 100%; }
+/* Narrow dock: the scale keeps its colours but drops its labels rather than
+   squeezing them into one letter each. */
+.decision-board[data-db-w="narrow"] .db-pseg span { display: none; }
+
 .decision-board .db-hzrow { display: none; }
 .decision-board .db-hzrow.open { display: flex; }
 /* margin-left:auto lives on .db-hzacts now, not here: with it on the button,

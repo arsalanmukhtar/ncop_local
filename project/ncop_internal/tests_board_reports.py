@@ -340,3 +340,130 @@ class ReportJavaScriptTests(SimpleTestCase):
         self.assertIsNotNone(m)
         wx = set(re.findall(r'"(\w+)"', m.group(1)))
         self.assertEqual(wx, {"rain", "snow", "heat", "cold", "wind", "storm"})
+
+
+class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
+    """The Decision Board's day player. It owns no data: it moves `#ui.mapDay`, which is the
+    same thing the "Map:" dropdown sets by hand, so what these guard is that it cannot offer a
+    day the board would refuse to stand behind, and cannot keep running once it no longer
+    applies. A slider that paints an empty map is worse than no slider: it reads as a forecast
+    of nothing happening rather than as an absence of forecast."""
+
+    def _board(self):
+        return io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8").read()
+
+    def test_only_hazards_whose_level_moves_by_day_get_a_player(self):
+        js = self._board()
+        # horizon.capped is the SERVER's list of hazards NCOP forecasts and caps by lead. A
+        # selection of PMD warnings, river swaths or the background lanes has no day to play.
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,700}?horizon \|\| \{\}")
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,700}?new Set\(hz\.capped \|\| \[\]\)")
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,900}?if \(!chosen\.length\) return null;")
+
+    def test_it_never_offers_a_day_past_what_the_hazards_may_speak_on(self):
+        """Playing a snow selection out to day 14 would animate eight blank maps: snow may set
+        a level to day 6. The reach is the furthest the SELECTED hazards reach, inside the
+        window the operator chose - whichever is nearer."""
+        js = self._board()
+        self.assertRegex(js, r"const reach = Math\.min\(ui\.win, Math\.max\(\.\.\.chosen\.map\(\(h\) => per\[h\] \?\? def\)\)\);")
+        self.assertRegex(js, r"return reach >= 1 \? \{ reach, chosen \} : null;")
+
+    def test_the_player_stops_itself_when_it_stops_applying(self):
+        """Untick the last day-varying hazard, turn the map off, narrow the window to today, or
+        close the dock, and a running interval would keep recolouring on a range that no longer
+        exists."""
+        js = self._board()
+        self.assertRegex(js, r"#playTick\(\) \{[\s\S]{0,220}?if \(!p \|\| !this\.#isOpen\(\)\) return this\.#playStop\(false\);")
+        self.assertRegex(js, r"#teardown\(\) \{[\s\S]{0,120}?this\.#playStop\(false\);")
+        for hook in ('this.#playClamp();\n      return this.#draw();',
+                     'this.#ui.hazards.clear(); this.#playClamp();'):
+            self.assertIn(hook, js)
+        self.assertIn('if (k === "map") { this.#ui.mapOn = e.target.checked; this.#playClamp();', js)
+
+    def test_the_operator_can_always_take_the_wheel(self):
+        """Stop, pause, step and scrub must each beat the animation rather than fight it - and
+        stop puts the map back where it started, not on whatever frame it died on."""
+        js = self._board()
+        self.assertIn('if (t.dataset.dbAct === "playstop") return this.#playStop(true);', js)
+        self.assertRegex(js, r"#playStop\(reset = true\) \{[\s\S]{0,220}?if \(reset\) this\.#setMapDay\(\"win\"\);")
+        self.assertRegex(js, r"#playStep\(by\) \{[\s\S]{0,320}?this\.#playPause\(\);")
+        self.assertRegex(js, r"#playGo\(k\) \{[\s\S]{0,160}?this\.#playPause\(\);")
+        # Dragging the slider, and choosing a day from the dropdown, both stop playback.
+        self.assertIn('dbUi === "playday") { this.#playPause(); this.#setMapDay(Number(e.target.value), true); return; }', js)
+        self.assertIn('if (k === "mapday") { this.#playPause();', js)
+
+    def test_a_frame_is_the_document_already_in_the_browser(self):
+        """No fetch per day. Every frame is the same board document, so the player cannot cost
+        a request, cannot fail, and cannot disagree with the list beside it."""
+        js = self._board()
+        body = js[js.index("#playTick() {"):js.index("#playStep(by) {")]
+        for forbidden in ("fetch(", "#load(", "await "):
+            self.assertNotIn(forbidden, body)
+        # And one place where the day moves, so map, legend, dropdown and slider stay in step.
+        self.assertRegex(js, r"#setMapDay\(v, light = false\) \{[\s\S]{0,320}?this\.#syncMap\(\);")
+
+    def test_level_colours_on_the_day_scale_come_from_the_document(self):
+        """Hazard and ladder colours are never themed anywhere in NCOP, so the ticks under the
+        slider take theirs from the server document inline, not from a CSS variable."""
+        js = self._board()
+        self.assertRegex(js, r'db-pseg[\s\S]{0,200}?style="--c:\$\{d\.worst \? doc\.colors\[d\.worst\] : "transparent"\}"')
+        css = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                   "frontend", "src", "styles", "dashboard", "_decision-board.css"),
+                      encoding="utf-8").read()
+        self.assertIn(".decision-board .db-pseg i", css)
+        self.assertIn("background: var(--c);", css)
+        # The rest of the control is theme tokens, like every other control row.
+        self.assertIn(".decision-board .db-play {", css)
+        self.assertIn("var(--ndma-blue)", css[css.index(".decision-board .db-play {"):])
+
+
+class TheTourExplainsTheBoardOnTheBoard(SimpleTestCase):
+    """The guided tour used to describe the Decision Board from the rail button, with the board
+    shut. Pointing at the real controls is the point: an operator reading 'this dropdown' has to
+    be able to see the dropdown."""
+
+    def _nav(self):
+        return io.open(os.path.join(os.path.dirname(_JS), "nav-controls.js"), encoding="utf-8").read()
+
+    def test_the_tour_can_open_the_board_and_shut_it_again(self):
+        js = self._nav()
+        for action in ("openDecisionBoard", "openBoardHazards", "openBoardTab"):
+            self.assertIn('case "%s": {' % action, js)
+        self.assertIn('const boardActions = new Set(["openDecisionBoard", "openBoardHazards", "openBoardTab"]);', js)
+        self.assertRegex(js, r"if \(isBoardStep\(previousStep\) && !isBoardStep\(nextStep\)\) \{[\s\S]{0,320}?closeDecisionBoardPanel\(\);")
+        # and on the way out of the tour entirely
+        self.assertRegex(js, r"endTour\(completed = false\) \{[\s\S]{0,900}?closeDecisionBoardPanel\(\);")
+
+    def test_it_never_overwrites_a_selection_the_operator_made(self):
+        """The panels it is about to describe are empty with no hazard ticked, so the tour ticks
+        them - but only if the operator had picked none, and it puts that back."""
+        js = self._nav()
+        self.assertRegex(js, r"function selectBoardHazards\(\) \{[\s\S]{0,400}?if \(!el \|\| el\.querySelector\(\"\.db-hz\.on\"\)\) return false;")
+        self.assertIn("if (selectBoardHazards()) this.boardHazardsPickedByTour = true;", js)
+        self.assertRegex(js, r"if \(this\.boardHazardsPickedByTour\) \{\s*\n\s*clearBoardHazards\(\);")
+
+    def test_every_board_step_points_at_something_that_exists(self):
+        """A step whose target cannot be resolved is silently skipped, so a typo would quietly
+        drop a step from the tour. Each board selector must be one the board actually renders."""
+        js = self._nav()
+        board = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8").read()
+        css = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                   "frontend", "src", "styles", "dashboard", "_decision-board.css"),
+                      encoding="utf-8").read()
+        targets = re.findall(r"target: ['\"]#decisionBoardModal ([^'\"]+)['\"]", js)
+        self.assertGreaterEqual(len(targets), 20, "the board walkthrough lost its steps")
+        for sel in targets:
+            if sel.startswith("["):                       # [data-db-act="refresh"] and friends
+                attr = sel.strip("[]").replace('"', "")
+                self.assertTrue(attr in board or attr.split("=")[0] in board, sel)
+            else:                                         # .db-title, .db-grip, .db-tabs, ...
+                cls = sel.split(".")[1].split(" ")[0]
+                self.assertTrue(cls in board or cls in css, sel)
+
+    def test_the_tour_waits_for_a_board_that_is_still_building(self):
+        """The first build after a restart reads every source and can take about a minute;
+        pointing at a control that is not rendered yet would skip the step."""
+        js = self._nav()
+        self.assertRegex(js, r"function waitForBoardReady\(timeoutMs = 15000\)")
+        self.assertIn('getBoardEl()?.querySelector(".db-tabs")', js)
+        self.assertIn("await waitForBoardReady();", js)

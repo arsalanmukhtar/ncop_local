@@ -625,74 +625,222 @@ const TOUR_STEPS = [
     position: "left",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 1 — the dock, and where to put it",
+    target: "#decisionBoardModal .db-title",
+
+    title: "The board itself \u2014 opened, and reading live",
     content:
-      "Click this button to open the board. It arrives as a dock in the corner of the map rather than a full-width panel, so you can read the list and watch the districts recolour at the same time. Drag it anywhere by the grip in its title bar, resize it from the edges, and press ⫲ to put it back. ↻ rebuilds it from scratch; × closes it without losing your filters. The title bar always says how long ago it was built, how many districts and how many sources went into it, and if any source needs attention it says so there and names it under Sources & method. The first build after a server restart can take about a minute, so until then you see the checklist it is working through rather than a spinner.",
+      "This is the board, open on your map. It is a dock rather than a full-width window, so the list and the districts it is colouring are both in front of you. Its title line is a status line: how long ago this build finished, how many districts it covers, how many sources went into it, and \u2014 when something is wrong \u2014 a chip saying how many need attention, which the Sources tab then names one by one. Every number anywhere on the board comes from that one build, so nothing on it can disagree with anything else on it.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 2 — choose how far ahead to look",
+    target: "#decisionBoardModal .db-grip",
+
+    title: "The grip \u2014 put the board where it suits you",
     content:
-      "The first row of buttons sets the window: Today, Next 3 days, Next 7, Next 10 or Next 15. Everything else on the board — the ranking, the map colours, the day columns and the report — follows that choice. The fortnight is real: ECMWF publishes out to 360 hours and NCOP reads all of it. But no hazard is allowed to speak further than it has been measured to be trustworthy, and those limits were measured, not chosen: cold and heat may set a level out to day 14, rain, wind and landslides to day 9, and snow, thunderstorms, avalanche and air quality to day 6. Past day 10 — where the WMO's medium range ends — nothing below Advisory ranks a district at all, because the exact level that far out is a coin flip even where the broad signal is not. So the far end of the window shows you fewer, bigger things, which is what it can honestly show.",
+      "Drag the board anywhere by these three bars. It stays where you leave it for the rest of the session, so you can park it off the districts you are watching, or push it to a second screen. Nothing about the board depends on its position.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 3 — order and narrow the list",
+    target: "#decisionBoardModal .db-resize",
+
+    title: "The corner \u2014 how much of it you want to see",
     content:
-      "Next to the window are the two orderings. “Worst level first” is the plain reading: the highest level, everywhere, top of the list. “Priority” scales that by who is in the way — by poverty, by the share of young children and older people, and by how far a district is from a city, a hospital or a road — so the same storm ranks higher where people are poorer and further from help. Then filter: pick a province, type a district name, or click the hazard chips to show only the hazards you care about. The chips marked “background” — food security, drought — are off by default because they change over months, not days; they are still listed inside every district card. A chip marked “preparing” is a source the board is still fetching, and it switches itself on when the data arrives.",
+      "Drag this corner to resize. The lists, the day grid and the charts all reflow to whatever size you give them, and below a certain width the board folds its controls into fewer rows rather than cutting anything off. If you lose it off the edge of the screen, the \u2af2 button in the title bar puts it back to its original size and place.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 4 — what a level actually means",
+    target: "#decisionBoardModal .db-refreshing.on",
+
+    title: "The refresh line \u2014 what it is fetching, right now",
     content:
-      "This is the single most important thing to know before you act on the board. A district's level is not a band of its average. It is the worst band that covers at least a tenth of the district's area — so a district whose mean rainfall is unremarkable still reads Warning if a tenth of it is forecast to be hit hard, which is exactly the case an average hides. Every card says it in those words: the average, and then how much of the district is above the threshold. The five colours — grey Normal, yellow Watch, orange Advisory, red Warning, purple Severe — mean the same thing everywhere in NCOP and never change with the day or night theme, so a screenshot taken from one machine reads correctly on another. The ladder itself is NCOP's proposal and NDMA has not yet approved it; the board says so rather than presenting it as settled.",
+      "While the board is pulling data this line says which of its sources it is on and names the one in hand. It appears only while something is being fetched, so an empty space here means everything is in. The first build after a server restart reads every source and can take about a minute; what you see until then is the checklist it is working through, not a frozen board. A source that came back stale or unavailable is not hidden \u2014 it says so, and the Sources tab says why.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 5 — colour the map from it",
+    target: "#decisionBoardModal .db-export",
+
+    title: "Reports \u2014 NDMA\u2019s own three documents",
     content:
-      "The “Colour districts by” control decides what the map itself shows. “Worst in window” paints each district with the worst level it reaches anywhere in the days you chose. “Risk (MHVRA)” paints the standing risk class instead — hazard and exposure, vulnerability, lack of coping capacity — which does not move with the weather and tells you where a given storm will hurt most. Or pick a single named day to watch the pattern travel across the country as you step through the window. The map and the list are always the same selection, so a district you click on the map opens its card, and a card you open highlights its district.",
+      "These write a finished document from exactly what is on screen. <b>Advisory</b> is NDMA letter format covering every hazard the board carries. <b>Weekly</b> is the weekly weather report \u2014 the meteorological parameters alone. <b>Alert</b> is the DEW one-pager about a single hazard in a single region, so it stays disabled until you have picked a hazard. The dropdown chooses the format: PDF opens the print dialogue and is final; Word gives a .doc you can edit with the maps inside the file; Web page gives one self-contained .html you can edit in any editor and print. Each carries the live map image, the tables, the exposure figures and the sources.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 6 — the nine tabs",
+    target: '#decisionBoardModal [data-db-act="refresh"]',
+    title: "The three title-bar buttons",
     content:
-      "Situation is the ranked list you start on. The days tab lays the same districts out as a grid of one column per day, so you can see a hazard arrive, peak and clear. Provinces rolls it up — who is worst placed, how many people, and when — for a briefing that starts at provincial level. Outlook, Inbox, District, Accuracy follow, and the last two, Sources and Literature, are the audit trail. The reference tabs do not depend on what you have selected and stay usable while you work, and the background lanes stay out of the ranking in every one of them — that is what makes them background rather than hidden.",
+      "<b>\u21bb</b> rebuilds the board now, rather than waiting for its own refresh \u2014 worth doing when a new model run is due or a warning has just been issued. <b>\u2af2</b> resets the board\u2019s size and position without touching your filters. <b>\u00d7</b> closes it, and closing it keeps every choice you have made: reopen it and your window, hazards, province and tab are exactly as you left them.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 7 — Outlook, the week in words",
+    target: '#decisionBoardModal [data-db-seg="win"]',
+    title: "The window \u2014 how far ahead to look",
     content:
-      "Outlook is the board written as a bulletin rather than a table: seven days from today, in PMD's own cadence, saying what is expected, where, what it will do and what to do about it. It is deliberately impact-first — the effect on people and infrastructure before the millimetres — because that is what the warning research says people act on. It is generated from exactly the same numbers as the Situation list, so it can never disagree with it; read it when you have to tell someone what is coming without putting a map in front of them.",
+      "Today, the next 3, 7, 10 or 15 days. Everything else follows this one choice: the ranking, the map colours, the day columns, the charts and the report. The fortnight is real \u2014 ECMWF publishes out to 360 hours and NCOP reads all of it \u2014 but no hazard may speak further than it has been measured to be trustworthy, and those limits were measured rather than chosen: cold and heat to day 14, rain, wind and landslides to day 9, snow, thunderstorms, snow slides and air quality to day 6. Past day 10, where the WMO\u2019s medium range ends, nothing below Advisory ranks a district at all, because the exact level that far out is a coin flip even where the broad signal is not. So the far end of the window shows fewer, bigger things \u2014 which is what it can honestly show.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 8 — Inbox, what has already happened",
+    target: '#decisionBoardModal [data-db-seg="method"]',
+    title: "The ordering \u2014 worst first, or by priority",
     content:
-      "Everything else on the board is a forecast. The Inbox is the opposite: alerts and events that have already been issued or observed. It reads four feeds that overlap on purpose — the World Natural Disasters aggregator, GDACS and USGS read directly for the primary record, and PMD's own warnings — and then lists each real-world incident once, naming every source that reported it, because three agencies agreeing is a stronger signal than one feed's bookkeeping. PMD warnings are kept in their own group and never merged into the events: a warning says what is expected, an event says what happened, and collapsing the two would claim the event occurred. How long a row stays current depends on the hazard — seven days for an earthquake or a wildfire, fourteen for a cyclone, thirty for a flood — because an earthquake is over in seconds and the flood it caused is not.",
+      "<b>Worst level first</b> is the plain reading: the highest level anywhere, at the top. <b>Priority</b> scales that by who is in the way \u2014 poverty, the share of young children and older people, and how far a district is from a city, a hospital or a road \u2014 so the same storm ranks higher where people are poorer and further from help. The levels do not change between the two; only the order does. Priority is the one to brief from when you have to decide where to send something.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 9 — one district, and how much to trust it",
+    target: '#decisionBoardModal [data-db-ui="province"]',
+    title: "Province \u2014 narrow it to your own patch",
     content:
-      "The District tab is one district in full: its week day by day, every number behind every level, its charts, its risk profile and its exposure in plain counts — people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements. The Accuracy tab is the board checking itself: how often it has actually been right, measured against what happened, lane by lane. It does not flatter itself. Cold comes out strong; rain carries a false-alarm rate around one in two, which is the honest number for a rain warning at district scale and the reason a rain Warning is a reason to prepare rather than a certainty. Lanes nobody has checked yet are listed as unchecked rather than quietly assumed good.",
+      "Limits the whole board to one province: the list, the day grid, the Outlook wording and the report. The Provinces tab is the opposite view \u2014 all of them at once, rolled up \u2014 so use this when you are briefing for one and that when you are comparing them.",
     position: "left",
+    action: "openDecisionBoard",
   },
   {
-    target: "#decisionBoardToggle",
-    title: "Working the board, 10 — write the report, and leave it running",
+    target: '#decisionBoardModal [data-db-ui="q"]',
+    title: "Find district \u2014 go straight to one",
     content:
-      "The Reports group in the title bar writes NDMA's own three documents from whatever is on screen: an Advisory in NDMA letter format covering every hazard the board carries, a Weekly weather report of the meteorological parameters alone, and an Alert report — one hazard, one region, in the DEW one-pager format, so pick a hazard first or that button stays disabled. Choose PDF, Word or Web page: Word and Web page are fully editable after download, PDF opens the print dialogue. Each one carries the live map image, the tables and the sources. Finally, for an operations room: the Situation, Outlook and Inbox tabs each have an auto-scroll tick box that puts the list on a slow continuous cycle for a wall display. It is off by default, because a list that moves while you are trying to click an alert is a hindrance — you turn it on when nobody is at the mouse.",
+      "Type any part of a district\u2019s name to filter the list to it. It searches as you type and works alongside the province filter and the hazard chips, so you can ask a narrow question \u2014 what does the rain do in Chitral over the next ten days \u2014 without scrolling 162 districts.",
     position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-act="chips"]',
+    title: "Hazards \u2014 nothing is ranked until you choose",
+    content:
+      "This button opens and closes the hazard row, and says how many you have ticked. It matters more than it looks: the board deliberately ranks nothing and colours nothing until you pick at least one hazard, because a national list of everything at once is not a decision. Pick what this shift is actually watching. The tour has ticked them all for you so the panels ahead have something in them \u2014 it will untick them again when the tour moves on, unless you had already made a choice of your own, which is never overwritten.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: "#decisionBoardModal .db-hzrow",
+
+    title: "The eighteen hazard chips",
+    content:
+      "Rain, snow, heat, cold, wind, thunderstorms, landslides, snow slides, air pollution, fog, fire danger, river floods, glacial-lake floods, PMD warnings, rough seas, seawater in the delta, and two slow ones \u2014 food insecurity and drought. <b>Hover any chip</b> and its tooltip gives the entire rule behind it: the dataset, the thresholds for each of the five levels, which other models are read against it, and what it cannot tell you. That is where to look when you want to know why a district is orange rather than red. The two marked <b>background</b> are off by default because they change over months, not days \u2014 they stay out of the ranking but are always listed inside a district\u2019s card. A chip marked <b>preparing</b> is a source still being fetched and switches itself on when the data lands. <b>select all forecast hazards</b> takes every ready one at once; <b>clear</b> empties the selection.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: "#decisionBoardModal .db-switch",
+
+    title: "On map \u2014 paint the districts",
+    content:
+      "Colours every district on the map by its level, using the same five colours as the list: grey Normal, yellow Watch, orange Advisory, red Warning, purple Severe. Those colours mean the same thing everywhere in NCOP and never change with the day or night theme, so a screenshot taken on one machine reads correctly on another. Turn it off and the board becomes a list over an untouched map. Clicking a district on the map opens its card, and opening a card highlights its district \u2014 the map and the board are always the same selection.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-playrow",
+    title: "The day player \u2014 watch the week arrive",
+    content:
+      "Rather than picking the days one at a time, press <b>\u25b6 Play days</b> and the map steps through every day of your window and starts again, so you can watch a system move across the country. Drag the slider to scrub to any day; the arrows step one day at a time; <b>\u23f9</b> stops and puts the map back to the worst of the whole window. The coloured scale under the slider is the week before you play it \u2014 one tick per day, in the worst level anywhere that day \u2014 and each tick is clickable. Pausing, scrubbing or choosing a day from the dropdown all take the wheel from the player rather than fighting it. Two things it deliberately will not do: it appears only for hazards whose level actually <i>moves</i> from day to day, so a selection of nothing but PMD warnings or river swaths gets no player instead of the same map five times over; and it never offers a day past where the hazards you picked may still set a level \u2014 play a snow selection and the slider stops at day 6, because that is as far as snow is trusted. Every frame is the board document already in your browser, so playing costs no data and can show nothing the board would not stand behind.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: '#decisionBoardModal [data-db-ui="mapday"]',
+    title: "What the map colours show",
+    content:
+      "<b>Worst in window</b> paints each district with the worst level it reaches on any day you have asked for. <b>Risk (MHVRA)</b> paints the standing risk class instead \u2014 hazard and exposure, vulnerability, lack of coping capacity \u2014 which does not move with the weather and shows where a given storm would hurt most. Or pick a single named day and step through the window to watch a system travel across the country. The list of days follows your window, so widening the window offers more of them.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-tabs",
+
+    title: "Nine tabs \u2014 the whole board in one row",
+    content:
+      "Situation is the ranked list. The days tab is the same districts as a grid, one column per day. Provinces rolls them up. Outlook is the week in words. Inbox is what has already happened. District is one district in full. Sources, Accuracy and Literature are the audit trail. The number on a tab is how much is in it. The last three do not depend on what you have selected and stay usable while you work \u2014 which is deliberate, because the question \u201cwhere did this come from\u201d arrives in the middle of doing something else.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "situation",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="situation"]',
+    title: "Situation \u2014 the ranked list, and what a level means",
+    content:
+      "Every row is a district and a hazard: the level, what was actually measured or forecast, how confident NCOP is, how many people and what infrastructure are exposed, and where the number came from. Read one card and you have the whole chain. The crucial thing to understand before acting: <b>a level is not a band of the district\u2019s average</b>. It is the worst band covering at least a tenth of the district\u2019s AREA \u2014 so a district with unremarkable mean rainfall still reads Warning when a tenth of it is forecast to be hit hard, which is exactly the case an average hides. Each card says it in those words: the average, then how much of the district is above the threshold.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "situation",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="week"]',
+    title: "The day grid \u2014 when it arrives and when it clears",
+    content:
+      "The same districts laid out as one column per day of your window, so you can watch a hazard build, peak and pass instead of reading a single worst-case figure. This is the view to use when the question is <i>when</i> rather than <i>where</i> \u2014 when to move something, when a road closes, when it is safe again. Days past a hazard\u2019s own trustworthy horizon are shown as such rather than filled in.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "week",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="provinces"]',
+    title: "Provinces \u2014 the national picture, rolled up",
+    content:
+      "The same districts grouped by province: which province is worst placed, how many people are affected, and when it starts. For a briefing that opens at provincial level and only then drops into districts. The background lanes stay out of this ranking too, so a province is not pushed up the list by a drought that has been there for months.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "provinces",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="outlook"]',
+    title: "Outlook \u2014 the week as a bulletin",
+    content:
+      "The board written out in plain language: seven days from today, in PMD\u2019s own cadence, saying what is expected, where, what it will do, and what to do about it. It is deliberately impact-first \u2014 the effect on people and infrastructure before the millimetres \u2014 because that is what the warning research says people act on. It is generated from the same numbers as the list, so it cannot disagree with it. There is a copy button for pasting the week straight into a message, and an auto-scroll tick box for leaving it up on a wall.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "outlook",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="inbox"]',
+    title: "Inbox \u2014 what has already happened",
+    content:
+      "Everything else on the board is a forecast; this is the opposite. It reads four feeds that overlap on purpose \u2014 the World Natural Disasters aggregator, GDACS and USGS read directly for the primary record, and PMD\u2019s own warnings \u2014 and lists each real-world incident <b>once</b>, naming every source that reported it, because three agencies agreeing is a stronger signal than one feed\u2019s bookkeeping. PMD warnings stay in their own group and are never merged into the events: a warning says what is expected, an event says what happened. How long a row counts as current depends on the hazard \u2014 seven days for an earthquake or a wildfire, fourteen for a cyclone, thirty for a flood \u2014 because an earthquake is over in seconds and the flood it caused is not. This tab has an auto-scroll tick box too.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "inbox",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="district"]',
+    title: "District \u2014 one place, in full",
+    content:
+      "One district on its own: its week day by day, every number behind every level, its charts, a meteogram from several forecast centres at once, its risk profile, and its exposure in plain counts \u2014 people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements. Where tehsil figures exist they can be opened underneath. This is the tab to have in front of you when a deputy commissioner is on the phone.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "district",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="method"]',
+    title: "Sources \u2014 what came back, and what did not",
+    content:
+      "Every source the build touched, with its state: fresh, stale, preparing or unavailable, and when it last answered. This is what the \u201cneed attention\u201d chip in the title bar points at. It is also where the board admits its limits out loud \u2014 no glacial-lake outburst is ever forecast while the PMD sensors are silent, and a source that failed is named rather than quietly replaced by a zero. Check this tab before you trust a quiet board: quiet because nothing is forecast and quiet because a feed is down look identical in the list and completely different here.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "method",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="accuracy"]',
+    title: "Accuracy \u2014 how often it has actually been right",
+    content:
+      "The board checking itself against what happened, lane by lane, and it does not flatter itself. Cold comes out strong. Rain carries a false-alarm rate of roughly one in two, which is the honest figure for a rain warning at district scale and the reason a rain Warning is grounds to prepare rather than a certainty. Lanes nobody has verified yet are listed as unchecked rather than quietly assumed good. Read this before you tell anyone how much to trust a number from the other tabs.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "accuracy",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="lit"]',
+    title: "Literature \u2014 every rule, and where it was published",
+    content:
+      "All 29 datasets and calculations behind the board with the 65 published references behind them: what is measured, from which dataset, by what rule, where that rule was published, and what the number cannot tell you. Rules NCOP set itself are labelled as NCOP\u2019s own rather than dressed up with a citation, and the 0\u20134 ladder is stated as an NCOP proposal that NDMA has not yet approved. That is the whole point of the tab: a board nobody can audit is a board nobody should act on.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "lit",
   },
   {
     target: "#decisionBoardToggle",
@@ -1260,6 +1408,74 @@ function closeGeocoderPanel() {
   }
 }
 
+// --------------------------------------------------------------- Decision Board
+// The tour explains the board ON the board, so these open it and put it into the
+// state a step is about to describe. The dock element is always in the DOM and is
+// hidden with display:none, so "is it open" is read off that and never off a class.
+const BOARD_SEL = "#decisionBoardModal";
+
+function getBoardEl() {
+  return document.querySelector(BOARD_SEL);
+}
+
+function isBoardOpen() {
+  const el = getBoardEl();
+  return !!el && el.style.display !== "none";
+}
+
+function openDecisionBoardPanel() {
+  if (!isBoardOpen()) document.getElementById("decisionBoardToggle")?.click();
+}
+
+function closeDecisionBoardPanel() {
+  if (isBoardOpen()) getBoardEl()?.querySelector('[data-db-act="close"]')?.click();
+}
+
+// The board rebuilds its whole body on every state change and its first build after
+// a server restart reads fourteen sources, so a step must not be pointed at a control
+// that is not there yet. Wait for the tab strip - the first thing that exists once the
+// document has arrived - and give up rather than hang: showStep() skips a step whose
+// target is missing, which is the right outcome for a board still loading.
+function waitForBoardReady(timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      if (!isBoardOpen()) return resolve(false);
+      if (getBoardEl()?.querySelector(".db-tabs")) return resolve(true);
+      if (Date.now() - started > timeoutMs) return resolve(false);
+      window.setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
+function openBoardHazardRow() {
+  const btn = getBoardEl()?.querySelector('[data-db-act="chips"]');
+  if (btn && btn.getAttribute("aria-expanded") !== "true") btn.click();
+}
+
+// The ranked list, the day grid and the map colours are all driven by the hazards
+// ticked above them, so with none ticked every panel the tour is about to describe
+// reads "No hazard selected". Tick them only if the operator has not already chosen
+// - their selection is never overwritten - and report whether we were the one that did,
+// so the tour can put it back.
+function selectBoardHazards() {
+  const el = getBoardEl();
+  if (!el || el.querySelector(".db-hz.on")) return false;
+  const all = el.querySelector('[data-db-act="allhz"]:not([disabled])');
+  if (!all) return false;
+  all.click();
+  return true;
+}
+
+function clearBoardHazards() {
+  getBoardEl()?.querySelector('[data-db-act="clearhz"]')?.click();
+}
+
+function openBoardTab(key) {
+  getBoardEl()?.querySelector(`[data-db-tab="${key}"]`)?.click();
+}
+
 function getAccordionHeaderByTitle(title) {
   const headers = Array.from(document.querySelectorAll(".accordion-header"));
   return (
@@ -1372,6 +1588,9 @@ class NCOPTour {
     this.isActive = false;
     this.completed = false;
     this.onStateChange = onStateChange;
+    // True only while the TOUR's own "select all hazards" click is standing in
+    // for an operator who had picked none; see selectBoardHazards().
+    this.boardHazardsPickedByTour = false;
     this.elements = {
       overlay: null,
       tooltip: null,
@@ -1515,6 +1734,38 @@ class NCOPTour {
         await this.waitForUISettle(180);
         break;
       }
+      // The board is a dock, not a panel: opening it is one click, and every board
+      // step carries one of these three actions so cleanupStepContext() can tell
+      // when the tour has left the board and should shut it again.
+      case "openDecisionBoard": {
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        await waitForBoardReady();
+        break;
+      }
+      case "openBoardHazards": {
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        if (await waitForBoardReady()) {
+          if (selectBoardHazards()) this.boardHazardsPickedByTour = true;
+          await this.waitForUISettle(160);
+          openBoardHazardRow();
+          await this.waitForUISettle(200);
+        }
+        break;
+      }
+      case "openBoardTab": {
+        const step = TOUR_STEPS[this.currentStep];
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        if (await waitForBoardReady()) {
+          if (selectBoardHazards()) this.boardHazardsPickedByTour = true;
+          await this.waitForUISettle(160);
+          openBoardTab(step.actionValue);
+          await this.waitForUISettle(260);
+        }
+        break;
+      }
       case "openGeocoderPanel": {
         const panel = document.getElementById("geocoderPanel");
         if (!panel || !panel.classList.contains("visible")) {
@@ -1567,6 +1818,21 @@ class NCOPTour {
       !isSidebarSectionStep(nextStep)
     ) {
       closeSidebarPanel();
+    }
+
+    // Leaving the board walkthrough: put the dock away, and put back the hazard
+    // selection if the tour was the one that made it. An operator who had already
+    // ticked hazards keeps them - selectBoardHazards() never overwrote them, so
+    // boardHazardsPickedByTour is false in that case and nothing is cleared.
+    const boardActions = new Set(["openDecisionBoard", "openBoardHazards", "openBoardTab"]);
+    const isBoardStep = (step) => !!step?.action && boardActions.has(step.action);
+
+    if (isBoardStep(previousStep) && !isBoardStep(nextStep)) {
+      if (this.boardHazardsPickedByTour) {
+        clearBoardHazards();
+        this.boardHazardsPickedByTour = false;
+      }
+      closeDecisionBoardPanel();
     }
 
     if (
@@ -1785,6 +2051,11 @@ class NCOPTour {
     closeBasemapPanel();
     closeLayerOrderPanel();
     closeLayerInfoPanel();
+    if (this.boardHazardsPickedByTour) {
+      clearBoardHazards();
+      this.boardHazardsPickedByTour = false;
+    }
+    closeDecisionBoardPanel();
 
     this.elements.overlay?.classList.remove("active");
     this.elements.tooltip?.classList.remove("active");

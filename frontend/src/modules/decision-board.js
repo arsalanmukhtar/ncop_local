@@ -220,7 +220,8 @@ export class DecisionBoardControl {
   // key on first open, so the board answered a question nobody had asked and
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf", inboxHome: false,
+  #playTimer = null;                   // the day player's own interval; see #player()
+  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200,
     // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
     // asked for - which is also what anyone who has set "reduce motion" needs.
     auto: { situation: false, outlook: false, inbox: false } };
@@ -291,6 +292,9 @@ export class DecisionBoardControl {
     });
     el.addEventListener("mouseleave", () => { if (this.#map?.getLayer?.(FILL_ID)) this.#setHover(null); });
     el.addEventListener("input", (e) => {
+      // Dragging the day slider recolours the map as it moves, and takes the wheel from
+      // the player: a scrub that fought a running animation would be unusable.
+      if (e.target?.dataset?.dbUi === "playday") { this.#playPause(); this.#setMapDay(Number(e.target.value), true); return; }
       if (e.target?.dataset?.dbUi === "q") { this.#ui.q = e.target.value; clearTimeout(this._qt); this._qt = setTimeout(() => this.#draw(), 150); }
       // The District view's own search. It picks a district outright as soon as what has been
       // typed matches exactly one, so the common case needs no second click.
@@ -326,6 +330,7 @@ export class DecisionBoardControl {
   }
 
   #teardown() {
+    this.#playStop(false);               // a hidden board must not keep stepping the map
     clearInterval(this.#timer);
     clearTimeout(this._soon);
     this.#stopScroll();                  // a closed panel must not keep a doubled list behind it
@@ -778,7 +783,8 @@ export class DecisionBoardControl {
   #controls() {
     const doc = this.#doc, ui = this.#ui;
     const provs = [...new Set(doc.districts.map((d) => d.province))].sort();
-    const seg = (name, items, cur) => `<div class="db-seg" role="group">${items.map(([v, l]) => `<button type="button" data-db-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+    // data-db-seg names the group so the guided tour can point at it; nothing reads it otherwise.
+    const seg = (name, items, cur) => `<div class="db-seg" role="group" data-db-seg="${name}">${items.map(([v, l]) => `<button type="button" data-db-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
     // Readiness is PER HAZARD, not a blanket "the board is busy": PMD warnings
     // and food insecurity do not come from ECMWF, so an ECMWF report still
     // being prepared must not take their chips away.
@@ -804,7 +810,182 @@ export class DecisionBoardControl {
         <label class="db-switch" title="Colour the districts on the map by their level"><input type="checkbox" data-db-ui="map" ${ui.mapOn ? "checked" : ""}> On map</label>
         <select data-db-ui="mapday" aria-label="Map shows" title="What the map colours show" ${ui.mapOn ? "" : "disabled"}>${days.map(([v, l]) => `<option value="${v}" ${ui.mapDay === v ? "selected" : ""}>Map: ${esc(l)}</option>`).join("")}</select></div>
       <div class="db-ctl-row db-hzrow${ui.chips ? " open" : ""}">${chips}
-        <span class="db-hzacts">${nWaiting ? `<span class="db-hzwait" title="These turn on by themselves once their sources are in">${nWaiting} still preparing</span>` : ""}${nFilter ? `<button type="button" class="db-clr" data-db-act="clearhz">clear</button>` : ""}<button type="button" class="db-clr" data-db-act="allhz">select all forecast hazards</button></span></div>`;
+        <span class="db-hzacts">${nWaiting ? `<span class="db-hzwait" title="These turn on by themselves once their sources are in">${nWaiting} still preparing</span>` : ""}${nFilter ? `<button type="button" class="db-clr" data-db-act="clearhz">clear</button>` : ""}<button type="button" class="db-clr" data-db-act="allhz">select all forecast hazards</button></span></div>
+      ${this.#player()}`;
+  }
+
+  // ------------------------------------------------------------------ the day player
+  // Steps the MAP through the days of the window, so a district ranking can be watched
+  // arriving and clearing instead of being read one day at a time off the dropdown.
+  //
+  // IT OWNS NO DATA. Every frame is the board document already in the browser: the player
+  // only moves `#ui.mapDay`, which is exactly what the "Map:" dropdown sets by hand. So it
+  // fetches nothing, costs nothing, and can never show a day the board itself would not.
+  //
+  // WHERE IT APPLIES, AND WHERE IT DOES NOT
+  // A day player only means something for hazards whose level actually MOVES from day to
+  // day. `horizon.capped` is the server's own list of those - the hazards NCOP forecasts
+  // itself and caps by lead - so a selection of nothing but PMD warnings, river swaths or
+  // the background lanes gets NO player, rather than a slider that paints the same map
+  // five times and implies a forecast nobody made. The last day it offers is the furthest
+  // the SELECTED hazards may still set a level: playing a snow selection out to day 14
+  // would animate ten empty maps.
+  #playable() {
+    const doc = this.#doc, ui = this.#ui;
+    if (!doc || !ui.mapOn || ui.win < 1 || this.#nothingPicked()) return null;
+    const hz = doc.horizon || {};
+    const capped = new Set(hz.capped || []);
+    const per = hz.per_hazard || {};
+    const def = hz.default ?? 6;
+    const chosen = [...ui.hazards].filter((h) => capped.has(h));
+    if (!chosen.length) return null;
+    const reach = Math.min(ui.win, Math.max(...chosen.map((h) => per[h] ?? def)));
+    return reach >= 1 ? { reach, chosen } : null;
+  }
+
+  #dayName(k) {
+    return k === 0 ? "Today" : k === 1 ? "Tomorrow" : this.#dayLabel(k);
+  }
+
+  // The worst level anywhere, and how many districts are at Warning or worse, for each day
+  // of the player's range - drawn under the slider so the shape of the week is visible
+  // before it is played. Same filters as everything else on the board.
+  #dayLevels(reach) {
+    const dists = (this.#doc.districts || []).filter((d) => !this.#ui.province || d.province === this.#ui.province);
+    return Array.from({ length: reach + 1 }, (_, k) => {
+      let worst = 0, n = 0;
+      dists.forEach((d) => {
+        const lv = Math.max(0, ...d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) === k).map((e) => e.lvl));
+        if (lv > worst) worst = lv;
+        if (lv >= 3) n += 1;
+      });
+      return { k, worst, n };
+    });
+  }
+
+  #player() {
+    const p = this.#playable();
+    if (!p) return "";
+    const doc = this.#doc, ui = this.#ui;
+    const n = Number(ui.mapDay);
+    const cur = Number.isFinite(n) ? Math.min(n, p.reach) : null;      // null: the map is on "worst" or "risk"
+    const playing = !!this.#playTimer;
+    const labels = p.reach <= 9;
+    const strip = this.#dayLevels(p.reach).map((d) => `<button type="button" class="db-pseg${cur === d.k ? " on" : ""}" data-db-act="playday" data-v="${d.k}"
+        style="--c:${d.worst ? doc.colors[d.worst] : "transparent"}"
+        title="${esc(`${this.#dayName(d.k)} \u2014 worst level anywhere: ${doc.ladder[d.worst]}${d.n ? `. ${d.n} district${d.n > 1 ? "s" : ""} at ${doc.ladder[3]} or worse` : ""}`)}"
+        aria-label="${esc(`Show ${this.#dayName(d.k)} on the map`)}"><i aria-hidden="true"></i>${labels ? `<span>${esc(d.k === 0 ? "Today" : this.#dayLabel(d.k))}</span>` : ""}</button>`).join("");
+    const speeds = [[2000, "Slow"], [1200, "1\u00d7"], [600, "Fast"]];
+    return `<div class="db-ctl-row db-playrow" role="group" aria-label="Play the days on the map">
+      <button type="button" class="db-play${playing ? " on" : ""}" data-db-act="playpause" aria-pressed="${playing}"
+        title="${playing ? "Pause on the day showing" : `Step the map through ${p.reach + 1} days for the hazards selected, and keep going round until you stop it`}">${playing ? "\u23f8 Pause" : "\u25b6 Play days"}</button>
+      <button type="button" class="db-pbtn" data-db-act="playstop"${cur === null && !playing ? " disabled" : ""}
+        title="Stop and put the map back to the worst of the whole window">\u23f9</button>
+      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="-1" title="The day before" aria-label="Previous day">\u25c0</button>
+      <span class="db-ptrack">
+        <input type="range" class="db-prange" data-db-ui="playday" min="0" max="${p.reach}" step="1" value="${cur ?? 0}"
+          aria-label="Forecast day shown on the map" title="Drag to any day of the window. The map recolours as you drag.">
+        <span class="db-pticks">${strip}</span>
+      </span>
+      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="1" title="The day after" aria-label="Next day">\u25b6</button>
+      <span class="db-pday">${esc(cur === null ? (ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window") : this.#dayName(cur))}</span>
+      <select data-db-ui="playspeed" aria-label="Playback speed" title="How long each day is held on the map">${speeds.map(([v, l]) =>
+        `<option value="${v}"${Number(ui.playMs) === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <span class="db-pnote">${p.reach < ui.win
+        ? `plays to day ${p.reach + 1} of ${ui.win + 1}: no further for the hazards picked`
+        : `${p.chosen.length} of ${ui.hazards.size} hazard${ui.hazards.size > 1 ? "s" : ""} change by day`}</span>
+    </div>`;
+  }
+
+  // One place where mapDay moves, so the map, the legend, the dropdown and the player can
+  // never fall out of step. `light` patches the player in place instead of rebuilding the
+  // whole board, which is what makes a frame a second affordable.
+  #setMapDay(v, light = false) {
+    this.#ui.mapDay = String(v);
+    this.#susPick = null;
+    this.#syncMap();
+    if (light) this.#paintPlayer(); else this.#draw();
+  }
+
+  #paintPlayer() {
+    const el = this.#el, row = el?.querySelector(".db-playrow");
+    if (!row) return;
+    const k = Number(this.#ui.mapDay);
+    const tracking = Number.isFinite(k);
+    const rng = row.querySelector(".db-prange");
+    if (rng && tracking) rng.value = String(k);
+    const out = row.querySelector(".db-pday");
+    if (out) out.textContent = tracking ? this.#dayName(k) : (this.#ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window");
+    row.querySelectorAll(".db-pseg").forEach((b) => b.classList.toggle("on", tracking && Number(b.dataset.v) === k));
+    const sel = el.querySelector('[data-db-ui="mapday"]');
+    if (sel && sel.value !== this.#ui.mapDay) sel.value = this.#ui.mapDay;
+    const btn = row.querySelector(".db-play");
+    if (btn) {
+      const on = !!this.#playTimer;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.textContent = on ? "\u23f8 Pause" : "\u25b6 Play days";
+    }
+    row.querySelector('[data-db-act="playstop"]')?.toggleAttribute("disabled", !tracking && !this.#playTimer);
+  }
+
+  #playToggle() {
+    if (this.#playTimer) return this.#playPause();
+    const p = this.#playable();
+    if (!p) return;
+    // Start from the day on screen if the map is already on one; otherwise from today.
+    const n = Number(this.#ui.mapDay);
+    this.#setMapDay(Number.isFinite(n) ? Math.min(n, p.reach) : 0, true);
+    this.#playTimer = setInterval(() => this.#playTick(), Math.max(300, Number(this.#ui.playMs) || 1200));
+    this.#paintPlayer();
+  }
+
+  #playPause() {
+    clearInterval(this.#playTimer);
+    this.#playTimer = null;
+    this.#paintPlayer();
+  }
+
+  // reset: also put the map back to the worst of the window, which is where it started.
+  #playStop(reset = true) {
+    clearInterval(this.#playTimer);
+    this.#playTimer = null;
+    if (reset) this.#setMapDay("win"); else this.#paintPlayer();
+  }
+
+  #playTick() {
+    const p = this.#playable();
+    if (!p || !this.#isOpen()) return this.#playStop(false);
+    const n = Number(this.#ui.mapDay);
+    const next = !Number.isFinite(n) || n >= p.reach ? 0 : n + 1;
+    this.#setMapDay(next, true);
+  }
+
+  #playStep(by) {
+    const p = this.#playable();
+    if (!p) return;
+    const n = Number(this.#ui.mapDay);
+    const from = Number.isFinite(n) ? n : 0;
+    const next = Math.min(p.reach, Math.max(0, from + by));
+    this.#playPause();                   // stepping by hand means taking the wheel
+    this.#setMapDay(next, true);
+  }
+
+  #playGo(k) {
+    const p = this.#playable();
+    if (!p) return;
+    this.#playPause();
+    this.#setMapDay(Math.min(p.reach, Math.max(0, k)), true);
+  }
+
+  // The window, the hazards or the map switch changed: if the player no longer applies,
+  // or the day it is on no longer exists, it must not keep running on a stale range.
+  #playClamp() {
+    if (!this.#playTimer) return;
+    const p = this.#playable();
+    if (!p) { this.#playStop(false); return; }
+    const n = Number(this.#ui.mapDay);
+    if (Number.isFinite(n) && n > p.reach) this.#ui.mapDay = String(p.reach);
   }
 
   #summary(rows) {
@@ -2187,12 +2368,14 @@ export class DecisionBoardControl {
     if (t.dataset.dbSet) {
       this.#ui[t.dataset.dbSet] = t.dataset.dbSet === "win" ? Number(t.dataset.v) : t.dataset.v;
       if (!["win", "risk"].includes(this.#ui.mapDay) && Number(this.#ui.mapDay) > this.#ui.win) this.#ui.mapDay = "win";
+      this.#playClamp();
       return this.#draw();
     }
     if (t.dataset.dbHz) {
       if (t.disabled) return;
       const h = t.dataset.dbHz;
       this.#ui.hazards.has(h) ? this.#ui.hazards.delete(h) : this.#ui.hazards.add(h);
+      this.#playClamp();
       return this.#draw();
     }
     if (t.dataset.dbAct === "mgplay") { this.#mgPlay = !this.#mgPlay; return this.#draw(); }
@@ -2210,6 +2393,10 @@ export class DecisionBoardControl {
       else done(false);
       return;
     }
+    if (t.dataset.dbAct === "playpause") return this.#playToggle();
+    if (t.dataset.dbAct === "playstop") return this.#playStop(true);
+    if (t.dataset.dbAct === "playstep") return this.#playStep(Number(t.dataset.v));
+    if (t.dataset.dbAct === "playday") return this.#playGo(Number(t.dataset.v));
     if (t.dataset.dbAct === "reset") { this.#resetFrame(); return; }
     if (t.dataset.dbAct === "brief" && this.#nothingPicked()) return;
     if (t.dataset.dbTeh) {
@@ -2220,7 +2407,7 @@ export class DecisionBoardControl {
       setTimeout(() => this.#draw(), 0);
       return;
     }
-    if (t.dataset.dbAct === "clearhz") { this.#ui.hazards.clear(); return this.#draw(); }
+    if (t.dataset.dbAct === "clearhz") { this.#ui.hazards.clear(); this.#playClamp(); return this.#draw(); }
     if (t.dataset.dbAct === "allhz") {
       // Everything the board forecasts, still without the background lanes:
       // those are slow and static, and sweeping them in would put food
@@ -2235,8 +2422,13 @@ export class DecisionBoardControl {
   #onChange(e) {
     const k = e.target?.dataset?.dbUi;
     if (k === "province") { this.#ui.province = e.target.value; this.#draw(); }
-    if (k === "map") { this.#ui.mapOn = e.target.checked; this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
-    if (k === "mapday") { this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
+    if (k === "map") { this.#ui.mapOn = e.target.checked; this.#playClamp(); this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
+    // Choosing a day by hand is taking the wheel: the player stops rather than fighting it.
+    if (k === "mapday") { this.#playPause(); this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
+    if (k === "playspeed") {
+      this.#ui.playMs = Number(e.target.value) || 1200;
+      if (this.#playTimer) { clearInterval(this.#playTimer); this.#playTimer = setInterval(() => this.#playTick(), Math.max(300, this.#ui.playMs)); }
+    }
     if (k === "rptfmt") { this.#ui.rptFmt = e.target.value; }   // no redraw: the choice is the control's own state
     if (k === "inboxhome") { this.#ui.inboxHome = e.target.checked; this.#draw(); }
     if (k === "auto") {
