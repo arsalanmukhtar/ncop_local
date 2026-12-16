@@ -220,20 +220,44 @@
         </div>
     </div>
 
-    <div id="userPanel"
-        class="fixed top-12 right-2 z-40 bg-black/80 backdrop-filter backdrop-blur-lg border-2 border-white rounded-xl p-4 min-w-[200px] transform transition-all duration-300 translate-x-full opacity-0">
-        <div class="flex items-center space-x-3 mb-3">
-            <div class="flex items-center justify-center w-8 h-8 bg-white/20 rounded-md">
-                <i data-lucide="user" class="w-4 h-4 text-white"></i>
+    <!-- Operator panel (the rail's user button). Server-renders who is signed in; the live
+         rows - theme, basemap, projection, active layers, map view, what is switched on -
+         are filled by UserControl in nav-controls.js from state the app already keeps, and
+         only while the panel is open. Styling: _user-panel.css, theme tokens throughout. -->
+    <div id="userPanel" class="user-panel" role="dialog" aria-label="Operator panel">
+        <div class="up-id">
+            <span class="up-avatar" aria-hidden="true">{{ user.first_name|default:user.username|slice:":1"|upper }}</span>
+            <div class="up-who">
+                <p class="up-name">{{ user.first_name|default:user.username }}</p>
+                <p class="up-sub">@{{ user.username }}{% if user.is_staff %} &middot; staff{% endif %}</p>
             </div>
-            <div>
-                <p class="text-white font-medium text-sm">{{ user.first_name|default:user.username }}</p>
-                <p class="text-gray-300 text-xs">Dashboard User</p>
-            </div>
+            <span class="up-live" title="This panel reads the live state of your map"><i aria-hidden="true"></i>live</span>
         </div>
-        <a href="{% url 'logout' %}"
-            class="w-full flex items-center justify-center px-3 py-2 bg-red-500/80 hover:bg-red-500 rounded-lg text-sm font-medium text-white transition-colors duration-200">
-            <i data-lucide="log-out" class="w-4 h-4 mr-2"></i> Logout
+
+        <dl class="up-grid">
+            <div><dt>Signed in</dt><dd>{{ user.last_login|date:"D j M, H:i"|default:"this session" }}</dd></div>
+            <div><dt>Theme</dt><dd data-ud="theme">&mdash;</dd></div>
+            <div><dt>Basemap</dt><dd data-ud="basemap">&mdash;</dd></div>
+            <div><dt>Projection</dt><dd data-ud="projection">&mdash;</dd></div>
+        </dl>
+
+        <section class="up-sec">
+            <h4 class="up-h"><i data-lucide="layers" aria-hidden="true"></i>Active layers<span class="up-count" data-ud="layer-count">0</span></h4>
+            <ul class="up-layers" data-ud="layers"></ul>
+        </section>
+
+        <section class="up-sec">
+            <h4 class="up-h"><i data-lucide="crosshair" aria-hidden="true"></i>Map view</h4>
+            <p class="up-view" data-ud="view">&mdash;</p>
+        </section>
+
+        <section class="up-sec up-sec--on">
+            <h4 class="up-h"><i data-lucide="toggle-right" aria-hidden="true"></i>Switched on</h4>
+            <div class="up-chips" data-ud="whatson"></div>
+        </section>
+
+        <a href="{% url 'logout' %}" class="up-logout">
+            <i data-lucide="log-out" aria-hidden="true"></i> Sign out
         </a>
     </div>
 

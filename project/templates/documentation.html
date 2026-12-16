@@ -879,6 +879,8 @@
                 <a href="#header-overlay" class="sidebar-link">Header Overlay</a>
                 <a href="#sidebar-menu" class="sidebar-link">Sidebar Menu</a>
                 <a href="#unified-right-rail" class="sidebar-link">Right Rail</a>
+                <a href="#operator-panel" class="sidebar-link">Operator panel <em>(new)</em></a>
+                <a href="#theme-reach" class="sidebar-link">Themes on the last three surfaces <em>(new)</em></a>
                 <a href="#layer-info-panel" class="sidebar-link">Layer Info &amp; Legends</a>
                 <a href="#layer-style-config" class="sidebar-link">Layer Style</a>
                 <a href="#layer-order-panel" class="sidebar-link">Layer Order</a>
@@ -1993,6 +1995,49 @@ seismological_global:seismic_hazard_map
             </section>
 
             <!-- ============================================================ -->
+            <section id="operator-panel">
+                <h2 class="section-title">Operator panel <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>The rail&rsquo;s user button used to open a black box with a white border holding a name and a <em>Logout</em> link. It was written in utility classes, so it ignored every NCOP theme &mdash; including the two light ones, where it read as a foreign window dropped on the map &mdash; and it told an operator nothing they did not already know. It is now a <strong>small dashboard of the state the session is actually in</strong>.</p>
+                <table class="doc-table">
+                    <thead><tr><th>Row</th><th>What it says, and where it comes from</th></tr></thead>
+                    <tbody>
+                        <tr><td><strong>Who</strong></td><td>Name, username, staff flag and the time of the last sign-in. Server-rendered from Django&rsquo;s own user, so identity never passes through the browser&rsquo;s state.</td></tr>
+                        <tr><td><strong>Theme</strong></td><td>The theme by name &mdash; one of the twelve Theme Studio looks, or NCOP Day / NCOP Night. Read from the attribute on the document, never inferred from the palette, because <strong>NCOP&rsquo;s &ldquo;day&rdquo; theme is the dark one</strong>.</td></tr>
+                        <tr><td><strong>Basemap and projection</strong></td><td>The live style name and projection off the map object itself.</td></tr>
+                        <tr><td><strong>Active layers</strong></td><td>Every layer actually drawing, counted and listed, in three kinds &mdash; see below.</td></tr>
+                        <tr><td><strong>Map view</strong></td><td>Centre to two decimals with its hemispheres, zoom to one, and tilt and bearing when either is off zero.</td></tr>
+                        <tr><td><strong>Switched on</strong></td><td>Every tool currently active, as a row of chips.</td></tr>
+                    </tbody>
+                </table>
+
+                <h3 class="subsection-title">Three kinds of layer, because they behave differently</h3>
+                <p>The first version of this list read only the catalogue registry &mdash; what the operator had switched on from the sidebar &mdash; and so reported <strong>&ldquo;no layers on the map&rdquo; over a map with the national and provincial outlines plainly drawn on it</strong>. The boundaries are not catalogue toggles: NCOP adds them at map load and keeps them there. The list is therefore read from the <strong>map style</strong>, not from a registry: which boundary sources are present and whether anything using them is visible. That is true however a layer arrived, and it survives the GeoServer tier fallback, which swaps the tile URL and leaves the source and layer names alone &mdash; so when the primary boundary server is not answering, the row says <strong>fallback</strong> and names the tier that is serving, in plain words, rather than the map simply looking normal.</p>
+                <ul>
+                    <li><strong>Boundary</strong> &mdash; always on, grey marker, with the serving GeoServer tier in its tooltip.</li>
+                    <li><strong>Catalogue</strong> &mdash; switched on by hand, blue marker. Ground truth is the layer control&rsquo;s own registry, not the sidebar&rsquo;s checkboxes, which can disagree with the map; this is the same source the GIS export reads, for the same reason.</li>
+                    <li><strong>Temporal</strong> &mdash; the one layer the time slider is driving, accent marker, with the frame it is currently showing.</li>
+                </ul>
+                <p>A layer that is both a boundary and a catalogue item is listed <strong>once</strong>. The list scrolls rather than grows, because a busy shift can have a dozen layers on and the panel must not run off the bottom of the screen; the identity, the facts and <em>Sign out</em> stay put whatever is loaded, and the last row fades only when there is genuinely more below it.</p>
+
+                <h3 class="subsection-title">What it costs</h3>
+                <p>Nothing is computed and nothing is fetched: every row is state the app already keeps. The readers are wired <strong>only while the panel is open</strong> &mdash; a closed panel listening to every map move would rebuild the layer list on each frame of a pan for nobody to read &mdash; and they follow the panel&rsquo;s visibility <em>class</em> rather than its button, so the guided tour and the rail&rsquo;s own mutual exclusion open and close it correctly too.</p>
+            </section>
+
+            <section id="theme-reach">
+                <h2 class="section-title">Themes on the last three surfaces <em>(new)</em> <span class="section-anchor">#</span></h2>
+                <p>Three surfaces had been left behind by the theme system, each for the same reason: their colours were written as literal values when they were built, so they stayed the same under all fourteen looks.</p>
+
+                <h3 class="subsection-title">The guided tour&rsquo;s step card</h3>
+                <p>The tour injects its own stylesheet, and that stylesheet was dark slate with a sky-blue ring &mdash; the one surface that stayed navy under every theme, including the two light ones. Its colours now come from the <strong>popup tokens</strong>, which is the right family for something that floats over the map, and which every theme defines: the card, the title, the body text, the progress bar, both buttons, the close control, the spotlight ring and the pointer all follow the theme with no per-theme rule at all. A handful of themes then add the <em>edge</em> they use elsewhere &mdash; square corners for Graphite, Control Room and Tactical Ops, a dashed frame and the VT323 face for Retro Terminal, a serif heading for Briefing Paper, a cyan rim for Neon Grid, soft corners for Forest and Monsoon &mdash; so a step card looks like it came from the same system as the panel behind it.</p>
+
+                <h3 class="subsection-title">The location search</h3>
+                <p>Routing the search field through the popup tokens had already made it <em>readable</em> in every theme, but that is correctness, not character: twelve themes with twelve personalities all got the same underlined box. Each now styles the field the way it styles everything else it owns &mdash; Indus Command puts a faint range grid behind the text, Monsoon Glass and Forest Canopy make it a pill, Karakoram Ice frosts its top edge, Graphite leaves a hairline and nothing else, Control Room sinks it into the console with a capitalised label, Aurora Nocturne runs a violet-to-cyan gradient under it, Margalla Day elevates a white pill with a green focus ring, Briefing Paper rules it like a form, Tactical Ops sets it in monospace capitals and brackets it on focus, Neon Grid glows, and Retro Terminal replaces the search glyph with a <code>&gt;</code> prompt. The two NCOP base themes get one each as well, because they are themes too. Only the <em>skin</em> is themed; the field&rsquo;s geometry stays where it was.</p>
+
+                <h3 class="subsection-title">The operator panel</h3>
+                <p>Rebuilt on theme tokens from scratch &mdash; see the section above &mdash; with the same per-theme signatures applied to its card, its headings and its rows.</p>
+                <p class="doc-note">All three sets of per-theme rules live together at the end of <code>_theme-skins.css</code>, in sections numbered and headed like the rest of that file, so the next surface that needs theming has one obvious place to go.</p>
+            </section>
+
             <section id="layer-info-panel">
                 <h2 class="section-title">Layer Info &amp; Legends <span class="section-anchor">#</span></h2>
                 <p>The <strong>Layer Info</strong> panel (info button on the right rail) lists every currently-active layer with a description drawn from the layer&rsquo;s <code>information</code> field in <code>map-layers.js</code>. Each entry can optionally surface a legend via a <strong>&ldquo;Show Legend&rdquo;</strong> toggle button.</p>

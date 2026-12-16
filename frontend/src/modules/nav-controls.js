@@ -1,5 +1,11 @@
 // UserControl.js
 
+// The operator panel reports the boundary layers too, and those are NOT catalogue
+// toggles: NCOP adds them at map load and keeps them on. BOUNDARY_SOURCES is their
+// registry and boundaryHost() says which of the three tiers is actually serving the
+// tiles, which is the one thing about them an operator needs to know.
+import { BOUNDARY_SOURCES, boundaryHost } from "./boundary-tiles.js";
+
 /**
  * Handles the top-right user control button and panel visibility.
  */
@@ -33,20 +39,241 @@ export class UserControl {
         const userPanel = document.getElementById("userPanel");
 
         if (userToggle && userPanel) {
-            userToggle.addEventListener("click", function () {
+            userToggle.addEventListener("click", () => {
                 userPanel.classList.toggle("user-panel-visible");
             });
 
-            document.addEventListener("click", function (event) {
+            // The panel is also opened and closed by things other than its own button -
+            // the guided tour, and the rail manager that shuts every other panel when one
+            // opens. So the live rows follow the CLASS, not the click: whoever opens it,
+            // the panel is filled, and whoever closes it, the listeners come off.
+            new MutationObserver(() => {
+                userPanel.classList.contains("user-panel-visible") ? this.watch() : this.unwatch();
+            }).observe(userPanel, { attributes: true, attributeFilter: ["class"] });
+
+            document.addEventListener("click", (event) => {
                 if (
                     !userPanel.contains(event.target) &&
                     !userToggle.contains(event.target)
                 ) {
                     userPanel.classList.remove("user-panel-visible");
+                    this.unwatch();
                 }
             });
         }
     }
+
+    // ----------------------------------------------------------------- live rows
+    // The panel reads state the app already keeps and recomputes NOTHING: the active
+    // layers come from sourceLayerControl's own registry (the same ground truth the GIS
+    // export uses, rather than the sidebar's checkboxes, which can disagree with the map),
+    // the temporal layer from the temporal module's own state, and "switched on" from the
+    // rail-on class that rail-active-state.js already mirrors onto every rail button. So
+    // this cannot drift from what the map is doing, and it costs nothing to be wrong about.
+    //
+    // It is wired only WHILE THE PANEL IS OPEN. A closed panel listening to every map
+    // move would recompute the layer list on each frame of a pan for nobody to read.
+    watch() {
+        this.refresh();
+        if (this.#onMove) return;                 // already wired: the observer can fire twice for one open
+        this.#onMove = () => this.refresh();
+        const map = window.ncop_map;
+        map?.on?.("moveend", this.#onMove);
+        map?.on?.("zoomend", this.#onMove);
+        map?.on?.("styledata", this.#onMove);
+        // Layers and tool states change without the map moving.
+        this.#poll = window.setInterval(() => this.refresh(), 4000);
+    }
+
+    unwatch() {
+        const map = window.ncop_map;
+        if (this.#onMove) {
+            map?.off?.("moveend", this.#onMove);
+            map?.off?.("zoomend", this.#onMove);
+            map?.off?.("styledata", this.#onMove);
+            this.#onMove = null;
+        }
+        window.clearInterval(this.#poll);
+        this.#poll = 0;
+    }
+
+    refresh() {
+        const panel = document.getElementById("userPanel");
+        if (!panel || !panel.classList.contains("user-panel-visible")) return;
+        const put = (key, text) => {
+            const el = panel.querySelector(`[data-ud="${key}"]`);
+            if (el && el.textContent !== text) el.textContent = text;
+        };
+
+        put("theme", currentThemeName());
+        put("basemap", currentBasemapName());
+        put("projection", currentProjectionName());
+
+        const layers = activeLayerSummary();
+        put("layer-count", String(layers.length));
+        const list = panel.querySelector('[data-ud="layers"]');
+        if (list) {
+            list.innerHTML = layers.length
+                ? layers.map((l) => `<li class="up-l${l.kind ? ` up-${l.kind}` : ""}"${l.title ? ` title="${escapeHtml(l.title)}"` : ""}><b>${
+                    escapeHtml(l.label)}</b>${l.when ? `<small>${escapeHtml(l.when)}</small>` : ""}</li>`).join("")
+                : '<li class="up-empty">No layers on the map. Open the menu on the left to add one.</li>';
+            // Only fade the last row when the list actually scrolls (see _user-panel.css).
+            list.classList.toggle("up-scrolls", list.scrollHeight > list.clientHeight + 1);
+        }
+
+        put("view", mapViewLine());
+
+        const chips = panel.querySelector('[data-ud="whatson"]');
+        if (chips) {
+            const on = toolsSwitchedOn();
+            chips.innerHTML = on.length
+                ? on.map((t) => `<span class="up-chip">${escapeHtml(t)}</span>`).join("")
+                : '<span class="up-empty">Nothing open besides this panel.</span>';
+        }
+    }
+
+    #onMove = null;
+    #poll = 0;
+}
+
+// --------------------------------------------------------------------------
+// Readers for the operator panel. Each one is defensive: the panel is a
+// convenience and must never be the thing that throws on a half-built map.
+// --------------------------------------------------------------------------
+function escapeHtml(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (c) => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function titleCase(v) {
+    return String(v || "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Theme Studio writes html[data-ncop-theme]; NCOP's own two write [data-theme].
+// Remember that NCOP's "day" theme is the DARK one and "night" is the light one,
+// so the names are read from the attribute and never inferred from the palette.
+function currentThemeName() {
+    const root = document.documentElement;
+    const key = root.getAttribute("data-ncop-theme");
+    if (key) {
+        const hit = (window.__ncopTheme?.presets || []).find((p) => p.id === `preset:${key}`);
+        return hit?.name || (key === "custom" ? "Custom theme" : titleCase(key));
+    }
+    const base = root.getAttribute("data-theme") || document.body.getAttribute("data-theme");
+    return base === "night" ? "NCOP Night" : "NCOP Day";
+}
+
+function currentBasemapName() {
+    try {
+        const style = window.ncop_map?.getStyle?.();
+        if (style?.name) return style.name;
+        const active = document.querySelector("#basemapPanel .basemap-option.active, #basemapPanel .active[data-style]");
+        return active?.textContent?.trim() || "\u2014";
+    } catch (_) { return "\u2014"; }
+}
+
+function currentProjectionName() {
+    try {
+        const p = window.ncop_map?.getProjection?.();
+        return titleCase(typeof p === "string" ? p : p?.name || "mercator");
+    } catch (_) { return "\u2014"; }
+}
+
+// Ground truth for toggled layers is sourceLayerControl.activeLayers, and for the
+// one temporal layer it is the temporal module's own state - the same two sources
+// the GIS export reads, for the same reason: the sidebar's checkbox DOM can say a
+// layer is on after the map has dropped it.
+function activeLayerSummary() {
+    const out = [];
+    const seen = new Set();
+    const add = (label, extra = {}) => {
+        const key = String(label).toLowerCase();
+        if (!label || seen.has(key)) return;        // a boundary that is ALSO a catalogue toggle is one layer, not two
+        seen.add(key);
+        out.push({ label, when: "", kind: "", title: "", ...extra });
+    };
+
+    // 1. The boundaries NCOP always draws. They are not in the catalogue registry, so a
+    //    panel that only read that registry reported "no layers" over a map with the
+    //    national and provincial outlines plainly on it. Read from the STYLE instead:
+    //    which sources are present and whether anything using them is visible. That is
+    //    true however a layer got there, and it survives the tier fallback, which swaps
+    //    the tile URL and leaves the source and layer names alone.
+    try {
+        const map = window.ncop_map;
+        const style = map?.getStyle?.();
+        const host = boundaryHost?.();
+        if (style?.layers) {
+            const live = new Set();
+            for (const lyr of style.layers) {
+                const name = BOUNDARY_SOURCES[lyr.source];
+                if (!name) continue;
+                if ((lyr.layout?.visibility || "visible") === "none") continue;
+                live.add(name);
+            }
+            for (const name of live) {
+                add(titleCase(name), {
+                    kind: "boundary",
+                    when: host && !host.isPrimary ? "fallback" : "",
+                    title: host
+                        ? `Served by ${host.label}${host.isPrimary ? "" : " \u2014 the primary GeoServer is not answering. Same geometry, layer names and feature properties; no boundary has been redrawn."}`
+                        : "",
+                });
+            }
+        }
+    } catch (_) { /* a style still loading is not an error worth showing here */ }
+
+    // 2. Catalogue layers the operator switched on.
+    try {
+        const slc = window.sourceLayerControl;
+        const map = window.ncop_map;
+        if (slc?.activeLayers) {
+            for (const [key, info] of slc.activeLayers) {
+                const ids = (info?.layerIds || []).filter((id) => { try { return !!map?.getLayer(id); } catch (_) { return false; } });
+                if (!ids.length) continue;
+                add(info?.config?.label || info?.config?.title || titleCase(key), { kind: "catalogue" });
+            }
+        }
+    } catch (_) { /* a half-built map is not an error worth showing here */ }
+    try {
+        const t = typeof window.getCurrentTemporalState === "function" ? window.getCurrentTemporalState() : null;
+        if (t?.layerKey) {
+            const found = window.sourceLayerControl?.findLayerConfig?.(t.layerKey);
+            add(found?.config?.label || found?.config?.title || titleCase(t.layerKey), {
+                kind: "temporal",
+                when: t.currentEntry?.date || t.currentEntry?.label || "animated",
+                title: "A temporal layer: the time slider is driving it.",
+            });
+        }
+    } catch (_) { /* ditto */ }
+    return out;
+}
+
+function mapViewLine() {
+    try {
+        const map = window.ncop_map;
+        const c = map?.getCenter?.();
+        if (!c) return "\u2014";
+        const ns = c.lat >= 0 ? "N" : "S", ew = c.lng >= 0 ? "E" : "W";
+        const tilt = Math.round(map.getPitch?.() || 0);
+        const turn = Math.round(map.getBearing?.() || 0);
+        return `${Math.abs(c.lat).toFixed(2)}\u00b0${ns}, ${Math.abs(c.lng).toFixed(2)}\u00b0${ew} \u00b7 zoom ${
+            (map.getZoom?.() || 0).toFixed(1)}${tilt ? ` \u00b7 tilt ${tilt}\u00b0` : ""}${turn ? ` \u00b7 bearing ${turn}\u00b0` : ""}`;
+    } catch (_) { return "\u2014"; }
+}
+
+// rail-active-state.js already mirrors every "this tool is on" signal - however each
+// module spells it - onto the button as `rail-on`. Reading that is why this list can
+// never fall behind a new rail button: a tool that marks itself active shows up here
+// by itself, labelled with its own tooltip.
+function toolsSwitchedOn() {
+    const seen = new Set();
+    document.querySelectorAll(".map-right-rail .rail-btn.rail-on").forEach((btn) => {
+        if (btn.id === "userToggle") return;                 // this panel is not news
+        const label = (btn.getAttribute("title") || btn.getAttribute("aria-label") || "").trim();
+        if (label && !seen.has(label)) seen.add(label);
+    });
+    return [...seen];
 }
 
 // ===========================================================================
@@ -1086,13 +1313,12 @@ function ensureTourStyles() {
       right: calc(100% + 12px);
       width: 280px;
       display: none;
-      color: #e2e8f0;
-      border-radius: 16px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background:
-        linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(17, 24, 39, 0.97)),
-        radial-gradient(circle at top left, rgba(14, 165, 233, 0.2), transparent 36%);
-      box-shadow: 0 20px 44px rgba(2, 6, 23, 0.34);
+      color: var(--popup-text, #e2e8f0);
+      border-radius: var(--ncop-ts-radius, 16px);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.22));
+      background: var(--popup-bg, linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(17, 24, 39, 0.97)));
+      background-image: radial-gradient(circle at top left, color-mix(in srgb, var(--ndma-blue) 20%, transparent), transparent 36%);
+      box-shadow: var(--popup-shadow, 0 20px 44px rgba(2, 6, 23, 0.34));
       backdrop-filter: blur(12px);
       overflow: hidden;
     }
@@ -1108,14 +1334,14 @@ function ensureTourStyles() {
     .ncop-tour-panel-title {
       font-size: 16px;
       font-weight: 800;
-      color: #f8fafc;
+      color: var(--popup-text, #f8fafc);
       margin-bottom: 4px;
     }
 
     .ncop-tour-panel-subtitle {
       font-size: 12px;
       line-height: 1.45;
-      color: #cbd5e1;
+      color: var(--popup-text-muted, #cbd5e1);
       margin-bottom: 12px;
     }
 
@@ -1137,14 +1363,14 @@ function ensureTourStyles() {
     }
 
     .ncop-tour-start {
-      color: #fff;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: var(--white, #fff);
+      background: linear-gradient(135deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
     }
 
     .ncop-tour-close-panel {
-      color: #e2e8f0;
-      background: rgba(30, 41, 59, 0.88);
-      border: 1px solid rgba(148, 163, 184, 0.18);
+      color: var(--popup-text, #e2e8f0);
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 10%, transparent);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.18));
     }
 
     .ncop-tour-start:hover,
@@ -1172,11 +1398,11 @@ function ensureTourStyles() {
     .gcop-tour-highlight {
       position: fixed;
       border-radius: 16px;
-      border: 2px solid rgba(56, 189, 248, 0.95);
+      border: 2px solid var(--ndma-blue);
       box-shadow:
         0 0 0 9999px rgba(2, 6, 23, 0.14),
-        0 0 0 8px rgba(56, 189, 248, 0.14),
-        0 10px 30px rgba(14, 165, 233, 0.22);
+        0 0 0 8px color-mix(in srgb, var(--ndma-blue) 16%, transparent),
+        0 10px 30px color-mix(in srgb, var(--ndma-blue) 24%, transparent);
       transition:
         top ${TOUR_CONFIG.animationDuration}ms ease,
         left ${TOUR_CONFIG.animationDuration}ms ease,
@@ -1202,13 +1428,22 @@ function ensureTourStyles() {
         transform ${TOUR_CONFIG.animationDuration}ms ease,
         top ${TOUR_CONFIG.animationDuration}ms ease,
         left ${TOUR_CONFIG.animationDuration}ms ease;
-      color: #e2e8f0;
-      border-radius: 18px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
+      /* Themed, not slate-hardcoded: the tour used to be the one surface that stayed
+         dark navy under every NCOP theme, including the two light ones, where it read
+         as a foreign window dropped on the map. Popup tokens are the right family -
+         this floats over the map exactly as a popup does - and every theme defines
+         them, so the step card follows NCOP Day, NCOP Night and all twelve Theme
+         Studio themes with no per-theme rule. */
+      color: var(--popup-text, #e2e8f0);
+      border-radius: var(--ncop-ts-radius, 18px);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.22));
       background:
-        linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(17, 24, 39, 0.98)),
-        radial-gradient(circle at top left, rgba(14, 165, 233, 0.18), transparent 38%);
-      box-shadow: 0 24px 60px rgba(2, 6, 23, 0.42);
+        var(--popup-bg, linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(17, 24, 39, 0.98)));
+      background-image:
+        radial-gradient(circle at top left, color-mix(in srgb, var(--ndma-blue) 18%, transparent), transparent 38%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: var(--popup-shadow, 0 24px 60px rgba(2, 6, 23, 0.42));
       overflow: hidden;
     }
 
@@ -1229,7 +1464,7 @@ function ensureTourStyles() {
       margin: 0;
       font-size: 18px;
       line-height: 1.2;
-      color: #f8fafc;
+      color: var(--popup-text, #f8fafc);
     }
 
     .gcop-tour-close {
@@ -1237,8 +1472,8 @@ function ensureTourStyles() {
       height: 32px;
       border: none;
       border-radius: 999px;
-      background: rgba(30, 41, 59, 0.9);
-      color: #e2e8f0;
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 12%, transparent);
+      color: var(--popup-text, #e2e8f0);
       cursor: pointer;
       font-size: 20px;
       line-height: 1;
@@ -1249,7 +1484,7 @@ function ensureTourStyles() {
       padding: 0 16px 14px;
       font-size: 13px;
       line-height: 1.6;
-      color: #cbd5e1;
+      color: var(--popup-text-muted, #cbd5e1);
     }
 
     .gcop-tour-tooltip-content p {
@@ -1264,7 +1499,7 @@ function ensureTourStyles() {
       margin-bottom: 12px;
       font-size: 11px;
       font-weight: 700;
-      color: #94a3b8;
+      color: var(--popup-text-muted, #94a3b8);
     }
 
     .gcop-tour-progress-bar {
@@ -1273,13 +1508,13 @@ function ensureTourStyles() {
       margin-top: 6px;
       border-radius: 999px;
       overflow: hidden;
-      background: rgba(51, 65, 85, 0.9);
+      background: color-mix(in srgb, var(--popup-text, #fff) 14%, transparent);
     }
 
     .gcop-tour-progress-fill {
       height: 100%;
       border-radius: inherit;
-      background: linear-gradient(90deg, #38bdf8, #2563eb);
+      background: linear-gradient(90deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
       transition: width ${TOUR_CONFIG.animationDuration}ms ease;
     }
 
@@ -1296,14 +1531,14 @@ function ensureTourStyles() {
       cursor: pointer;
       font-size: 12px;
       font-weight: 700;
-      color: #fff;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: var(--white, #fff);
+      background: linear-gradient(135deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
     }
 
     .gcop-tour-btn.gcop-tour-prev {
-      color: #e2e8f0;
-      background: rgba(30, 41, 59, 0.92);
-      border: 1px solid rgba(148, 163, 184, 0.18);
+      color: var(--popup-text, #e2e8f0);
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 10%, transparent);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.18));
     }
 
     .gcop-tour-arrow {
@@ -1319,8 +1554,8 @@ function ensureTourStyles() {
         transform ${TOUR_CONFIG.animationDuration}ms ease;
       border-left: ${TOUR_CONFIG.arrowSize}px solid transparent;
       border-right: ${TOUR_CONFIG.arrowSize}px solid transparent;
-      border-bottom: ${TOUR_CONFIG.arrowSize * 1.5}px solid #38bdf8;
-      filter: drop-shadow(0 6px 10px rgba(14, 165, 233, 0.3));
+      border-bottom: ${TOUR_CONFIG.arrowSize * 1.5}px solid var(--ndma-blue);
+      filter: drop-shadow(0 6px 10px color-mix(in srgb, var(--ndma-blue) 32%, transparent));
       pointer-events: none;
     }
 

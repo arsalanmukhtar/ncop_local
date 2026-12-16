@@ -309,3 +309,266 @@ html[data-ncop-theme] :is(#toggle-social-btn, #fetch-regular-btn).active {
     color: #fff !important;
     box-shadow: 0 0 10px color-mix(in srgb, var(--ndma-blue) 40%, transparent) !important;
 }
+
+/* =====================================================================================
+   3. LOCATION SEARCH — one treatment per theme
+   -------------------------------------------------------------------------------------
+   Section 1 makes the search field READABLE in every theme by routing it through the
+   popup tokens. That is correctness, not character: twelve themes with twelve different
+   personalities all got the same underlined input. Each theme now styles the field the
+   way it styles everything else it owns, so the search box belongs to the theme it is in.
+   The two NCOP base themes get one each as well, since they are themes too.
+
+   Specificity: these come after section 2, at equal or greater weight, so they win inside
+   a theme and change nothing outside one. The field's geometry (32 px row, the icon's
+   absolute position) stays in _controls.css - only its SKIN is set here.
+   ===================================================================================== */
+
+/* ---- NCOP Day (the dark base): a lit blue rule under the field ---- */
+html:not([data-ncop-theme]):not([data-theme="night"]) #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    border-bottom: 1px solid color-mix(in srgb, var(--ndma-blue) 35%, transparent) !important;
+}
+html:not([data-ncop-theme]):not([data-theme="night"]) #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-bottom-color: var(--ndma-blue) !important;
+    box-shadow: inset 0 -2px 0 var(--ndma-blue), 0 4px 16px -10px var(--ndma-blue) !important;
+}
+
+/* ---- NCOP Night (the light base): a quiet inset field, no glow ---- */
+html:not([data-ncop-theme])[data-theme="night"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: rgba(15, 23, 42, 0.04) !important;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.14) !important;
+}
+html:not([data-ncop-theme])[data-theme="night"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    background: rgba(15, 23, 42, 0.06) !important;
+    border-bottom-color: var(--ndma-blue) !important;
+    box-shadow: inset 0 -2px 0 var(--ndma-blue) !important;
+}
+
+/* ---- Indus Command: sonar — a faint range grid behind the text, beacon on focus ---- */
+html[data-ncop-theme="indus"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background-image: repeating-linear-gradient(90deg, transparent 0 17px, color-mix(in srgb, var(--ndma-blue) 9%, transparent) 17px 18px) !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--ndma-blue) 40%, transparent) !important;
+    letter-spacing: 0.01em;
+}
+
+/* ---- Monsoon Glass: water — a pill that fills as it is used ---- */
+html[data-ncop-theme="monsoon"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    margin: 6px 7px 4px !important;
+    width: calc(100% - 14px) !important;
+    padding-left: 28px !important;
+    border: 1px solid color-mix(in srgb, var(--ndma-blue) 30%, transparent) !important;
+    border-radius: 999px !important;
+    background: color-mix(in srgb, var(--ndma-blue) 8%, transparent) !important;
+}
+html[data-ncop-theme="monsoon"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    background: color-mix(in srgb, var(--ndma-blue) 16%, transparent) !important;
+    border-color: var(--ndma-blue) !important;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ndma-blue) 18%, transparent) !important;
+}
+html[data-ncop-theme="monsoon"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 22px !important; left: 17px !important; }
+
+/* ---- Karakoram Ice: frost — a bright top edge and an ice-blue rule ---- */
+html[data-ncop-theme="karakoram"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), transparent 70%) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+    border-bottom: 1px solid rgba(227, 242, 255, 0.38) !important;
+}
+html[data-ncop-theme="karakoram"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-bottom-color: #e3f2ff !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -2px 0 #e3f2ff !important;
+}
+
+/* ---- Graphite: hairlines only — nothing but a rule, white when focused ---- */
+html[data-ncop-theme="graphite"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: transparent !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+html[data-ncop-theme="graphite"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-bottom-color: #fafafa !important;
+    box-shadow: none !important;
+}
+html[data-ncop-theme="graphite"] #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder { opacity: 0.55 !important; }
+
+/* ---- Control Room: console — a sunken flat field with a capitalised label ---- */
+html[data-ncop-theme="control"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: #24282c !important;
+    border: 0 !important;
+    border-left: 3px solid var(--ndma-blue) !important;
+    border-radius: 2px !important;
+    margin: 5px 6px 3px !important;
+    width: calc(100% - 12px) !important;
+    font-size: 11.5px !important;
+    letter-spacing: 0.04em;
+}
+html[data-ncop-theme="control"] #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder { text-transform: uppercase; letter-spacing: 0.08em; font-size: 10.5px !important; }
+html[data-ncop-theme="control"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus { background: #2b3034 !important; box-shadow: none !important; }
+html[data-ncop-theme="control"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 21px !important; left: 14px !important; }
+
+/* ---- Aurora Nocturne: gradient edge — violet-to-cyan under the field ---- */
+html[data-ncop-theme="aurora"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    border-bottom: 2px solid transparent !important;
+    background: linear-gradient(rgba(16, 16, 44, 0) 0 0) padding-box,
+                linear-gradient(90deg, #8b9cff, #4fd1ff) border-box !important;
+}
+html[data-ncop-theme="aurora"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    box-shadow: 0 6px 18px -12px #4fd1ff !important;
+}
+
+/* ---- Margalla Day: an elevated white pill with a green focus ring ---- */
+html[data-ncop-theme="margalla"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    margin: 6px 7px 4px !important;
+    width: calc(100% - 14px) !important;
+    padding-left: 28px !important;
+    background: #ffffff !important;
+    border: 1px solid rgba(16, 32, 26, 0.12) !important;
+    border-radius: 999px !important;
+    box-shadow: 0 1px 3px rgba(16, 32, 26, 0.08) !important;
+}
+html[data-ncop-theme="margalla"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-color: #0b7a3e !important;
+    box-shadow: 0 0 0 3px rgba(11, 122, 62, 0.18) !important;
+}
+html[data-ncop-theme="margalla"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 22px !important; left: 17px !important; fill: #0b7a3e !important; }
+
+/* ---- Briefing Paper: print — a ruled line and a serif placeholder ---- */
+html[data-ncop-theme="paper"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: transparent !important;
+    border-bottom: 1px solid rgba(28, 35, 51, 0.22) !important;
+    border-radius: 0 !important;
+}
+html[data-ncop-theme="paper"] #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder {
+    font-family: "Source Serif 4", Georgia, serif !important;
+    font-style: italic;
+}
+html[data-ncop-theme="paper"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-bottom: 2px solid #1f3a68 !important;
+    box-shadow: none !important;
+}
+
+/* ---- Forest Canopy: organic — a round field with moss light ---- */
+html[data-ncop-theme="forest"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    margin: 6px 7px 4px !important;
+    width: calc(100% - 14px) !important;
+    padding-left: 28px !important;
+    border: 1px solid rgba(92, 207, 154, 0.3) !important;
+    border-radius: 999px !important;
+    background: rgba(92, 207, 154, 0.08) !important;
+}
+html[data-ncop-theme="forest"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-color: #5ccf9a !important;
+    box-shadow: 0 0 0 3px rgba(92, 207, 154, 0.2), 0 0 14px rgba(92, 207, 154, 0.16) !important;
+}
+html[data-ncop-theme="forest"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 22px !important; left: 17px !important; }
+
+/* ---- Tactical Ops: brackets — monospace capitals in a square field ---- */
+html[data-ncop-theme="military"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    font-family: "Share Tech Mono", ui-monospace, monospace !important;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    background: rgba(200, 185, 138, 0.07) !important;
+    border: 1px solid rgba(200, 185, 138, 0.22) !important;
+    border-radius: 1px !important;
+    margin: 5px 6px 3px !important;
+    width: calc(100% - 12px) !important;
+}
+html[data-ncop-theme="military"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    background:
+        var(--tac-br, linear-gradient(#c8b98a, #c8b98a)) top left / 9px 2px no-repeat,
+        var(--tac-br, linear-gradient(#c8b98a, #c8b98a)) top left / 2px 9px no-repeat,
+        var(--tac-br, linear-gradient(#c8b98a, #c8b98a)) bottom right / 9px 2px no-repeat,
+        var(--tac-br, linear-gradient(#c8b98a, #c8b98a)) bottom right / 2px 9px no-repeat,
+        rgba(200, 185, 138, 0.12) !important;
+    border-color: rgba(200, 185, 138, 0.4) !important;
+    box-shadow: none !important;
+}
+html[data-ncop-theme="military"] #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder { letter-spacing: 0.1em; font-size: 10.5px !important; }
+html[data-ncop-theme="military"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 21px !important; left: 14px !important; fill: #c8b98a !important; }
+
+/* ---- Neon Grid: neon — cyan edge, magenta glow as you type ---- */
+html[data-ncop-theme="cyber"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    background: rgba(0, 229, 255, 0.05) !important;
+    border: 1px solid rgba(0, 229, 255, 0.3) !important;
+    border-radius: 4px !important;
+    margin: 5px 6px 3px !important;
+    width: calc(100% - 12px) !important;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-size: 11.5px !important;
+}
+html[data-ncop-theme="cyber"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-color: #00e5ff !important;
+    box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.35), 0 0 16px rgba(255, 43, 214, 0.3) !important;
+}
+html[data-ncop-theme="cyber"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { top: 21px !important; left: 14px !important; fill: #00e5ff !important; }
+
+/* ---- Retro Terminal: a prompt, a dashed frame, and the terminal face ---- */
+html[data-ncop-theme="retro"] #geocoderPanel .mapboxgl-ctrl-geocoder--input {
+    font-family: "VT323", ui-monospace, monospace !important;
+    font-size: 17px !important;
+    background: transparent !important;
+    border: 1px dashed rgba(217, 197, 143, 0.45) !important;
+    border-radius: 3px !important;
+    margin: 5px 6px 3px !important;
+    width: calc(100% - 12px) !important;
+    padding-left: 26px !important;
+}
+html[data-ncop-theme="retro"] #geocoderPanel .mapboxgl-ctrl-geocoder--input:focus {
+    border-style: solid !important;
+    border-color: #d9c58f !important;
+    box-shadow: none !important;
+}
+html[data-ncop-theme="retro"] #geocoderPanel .mapboxgl-ctrl-geocoder--input::placeholder { font-family: "VT323", ui-monospace, monospace !important; }
+/* The search glyph becomes the prompt character. */
+html[data-ncop-theme="retro"] #geocoderPanel .mapboxgl-ctrl-geocoder--icon-search { display: none !important; }
+html[data-ncop-theme="retro"] #geocoderPanel .mapboxgl-ctrl-geocoder::before {
+    content: ">";
+    position: absolute;
+    top: 16px;
+    left: 13px;
+    transform: translateY(-50%);
+    font-family: "VT323", ui-monospace, monospace;
+    font-size: 17px;
+    color: #d9c58f;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* =====================================================================================
+   4. GUIDED TOUR CARD — the same themes, on the step card
+   -------------------------------------------------------------------------------------
+   The tour card now reads its colours from the popup tokens (see ensureTourStyles() in
+   nav-controls.js), so it already follows every theme. These add the EDGE each theme uses
+   elsewhere, so a step card looks like it came from the same system as the panel behind it.
+   ===================================================================================== */
+html[data-ncop-theme="graphite"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 2px !important; }
+html[data-ncop-theme="control"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 3px !important; }
+html[data-ncop-theme="control"] .gcop-tour-tooltip-header h3 { text-transform: uppercase; letter-spacing: 0.05em; font-size: 15px !important; }
+html[data-ncop-theme="military"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 1px !important; border-color: rgba(200, 185, 138, 0.3) !important; }
+html[data-ncop-theme="military"] .gcop-tour-tooltip-header h3 { font-family: "Share Tech Mono", ui-monospace, monospace !important; text-transform: uppercase; letter-spacing: 0.06em; }
+html[data-ncop-theme="paper"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 2px !important; }
+html[data-ncop-theme="paper"] .gcop-tour-tooltip-header h3 { font-family: "Source Serif 4", Georgia, serif !important; }
+html[data-ncop-theme="retro"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-style: dashed !important; border-radius: 4px !important; }
+html[data-ncop-theme="retro"] .gcop-tour-tooltip-header h3 { font-family: "VT323", ui-monospace, monospace !important; font-size: 21px !important; }
+html[data-ncop-theme="cyber"] .gcop-tour-tooltip { box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.3), 0 24px 60px rgba(2, 6, 23, 0.5) !important; }
+html[data-ncop-theme="cyber"] .gcop-tour-tooltip-header h3 { text-transform: uppercase; letter-spacing: 0.05em; text-shadow: 0 0 8px rgba(0, 229, 255, 0.5); }
+html[data-ncop-theme="forest"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 18px !important; }
+html[data-ncop-theme="monsoon"] :is(.gcop-tour-tooltip, .ncop-tour-panel) { border-radius: 20px !important; }
+
+/* =====================================================================================
+   5. OPERATOR PANEL — the signature each theme already uses on its cards
+   ===================================================================================== */
+html[data-ncop-theme="graphite"] .user-panel { border-radius: 2px; }
+html[data-ncop-theme="graphite"] :is(.user-panel .up-grid, .user-panel .up-layers li, .user-panel .up-view) { border-radius: 0; }
+html[data-ncop-theme="control"] .user-panel { border-radius: 3px; }
+html[data-ncop-theme="control"] .user-panel .up-h { letter-spacing: 0.08em; }
+html[data-ncop-theme="military"] .user-panel { border-radius: 1px; border-color: rgba(200, 185, 138, 0.3); }
+html[data-ncop-theme="military"] :is(.user-panel .up-name, .user-panel .up-h) { font-family: "Share Tech Mono", ui-monospace, monospace !important; text-transform: uppercase; }
+html[data-ncop-theme="paper"] .user-panel { border-radius: 2px; }
+html[data-ncop-theme="paper"] .user-panel .up-name { font-family: "Source Serif 4", Georgia, serif !important; }
+html[data-ncop-theme="retro"] .user-panel { border-style: dashed; border-radius: 4px; }
+html[data-ncop-theme="retro"] :is(.user-panel .up-name, .user-panel .up-view) { font-family: "VT323", ui-monospace, monospace !important; font-size: 15px; }
+html[data-ncop-theme="cyber"] .user-panel { box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.28), 0 18px 46px rgba(2, 6, 23, 0.5); }
+html[data-ncop-theme="forest"] .user-panel { border-radius: 18px; }
+html[data-ncop-theme="forest"] .user-panel .up-layers li { border-radius: 12px; }
+html[data-ncop-theme="monsoon"] .user-panel { border-radius: 20px; }
+html[data-ncop-theme="monsoon"] .user-panel .up-chip { border-radius: 999px; }

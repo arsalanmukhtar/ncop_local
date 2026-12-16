@@ -1,0 +1,221 @@
+/* =============================================================================
+   Operator panel (#userPanel) — the rail's user button
+   -----------------------------------------------------------------------------
+   Was a black box with a white border and a Logout link, written in utility
+   classes: it ignored every NCOP theme and said nothing an operator needed.
+   It is now a small dashboard of the state the app already holds — who is
+   signed in, the theme, basemap and projection, the active layers, where the
+   map is looking, and which tools are switched on.
+
+   EVERY colour here is a theme token, so the panel follows NCOP Day, NCOP Night
+   and all twelve Theme Studio themes without a per-theme rule. Popup tokens are
+   used rather than panel ones because this floats over the map like a popup and
+   those are the ones every theme defines for that case. Signature touches per
+   theme live in _theme-skins.css, next to the other per-theme work.
+
+   The hidden state is restated here: dashboard.js stamps `.right-rail-panel`
+   only once the rail is built, and until then this panel would otherwise be
+   visible on top of the map.
+   ============================================================================= */
+.user-panel {
+    position: fixed;
+    top: 3rem;
+    right: 0.5rem;
+    z-index: 40;
+    width: 274px;
+    max-width: calc(100vw - 72px);
+    padding: 11px 11px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-family: 'Inter', sans-serif;
+    background: var(--popup-bg, var(--secondary-bg));
+    color: var(--popup-text, var(--text-primary));
+    border: 1px solid var(--border-light);
+    border-radius: var(--popup-radius, var(--ncop-ts-radius, 12px));
+    box-shadow: var(--popup-shadow, 0 10px 34px rgba(0, 0, 0, 0.32));
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    /* Hidden until the rail stamps .right-rail-panel (see file header). */
+    opacity: 0;
+    transform: translateX(20px);
+    pointer-events: none;
+    visibility: hidden;
+}
+
+/* ---------------------------------------------------------------- identity */
+.user-panel .up-id { display: flex; align-items: center; gap: 9px; }
+.user-panel .up-avatar {
+    flex: 0 0 auto;
+    width: 32px; height: 32px;
+    display: grid; place-items: center;
+    border-radius: 9px;
+    font-size: 14px; font-weight: 700; line-height: 1;
+    color: var(--white, #fff);
+    background: linear-gradient(135deg, var(--ndma-blue), color-mix(in srgb, var(--ncop-ts-accent2, var(--ndma-blue)) 70%, var(--ndma-blue)));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ndma-blue) 40%, transparent);
+}
+.user-panel .up-who { min-width: 0; flex: 1 1 auto; }
+.user-panel .up-name {
+    margin: 0; font-size: 12.5px; font-weight: 650; line-height: 1.25;
+    color: var(--popup-text, var(--text-primary));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.user-panel .up-sub {
+    margin: 0; font-size: 10px; line-height: 1.3;
+    color: var(--popup-text-muted, var(--text-muted));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.user-panel .up-live {
+    flex: 0 0 auto;
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 9px; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--popup-text-muted, var(--text-muted));
+}
+.user-panel .up-live i {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--ncop-ts-accent2, #22c55e);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ncop-ts-accent2, #22c55e) 22%, transparent);
+}
+
+/* ------------------------------------------------------------- facts grid */
+.user-panel .up-grid {
+    margin: 0;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+    border: 1px solid color-mix(in srgb, var(--popup-text, #fff) 10%, transparent);
+    border-radius: 8px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--popup-text, #fff) 10%, transparent);
+}
+.user-panel .up-grid > div {
+    padding: 5px 7px;
+    background: color-mix(in srgb, var(--popup-text, #fff) 4%, transparent);
+}
+.user-panel .up-grid dt {
+    font-size: 9px; letter-spacing: 0.03em; text-transform: uppercase;
+    color: var(--popup-text-muted, var(--text-muted));
+}
+.user-panel .up-grid dd {
+    margin: 0; font-size: 11px; font-weight: 600; line-height: 1.35;
+    color: var(--popup-text, var(--text-primary));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------- sections */
+.user-panel .up-sec { display: grid; gap: 5px; }
+.user-panel .up-h {
+    margin: 0;
+    display: flex; align-items: center; gap: 5px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--popup-text-muted, var(--text-muted));
+}
+.user-panel .up-h svg { width: 11px; height: 11px; stroke-width: 2.2; }
+.user-panel .up-count {
+    margin-left: auto;
+    min-width: 17px; padding: 0 5px;
+    border-radius: 999px;
+    font-size: 9.5px; font-weight: 700; text-align: center;
+    color: var(--white, #fff);
+    background: var(--ndma-blue);
+}
+
+/* ----------------------------------------------------------- active layers */
+/* Scrolls rather than grows: a busy shift can have a dozen layers on, and the panel
+   must not run off the bottom of the screen. The list is the only scrolling part, so
+   the identity, the facts and Sign out stay where they are whatever is loaded. */
+.user-panel .up-layers {
+    margin: 0; padding: 0; list-style: none;
+    display: grid; gap: 3px;
+    max-height: 164px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--popup-text, #fff) 26%, transparent) transparent;
+    /* A hint that there is more below, which a thin scrollbar alone does not give. */
+    mask-image: linear-gradient(180deg, #000 calc(100% - 12px), transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 12px), transparent 100%);
+}
+/* No fade when everything already fits: the list is not scrollable, so a faded last
+   row would suggest hidden content that does not exist. */
+.user-panel .up-layers:not(.up-scrolls) { mask-image: none; -webkit-mask-image: none; }
+.user-panel .up-layers::-webkit-scrollbar { width: 6px; }
+.user-panel .up-layers::-webkit-scrollbar-track { background: transparent; }
+.user-panel .up-layers::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--popup-text, #fff) 24%, transparent);
+}
+.user-panel .up-layers::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--ndma-blue) 60%, transparent); }
+.user-panel .up-layers li {
+    display: flex; align-items: baseline; gap: 6px;
+    padding: 4px 7px;
+    border-radius: 7px;
+    font-size: 10.5px; line-height: 1.3;
+    color: var(--popup-text, var(--text-primary));
+    background: color-mix(in srgb, var(--popup-text, #fff) 5%, transparent);
+    border-left: 2px solid var(--ndma-blue);
+}
+/* The three kinds of layer read differently because they behave differently: the
+   boundaries are always on, a catalogue layer was switched on by hand, and the
+   temporal one is being driven by the time slider. */
+.user-panel .up-layers li.up-boundary { border-left-color: color-mix(in srgb, var(--popup-text, #fff) 38%, transparent); }
+.user-panel .up-layers li.up-temporal { border-left-color: var(--ncop-ts-accent2, var(--ndma-blue)); }
+.user-panel .up-layers li b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-panel .up-layers li small {
+    margin-left: auto; flex: 0 0 auto;
+    font-size: 9px; color: var(--popup-text-muted, var(--text-muted));
+}
+.user-panel .up-empty {
+    padding: 5px 7px;
+    border-radius: 7px;
+    border: 1px dashed color-mix(in srgb, var(--popup-text, #fff) 16%, transparent);
+    font-size: 10px; color: var(--popup-text-muted, var(--text-muted));
+}
+
+/* -------------------------------------------------------------- map view */
+.user-panel .up-view {
+    margin: 0;
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--popup-text, #fff) 5%, transparent);
+    font-size: 10.5px; line-height: 1.4;
+    color: var(--popup-text, var(--text-primary));
+    font-variant-numeric: tabular-nums;
+}
+.user-panel .up-view span { color: var(--popup-text-muted, var(--text-muted)); }
+
+/* ------------------------------------------------------------ what is on */
+.user-panel .up-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.user-panel .up-chip {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 9.5px; font-weight: 600; line-height: 1.5;
+    color: var(--popup-text, var(--text-primary));
+    background: color-mix(in srgb, var(--ndma-blue) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ndma-blue) 45%, transparent);
+}
+
+/* ---------------------------------------------------------------- sign out */
+/* The one colour here that is NOT a theme token. Sign-out is a semantic red in
+   every theme - there is no --danger token in NCOP, and a themed accent on a
+   destructive action would read as just another button. */
+.user-panel .up-logout {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11.5px; font-weight: 600;
+    text-decoration: none;
+    color: #fff;
+    background: rgba(220, 38, 38, 0.82);
+    border: 1px solid rgba(220, 38, 38, 0.9);
+    transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.user-panel .up-logout:hover {
+    background: #dc2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.22);
+}
+.user-panel .up-logout svg { width: 13px; height: 13px; }
+
+/* Narrow screens: the facts grid becomes one column rather than truncating. */
+@media (max-width: 480px) {
+    .user-panel .up-grid { grid-template-columns: 1fr; }
+}
