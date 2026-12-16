@@ -2016,6 +2016,12 @@ function _radarNarrative(report) {
   const multiday = (report.total_mm_multiday != null && report.window_hours > 24)
     ? ` Over the preceding ${report.window_hours} hours, cumulative rainfall reached ${report.total_mm_multiday} mm nationally.`
     : "";
+  // PMD's report unreachable: the backend serves NASA IMERG satellite rainfall averaged over each
+  // district instead (report.fallback). Say so, and do not call it a gauge record.
+  if (report.fallback) {
+    const period = report.period_utc ? ` (${report.period_utc})` : "";
+    return `PMD's daily rainfall report could not be reached, so this chapter uses NASA's IMERG satellite rainfall estimate averaged over each district${period}. ${corridor}${districtLine}${dry}${multiday} These are satellite estimates, not rain-gauge readings: they can miss short local showers and smooth out mountain totals. Check PMD's report as soon as it is available.`;
+  }
   return `${corridor}${districtLine}${dry}${trace}${multiday} Satellite infrared imagery is shown for visual assessment of cloud cover and storm organization only — the station network, cross-checked against live observations, is the authoritative rainfall record.`;
 }
 
@@ -2073,7 +2079,9 @@ function _assessmentNarrative(report) {
   const strongestWind = (report.wind || []).slice().sort((a, b) => (b.wind_kt || 0) - (a.wind_kt || 0))[0];
   const floodAlert = report.water_level && report.water_level.normal === false;
   const bits = [
-    `National operational assessment: ${report.total_mm} mm logged cumulatively across reporting stations in the past 24 hours.`,
+    report.fallback
+      ? `National operational assessment (satellite estimate — PMD's report unavailable): ${wet.length ? `rain in ${wet.length} province${wet.length === 1 ? "" : "s"}` : "no measurable rain"} over the past 24 hours, from NASA IMERG averaged over each district.`
+      : `National operational assessment: ${report.total_mm} mm logged cumulatively across reporting stations in the past 24 hours.`,
   ];
   if (wet.length) bits.push(`Heaviest activity centered on ${wet.slice(0, 2).map((p) => p.name).join(" and ")}.`);
   const topDistricts = _topDistrictsAcrossProvinces(report);

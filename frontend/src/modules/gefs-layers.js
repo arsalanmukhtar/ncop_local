@@ -82,6 +82,11 @@ export function generateGefsLoader(variable) {
     }
     const list = data.frames || [];
     const showAt = pickLabelIndices(list.length);
+    // An old run is still served - a stale outlook beats a blank layer - but every day it shows
+    // carries the extra lead, and the slider must say so rather than let the run id carry it.
+    const staleNote = data.run_stale && data.extra_lead_days
+      ? ` · run is ${Math.round((data.run_age_hours || 0) / 24)} days old, so this frame carries ${data.extra_lead_days} extra days of lead`
+      : "";
     const frames = list.map((f, i) => {
       const id = gefsLayerId(variable, data.run, f.day);
       return {
@@ -91,7 +96,7 @@ export function generateGefsLoader(variable) {
           paint: { "raster-opacity": i === 0 ? FRAME_OPACITY : 0, "raster-fade-duration": 250, "raster-resampling": "linear" },
         }],
         date: showAt === null || showAt.has(i) ? (shortDate(f.valid_start) || `D${f.day}`) : "",
-        dateFull: `Day ${i + 1} · ${dayLabel(f.valid_start)}${f.resolution_deg ? ` · ${f.resolution_deg}°` : ""}${f.extended ? " · extended range" : ""} (run ${String(data.run).slice(0, 8)})`,
+        dateFull: `Day ${i + 1} · ${dayLabel(f.valid_start)}${f.resolution_deg ? ` · ${f.resolution_deg}°` : ""}${f.extended ? " · extended range" : ""} (run ${String(data.run).slice(0, 8)})${staleNote}`,
         gefsDay: f.day,          // run day: keys the click popup and the district table
         gefsRun: data.run,
       };

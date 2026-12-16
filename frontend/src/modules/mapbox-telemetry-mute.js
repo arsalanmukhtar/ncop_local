@@ -92,9 +92,29 @@ function _cleanCorruptedDataUrl(url) {
       const cleaned = _cleanCorruptedDataUrl(resource);
       if (cleaned) return originalFetch(cleaned, init);
     }
+    // GeoServer GeoWebCache vector tiles: GeoServer answers an EMPTY tile (no feature inside,
+    // e.g. sea / across the border but within the layer's extent) with 400 "Problem communicating
+    // with GeoServer" or 404, which Mapbox reports as a "Map error" per tile. Hand Mapbox an empty
+    // tile instead — exactly what that answer means. Tiles with data are untouched.
+    if (_isGwcVectorTile(resource)) {
+      return originalFetch(resource, init).then((r) =>
+        r.status === 400 || r.status === 404
+          ? new Response(null, { status: 204, statusText: "No Content (empty GeoServer tile)" })
+          : r);
+    }
     return originalFetch(resource, init);
   };
 })();
+
+/** True for GeoServer GeoWebCache TMS vector-tile requests (…/geoserver/gwc/service/tms/…pbf). */
+function _isGwcVectorTile(resource) {
+  try {
+    const url = typeof resource === "string" ? resource : resource instanceof URL ? resource.href : resource instanceof Request ? resource.url : "";
+    return url.indexOf("/geoserver/gwc/service/tms/") !== -1 && /\.pbf(\?|$)/.test(url);
+  } catch (_) {
+    return false;
+  }
+}
 
 (function installXhrPatch() {
   if (typeof XMLHttpRequest === "undefined") return;
@@ -180,6 +200,57 @@ function _cleanCorruptedDataUrl(url) {
       event.preventDefault();
     }
   }, true);
+})();
+
+(function suppressMapboxStyleNoise() {
+  // Both of these are emitted by Mapbox GL about MAPBOX'S OWN published styles and tiles. There is
+  // nothing in NCOP to fix and no setting to turn them off, and they repeat per tile, which buries
+  // the lines an operator actually needs to see.
+  //
+  //   a) "The `light` root property is deprecated, prefer using `lights` with `flat` light type"
+  //      - streets-v12 and navigation-night-v1 still declare the legacy `light` root in their own
+  //        style JSON. Mapbox warns about its own file.
+  //
+  //   b) "Failed to evaluate expression ... ["get","layer"] evaluated to null but was expected to
+  //      be of type number" - a filter in Mapbox's street style tests `layer` on motorway-bridge
+  //      features, and some vector tiles carry that attribute as null. Mapbox's filter against
+  //      Mapbox's tiles.
+  //
+  // Matched on their exact text so anything else, including a real NCOP style error, still prints.
+  if (typeof console === "undefined") return;
+  if (console.__mapboxStyleNoiseMuted) return;
+  console.__mapboxStyleNoiseMuted = true;
+  const MUTED = [
+    "The `light` root property is deprecated",
+    "The 'light' root property is deprecated",
+    'Failed to evaluate expression',
+  ];
+  const isMuted = (args) => {
+    const first = args && args.length > 0 ? args[0] : "";
+    if (typeof first !== "string") return false;
+    if (first.indexOf("Failed to evaluate expression") !== -1) {
+      // Only the known-benign ones, both from a BASEMAP STYLE's own filters, not from any
+      // layer NCOP adds:
+      //   ["get","layer"]       - Mapbox's own layer filter seeing a null.
+      //   ["get","ref_length"]  - the US road-shield layers (us-interstate / us-highway /
+      //     us-state) of a Mapbox Streets style, which coerce ref_length to a number. Outside
+      //     the United States that field is null on almost every road, so the filter throws on
+      //     every tile of Pakistan. The shields are not drawn here either way.
+      for (const field of ['layer', 'ref_length']) {
+        if (first.indexOf(`["get","${field}"]`) !== -1 || first.indexOf(`["get", "${field}"]`) !== -1) return true;
+      }
+      return false;
+    }
+    return MUTED.some((m) => first.indexOf(m) !== -1);
+  };
+  for (const level of ["warn", "error", "log"]) {
+    if (!console[level]) continue;
+    const original = console[level].bind(console);
+    console[level] = function (...args) {
+      if (isMuted(args)) return;
+      return original(...args);
+    };
+  }
 })();
 
 (function suppressTailwindCdnWarning() {

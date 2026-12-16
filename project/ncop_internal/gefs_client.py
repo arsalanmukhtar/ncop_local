@@ -63,6 +63,11 @@ DAYS = 35
 _DAILY_SKILL_DAYS = 14                      # beyond this: extended-range guidance
 _LISTING_TTL = 1800                         # re-check for a newer run at most every 30 min
 _LOCK_STALE_SECONDS = 1800
+# A 00Z run is complete to day 35 within hours of 00Z, so the newest complete run upstream is
+# normally yesterday's or today's. Past this age the served outlook is no longer the outlook: its
+# day 1 is a day the model issued days ago, carrying that much extra lead and that much less
+# skill. It is still served - a stale outlook beats a blank layer - but it is labelled.
+_STALE_RUN_HOURS = 36
 # Lagged ensemble (accuracy phase 1). Days >= LAG_FROM_DAY blend the newest
 # run with the runs started 1..k days earlier (same valid day), weighted
 # LAG_WEIGHTS[k]. A lagged ensemble adds members at no model cost and is a
@@ -72,7 +77,12 @@ _LOCK_STALE_SECONDS = 1800
 LAG_WEIGHTS = (1.0,)                        # (1.0,) = newest run only
 LAG_FROM_DAY = 11                           # must be > _HR_DAYS (0.5 deg days only)
 PRODUCT_VERSION = 1                         # bump when the served-product recipe changes
-_KEEP_RUNS = 4                              # >= len(LAG_WEIGHTS): older runs feed the lag
+# Only the newest run is served, so only the newest is kept - plus whatever the lagged ensemble
+# needs as members. Each run is ~13 MB on disk, and a run that is no longer the newest can never
+# be served again: past days are dropped from the front, so an old run is a shorter, staler
+# outlook of the same thing. Superseded runs therefore go as soon as a newer one is published,
+# never before (see _prune: it keeps the old one until the new one is on disk).
+_KEEP_RUNS = max(1, len(LAG_WEIGHTS))
 DATA_VERSION = 2                            # bump when region/grids change: forces a rebuild
 
 # South & Southeast Asia: Iran (44 E) to the Philippines/Indonesia (141 E),
@@ -472,10 +482,66 @@ def _lock_path():
     return os.path.join(_root(), ".build.lock")
 
 
+def _pid_alive(pid):
+    """True when a process with this id still exists. NEVER signals or touches it.
+
+    os.kill(pid, 0) is the POSIX idiom and is only a test there; on Windows os.kill TERMINATES
+    the process, so this must not be used cross-platform without the branch below.
+    """
+    pid = int(pid or 0)
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return k.GetLastError() == 5               # access denied: it exists, we may not look
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return (not ok) or code.value == 259           # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_owner():
+    """The pid written in the lock file, or 0 if there is no readable one."""
+    try:
+        with open(_lock_path(), encoding="utf-8") as f:
+            return int((f.read() or "0").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _lock_dead():
+    """True when the lock on disk belongs to a build that can no longer finish.
+
+    A GEFS build lives in a thread of the web process, so it dies when that process does - and
+    this server is restarted often. Before this check a lock left by a killed build blocked every
+    retry for _LOCK_STALE_SECONDS, which is how a 30-second build ended up 13 days behind.
+    """
+    path = _lock_path()
+    if not os.path.exists(path):
+        return False
+    owner = _lock_owner()
+    if owner and owner != os.getpid() and not _pid_alive(owner):
+        return True
+    try:
+        return time.time() - os.path.getmtime(path) > _LOCK_STALE_SECONDS
+    except OSError:
+        return False
+
+
 def _acquire_lock():
     path = _lock_path()
     try:
-        if os.path.exists(path) and time.time() - os.path.getmtime(path) > _LOCK_STALE_SECONDS:
+        if _lock_dead():
             os.remove(path)  # a crashed build left it behind
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         os.write(fd, str(os.getpid()).encode())
@@ -775,14 +841,22 @@ def _prune():
     root = _root()
     current = built_runs()
     keep = set(current[-max(_KEEP_RUNS, len(LAG_WEIGHTS)):])
+    live = building()
+    if not live and _lock_dead():
+        _release_lock()                            # the lock of a build that can no longer finish
     for d in os.listdir(root):
         p = os.path.join(root, d)
         if _RUN_RE.match(d):
             # Older runs and older-layout runs go once a current run exists.
             if current and d not in keep:
                 shutil.rmtree(p, ignore_errors=True)
-        elif (d.startswith(".tmp-") or d.startswith(".old-")) and time.time() - os.path.getmtime(p) > _LOCK_STALE_SECONDS:
-            shutil.rmtree(p, ignore_errors=True)   # leftovers of crashed builds
+        elif d.startswith(".tmp-") or d.startswith(".old-"):
+            # A half-built run belongs to the build that made it, and a build holds the lock for
+            # its whole life. So when nothing holds the lock there is no such build, and anything
+            # here is the wreck of one that was killed - including this process's own, once its
+            # finally clause has released the lock. The age test stays as the belt to that brace.
+            if not live or time.time() - os.path.getmtime(p) > _LOCK_STALE_SECONDS:
+                shutil.rmtree(p, ignore_errors=True)   # leftovers of crashed builds
 
 
 def _render_version(run):
@@ -801,6 +875,12 @@ def refresh(force_check=False):
         latest = find_latest_complete_run()
         with _state_lock:
             _state["latest"] = latest
+    # Clear the wreckage of any killed build first: otherwise its lock can still be holding the
+    # door shut against the build this call is here to run.
+    try:
+        _prune()
+    except OSError:
+        logger.warning("gefs_client: prune failed", exc_info=True)
     if any(_render_version(r) != RENDER_VERSION for r in built_runs()):
         _rerender_outdated()
     latest = _state["latest"]
@@ -831,7 +911,9 @@ def _safe(fn):
 
 def building():
     t = _build_thread["t"]
-    return bool(t and t.is_alive()) or os.path.exists(_lock_path())
+    if t and t.is_alive():
+        return True
+    return os.path.exists(_lock_path()) and not _lock_dead()
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +934,15 @@ def manifest(run=None):
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def run_age_hours(m, now=None):
+    """Hours since the run's initialisation. The honest age of what is being served."""
+    try:
+        init = datetime.fromisoformat(m["init_time"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return round(((now or _now()) - init).total_seconds() / 3600, 1)
 
 
 def past_days(m, now=None):
@@ -881,6 +972,7 @@ def frames(var, build_url):
     run = m["run"]
     legacy = m.get("coordinates")
     skip = past_days(m)
+    age = run_age_hours(m)
     return {
         "run": run, "init_time": m["init_time"], "var": var, "days": m["days"] - skip, "first_day": skip + 1,
         "daily_skill_days": m["daily_skill_days"], "unit": m["colorscales"][var]["unit"],
@@ -888,6 +980,10 @@ def frames(var, build_url):
         "frames": [{**fr, "coordinates": fr.get("coordinates") or legacy, "url": build_url(f"{run}/{fr['file']}")}
                    for fr in m["frames"][var][skip:]],
         "attribution": ATTRIBUTION, "building_newer": building() or stale_layout,
+        # Day 1 of the response is day first_day of the run, so an old run is not just old - every
+        # day it serves carries skip extra days of lead. Published so the layer can say so.
+        "run_age_hours": age, "run_stale": bool(age is not None and age > _STALE_RUN_HOURS),
+        "extra_lead_days": skip,
     }
 
 
@@ -936,6 +1032,23 @@ def point_value(var, day, lat, lon):
 
 
 def health():
-    return {"built_runs": built_runs(current_only=False), "current_layout_runs": built_runs(), "building": building(),
+    runs = built_runs(current_only=False)
+    served = built_runs() or runs
+    m = _read_manifest(served[-1]) if served else None
+    owner = _lock_owner()
+    try:
+        orphans = sorted(d for d in os.listdir(_root()) if d.startswith(".tmp-") or d.startswith(".old-"))
+    except OSError:
+        orphans = []
+    return {"built_runs": runs, "current_layout_runs": built_runs(), "building": building(),
             "latest_complete_upstream": _state["latest"], "region": REGION, "data_version": DATA_VERSION,
-            "listing_age_s": round(time.time() - _state["listing_at"]) if _state["listing_at"] else None}
+            "listing_age_s": round(time.time() - _state["listing_at"]) if _state["listing_at"] else None,
+            # What is actually on the map right now, and how old it is. Without this the only way
+            # to notice a 13-day-old outlook was to read the run id off a frame label.
+            "served_run": served[-1] if served else None,
+            "served_age_hours": run_age_hours(m) if m else None,
+            "served_stale": bool(m and (run_age_hours(m) or 0) > _STALE_RUN_HOURS),
+            "upstream_is_newer": bool(_state["latest"] and served and _state["latest"] > served[-1]),
+            "keep_runs": _KEEP_RUNS, "stale_run_hours": _STALE_RUN_HOURS,
+            # A build that was killed leaves these behind; they used to pile up unnoticed.
+            "lock_owner_pid": owner or None, "lock_dead": _lock_dead(), "orphan_build_dirs": orphans}

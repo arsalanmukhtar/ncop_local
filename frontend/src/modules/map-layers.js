@@ -8,29 +8,16 @@ import {
 } from "./map-icons.js";
 import { NWFC_WEATHER_ICON_URLS } from "./nwfc-weather-icons.js";
 import { hawanamaToggleItems, hawanamaTemporalItems, registerHawanamaTemporalLoaders } from "./hawanama-layers.js";
+import { roadToggleItems } from "./road-layers.js";
 import { iwmiToggleItems, iwmiTemporalItems, registerIwmiTemporalLoaders } from "./iwmi-flood-layers.js";
 import { gefsTemporalItems, registerGefsTemporalLoaders } from "./gefs-layers.js";
+import { ewsHeatItems, ewsEcmwfItems, ewsSmogItems, ewsDroughtItems, ewsExposureItems, ewsCoastalItems, registerEwsTemporalLoaders } from "./ews-data-layers.js";
+import { WND_TYPES, createWndSource, createWndLayers, wndLegend } from "./wnd-hazards.js";
+import { boundaryTileUrl, registerBoundarySourceDef } from "./boundary-tiles.js";
 
 import {
   generateDWDSatelliteLayers,
-  generateECMWFTempLayers,
-  generateECMWFCycloneLayers,
   generateECMWFLightningLayers,
-  generatePM25Layers,
-  generatePM10Layers,
-  generateNO2Layers,
-  generateSO2Layers,
-  generateO3Layers,
-  generateCOLayers,
-  generateDustLayers,
-  generateCH4300Layers,
-  generateSUAOD550Layers,
-  generateBBAOD550Layers,
-  generateCO2_850hPaLayers,
-  generateCO2SurfaceLayers,
-  generateHCHOSurfaceLayers,
-  generateSSAOD550Layers,
-  generateUVIndexDailyMaxLayers,
   generateGDPSRelHumLayers,
   generateGDPSSpecHumLayers,
   generateGDPSAccPreciLayers,
@@ -81,13 +68,37 @@ export const baseUrl = window.baseUrl;
 const images = import.meta.glob("@assets/images/layer_thumbnails/*.webp", { eager: true });
 // Use this function name with image name to load it e.g. getImage('airports.webp')
 function getImage(filename) {
-    const match = Object.entries(images).find(([path]) => path.includes(filename));
+    // Exact file name first ("no2.webp" must not pick "ews_s5p_no2.webp"); substring kept as a fallback.
+    const match = Object.entries(images).find(([path]) => path.endsWith(`/${filename}`))
+      || Object.entries(images).find(([path]) => path.includes(filename));
     return match ? match[1].default : null;
 }
 const legend_images = import.meta.glob("@assets/images/layer_legends/*.webp", { eager: true });
 function getLegendImage(filename) {
   const match = Object.entries(legend_images).find(([path]) => path.includes(filename));
   return match ? match[1].default : null;
+}
+
+// World Natural Disasters (Live) — "All hazards" plus one item per hazard type the API publishes.
+// Markers, clustering, legend and popups live in wnd-hazards.js; data comes through the backend
+// proxy /get-wnd-hazards/ (latest events, 3-day margin, Asia / SE Asia / Middle East / nearby Europe).
+function wndMenuItems() {
+  const about = "Live hazard events from World Natural Disasters (worldnaturaldisasters.com), which gathers USGS and EMSC earthquakes, GDACS (EC/UN) alerts, NASA EONET and FIRMS, NOAA/NWS, the WMO Alert Hub (national weather services), MeteoAlarm and ReliefWeb (UN OCHA). Shows the latest events with a margin of the last 3 days, for Asia, South-East Asia, the Middle East and the parts of Europe next to Asia, plus nearby seas. Refreshed every 5 minutes. Icon and colour = what happened; ring colour = how serious (Extreme, Severe, Moderate, Minor). Close together, events group into numbered bubbles coloured by their most serious event; click one to zoom in. Click an event for its source agency, time, severity, ShakeMap shaking for earthquakes, and changes. Positions are approximate and severity for USGS, EMSC, FIRMS, EONET and ReliefWeb events is assigned by the site, not the agency. Not an official warning system: follow PMD and NDMA advisories.";
+  const list = [["all", "All hazards — Asia & neighbours"], ...WND_TYPES.map(([k, name]) => [k, name])];
+  return Object.fromEntries(list.map(([type, name]) => {
+    const key = `wnd_${type.replace(/-/g, "_")}`;
+    return [key, {
+      label: name,
+      image: getImage(`${key}.webp`),
+      type: "geojson",
+      theme: null,
+      source: createWndSource(key, type),
+      layers: createWndLayers(key),
+      popup: true,
+      dynamicLegend: wndLegend(type),
+      information: type === "all" ? about : `${name} events only. ${about}`,
+    }];
+  }));
 }
 
 function createEonetLayers(sourceId, pointColor, polygonColor, iconId) {
@@ -395,7 +406,11 @@ function validCoord(lon, lat) {
 // module-load time against a GitHub raw URL.
 const __FFD_GEOJSON__ = emptyFC();
 //Meteoblue Layers constants
-const metbluT = window.metbluT;
+// The Meteoblue key is deliberately NOT read here any more. Every Meteoblue layer below
+// now goes through NCOP's own proxy at /api/meteoblue/..., which holds the key server-side,
+// serves repeats from a disk cache keyed on the model run, and refuses a call once the
+// day's credit budget is spent. Meteoblue's API reference requires that the key not be
+// exposed publicly, and before this it was readable in devtools on every tile request.
 const model = "NEMSIN";
 const modelanomaly = "SA-ENSEMBLE";
 //export let domain = "NEMSAUTO";
@@ -403,24 +418,7 @@ const level = "2 m above gnd";
 
 // Defining the layer of temporal data
 const dwd_layers = generateDWDSatelliteLayers();
-const ecmwf_temp_layers = generateECMWFTempLayers();
-const ecmwf_cyclone_layers = generateECMWFCycloneLayers();
 const ecmwf_layers = generateECMWFLightningLayers();
-const pm25_layers = generatePM25Layers();
-const pm10_layers = generatePM10Layers();
-const no2_layers = generateNO2Layers();
-const so2_layers = generateSO2Layers();
-const o3_layers = generateO3Layers();
-const co_layers = generateCOLayers();
-const dust_layers = generateDustLayers();
-const ch4300_layers = generateCH4300Layers();
-const suaod550_layers = generateSUAOD550Layers();
-const bbaod550_layers = generateBBAOD550Layers();
-const co2_850hpa_layers = generateCO2_850hPaLayers();
-const co2_surface_layers = generateCO2SurfaceLayers();
-const hcho_surface_layers = generateHCHOSurfaceLayers();
-const ssaod550_layers = generateSSAOD550Layers();
-const uvindex_layers = generateUVIndexDailyMaxLayers();
 const gdps_relhum_layers = generateGDPSRelHumLayers();
 const gdps_spechum_layers = generateGDPSSpecHumLayers();
 const gdps_accu_precip_layers = generateGDPSAccPreciLayers();
@@ -429,17 +427,17 @@ const ocean_salinity_layers = generateOceanSalinityLayers();
 const ocean_temperature_layers = generateOceanTemperatureLayers();
 const ocean_currents_layers = generateOceanCurrentsLayers();
 const ocean_surface_height_layers = generateOceanSurfaceHeightLayers();
-const nems_layers_weeklycloudprecip = generateMeteoblueNEMSCloudPrecipLayers(model, metbluT);
-const mbx_hourly_cloudprecip = generateMBX_MeteoblueHourlyCloudPrecipLayers(model, metbluT);
-const mbx_hourly_temp       = generateMBX_MeteoblueHourlyTemperatureLayers(model, level, metbluT);
-const mbx_radar_composite   = generateMBX_MeteoblueRadarCompositeLayers(metbluT);
-const mbx_snow_hourly       = generateMBX_MeteoblueSnowfallHourlyLayers(model, metbluT);
-const mbx_cape_hourly       = generateMBX_MeteoblueCAPEHourlyLayers(model, metbluT);
-const mbx_helicity_hourly   = generateMBX_MeteoblueStormHelicityHourlyLayers(model, metbluT);
-const mbx_snow_daily        = generateMBX_MeteoblueDailySnowfallLayers(model, metbluT);
-const mbx_cape_daily        = generateMBX_MeteoblueDailyCAPELayers(model, metbluT);
-const mbx_warn_official     = generateMBX_MeteoblueOfficialWeatherWarningsLayers(metbluT);
-const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(model, metbluT);
+const nems_layers_weeklycloudprecip = generateMeteoblueNEMSCloudPrecipLayers(model);
+const mbx_hourly_cloudprecip = generateMBX_MeteoblueHourlyCloudPrecipLayers(model);
+const mbx_hourly_temp       = generateMBX_MeteoblueHourlyTemperatureLayers(model, level);
+const mbx_radar_composite   = generateMBX_MeteoblueRadarCompositeLayers();
+const mbx_snow_hourly       = generateMBX_MeteoblueSnowfallHourlyLayers(model);
+const mbx_cape_hourly       = generateMBX_MeteoblueCAPEHourlyLayers(model);
+const mbx_helicity_hourly   = generateMBX_MeteoblueStormHelicityHourlyLayers(model);
+const mbx_snow_daily        = generateMBX_MeteoblueDailySnowfallLayers(model);
+const mbx_cape_daily        = generateMBX_MeteoblueDailyCAPELayers(model);
+const mbx_warn_official     = generateMBX_MeteoblueOfficialWeatherWarningsLayers();
+const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(model);
 // Exported (not just a local const) so landslide-model-control.js can
 // toggle this SAME, already-resolved layer definition as an in-panel
 // cross-check (methodology doc §3.2: "show the Meteoblue LHASA2 tile
@@ -449,16 +447,16 @@ const mbx_warn_forecast     = generateMBX_MeteoblueForecastWarningsDailyLayers(m
 // function does a SYNCHRONOUS network request internally
 // (getLatestMeteoblueTimeSync) to resolve the latest available time;
 // calling it twice would mean two blocking XHRs for the same layer.
-export const mbx_lhasa2_latest = generateMBX_MeteoblueLHASA2LatestLayer(metbluT);
-const cams_aqi_hourly_layers = generateMeteoblueCAMSAirQualityHourlyLayers(metbluT);
-const cams_aqi_daily_layers = generateMeteoblueCAMSAirQualityDailyLayers(metbluT);
-const cams_desert_dust_hourly_layers = generateMeteoblueCAMSDesertDustHourlyLayers(metbluT);
-const cams_desert_dust_daily_layers = generateMeteoblueCAMSDesertDustDailyLayers(metbluT);
-const cams_aod_hourly_layers = generateMeteoblueCAMSAODHourlyLayers(metbluT);
-const cams_aod_daily_layers = generateMeteoblueCAMSAODDailyLayers(metbluT);
-const cams_no2_daily_layers = generateMeteoblueCAMSNO2DailyLayers(metbluT);
-const cams_co_daily_layers = generateMeteoblueCAMSCODailyLayers(metbluT);
-const cams_so2_daily_layers = generateMeteoblueCAMSSO2DailyLayers(metbluT);
+export const mbx_lhasa2_latest = generateMBX_MeteoblueLHASA2LatestLayer();
+const cams_aqi_hourly_layers = generateMeteoblueCAMSAirQualityHourlyLayers();
+const cams_aqi_daily_layers = generateMeteoblueCAMSAirQualityDailyLayers();
+const cams_desert_dust_hourly_layers = generateMeteoblueCAMSDesertDustHourlyLayers();
+const cams_desert_dust_daily_layers = generateMeteoblueCAMSDesertDustDailyLayers();
+const cams_aod_hourly_layers = generateMeteoblueCAMSAODHourlyLayers();
+const cams_aod_daily_layers = generateMeteoblueCAMSAODDailyLayers();
+const cams_no2_daily_layers = generateMeteoblueCAMSNO2DailyLayers();
+const cams_co_daily_layers = generateMeteoblueCAMSCODailyLayers();
+const cams_so2_daily_layers = generateMeteoblueCAMSSO2DailyLayers();
 const mbx_imerg_precip_rate = generateMBX_IMERGPrecipRateLayers();
 const snow_density_weekly_layers = generateSnowDensityWeeklyLayers();
 const snow_depth_weekly_layers = generateSnowDepthWeeklyLayers();
@@ -469,24 +467,10 @@ const convective_precip_weekly_layers = generateConvectivePrecipitationWeeklyLay
 
 // Export the layer array globally for the time slider
 window.dwd_satellite_infrared = dwd_layers;
-window.ecmwf_temperature_850hPa = ecmwf_temp_layers;
-window.ecmwf_cyclone = ecmwf_cyclone_layers;
+// CAMS air-quality items (particulate_matter_25 ... uv_index_daily_max) are also set there; CO2 has no open source.
+// window.ecmwf_temperature_850hPa is set by registerEwsTemporalLoaders() (ECMWF open data via Earth Engine):
+// the ecCharts WMS behind generateECMWFTempLayers() answers 403 since ECMWF disabled token=public.
 window.ecmwf_lightning = ecmwf_layers;
-window.particulate_matter_25 = pm25_layers;
-window.particulate_matter_10 = pm10_layers;
-window.nitrogen_dioxide_850hPa = no2_layers;
-window.sulphur_dioxide_850hPa = so2_layers;
-window.ozone = o3_layers;
-window.carbon_monoxide = co_layers;
-window.dust = dust_layers;
-window.methane_at_300hPa = ch4300_layers;
-window.sulphate_aod_550 = suaod550_layers;
-window.biomass_burning_aod_550 = bbaod550_layers;
-window.co2_850hpa = co2_850hpa_layers;
-window.co2_surface = co2_surface_layers;
-window.hcho_surface = hcho_surface_layers;
-window.sea_salt_aod_550 = ssaod550_layers;
-window.uv_index_daily_max = uvindex_layers;
 window.specific_humidity_2m_above_ground = gdps_spechum_layers;
 window.relative_humidity_2m_above_ground = gdps_relhum_layers;
 window.gdps_accumulated_precipitation = gdps_accu_precip_layers;
@@ -542,6 +526,10 @@ registerHawanamaTemporalLoaders();
 registerIwmiTemporalLoaders();
 // NOAA GEFS 35-day outlook (precipitation + 2 m temperature) — same lazy-builder convention.
 registerGefsTemporalLoaders();
+// Early-warning data layers from Earth Engine (heat, fires, NO2, smoke) — same lazy-builder convention.
+registerEwsTemporalLoaders();
+// Thumbnail name -> imported image, for the ews-data-layers.js item tables.
+const withThumbs = (items) => Object.fromEntries(Object.entries(items).map(([k, v]) => [k, { ...v, image: getImage(v.thumbnail) }]));
 // State-quantity layers — temperature, cloud cover, humidity.  Same loader,
 // different registry entries on the backend (element_keys map to the vendor's
 // TEM / TCC / RHU codes across WRFPRS + GDFS models).
@@ -569,6 +557,22 @@ window.pmd_pred_ext_low_temp  = generatePmdPredictionsLoader("ext_low_temp",  "p
 //   "steps"
 // );
 
+// Exact extent of each boundary layer, as GeoServer's WMS capabilities report it. Verified
+// identical on both boundary servers (172.18.7.35/gcop and 172.18.7.21/admin_boundaries_global),
+// so a failover needs no change here. Original note follows:
+// (boundaries reach 79.4°E because they include Jammu & Kashmir). Mapbox then only requests tiles
+// that GeoWebCache actually holds: a tile even slightly outside a layer's own extent is refused
+// (404 / 400), so the extents must not be padded or shared between layers.
+const GCOP_TILE_BOUNDS = {
+  national_boundary:   [60.8717, 23.8109, 79.3074, 37.0911],
+  provincial_boundary: [60.8717, 23.8109, 79.3074, 37.0911],
+  district_boundary:   [60.7795, 23.7445, 79.3996, 37.1575],
+  tehsil_boundary:     [60.7795, 23.7445, 79.3996, 37.1575],
+  airports:            [61.7408, 24.8185, 74.7508, 35.9415],
+  schools:             [63.2859, 24.0268, 76.8127, 36.8943],
+  settlements:         [61.3647, 23.7538, 77.3408, 37.1461],
+};
+
 export const ncop_menu_items = {
   gis_layers: {
     "Administrative Boundaries": {
@@ -581,9 +585,10 @@ export const ncop_menu_items = {
             id: "national_boundary-source",
             type: "vector",
             scheme: "tms",
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:national_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            bounds: GCOP_TILE_BOUNDS.national_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("national_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -620,9 +625,10 @@ export const ncop_menu_items = {
             id: "provincial_boundary-source",
             type: "vector",
             scheme: "tms",
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:provincial_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            bounds: GCOP_TILE_BOUNDS.provincial_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("provincial_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -658,9 +664,10 @@ export const ncop_menu_items = {
             id: "district_boundary-source",
             type: "vector",
             scheme: "tms",
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:district_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            bounds: GCOP_TILE_BOUNDS.district_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("district_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -696,9 +703,10 @@ export const ncop_menu_items = {
             id: "tehsil_boundary-source",
             type: "vector",
             scheme: "tms",
-            tiles: [
-              "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:tehsil_boundary@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
-            ],
+            bounds: GCOP_TILE_BOUNDS.tehsil_boundary, // only request tiles that hold data (GeoWebCache 404s outside)
+            // One of NCOP's two boundary GeoServers, elected on first failure.
+            // See boundary-tiles.js.
+            tiles: [boundaryTileUrl("tehsil_boundary")],
             maxzoom: 22,
           },
           layers: [
@@ -738,6 +746,7 @@ export const ncop_menu_items = {
             id: "airports-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS.airports, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:airports@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -813,6 +822,7 @@ export const ncop_menu_items = {
             id: "schools-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS.schools, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:schools@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -853,6 +863,7 @@ export const ncop_menu_items = {
             id: "settlements-source",
             type: "vector",
             scheme: "tms",
+            bounds: GCOP_TILE_BOUNDS.settlements, // only request tiles that hold data (GeoWebCache 404s outside)
             tiles: [
               "http://172.18.7.35:8080/geoserver/gwc/service/tms/1.0.0/gcop:settlements@EPSG:900913@pbf/{z}/{x}/{y}.pbf",
             ],
@@ -885,6 +896,13 @@ export const ncop_menu_items = {
           information:
             "The Settlements layer displays the locations of settlements within the country. This layer is essential for urban planning and resource allocation, providing critical information for residential services and facilities.",
         },
+        // Road network: GCOP's NHA motorway / highway tables + the weekly OpenStreetMap network (road-layers.js)
+        ...roadToggleItems,
+        // Google Open Buildings v3 via Earth Engine (ews-data-layers.js). It sits here rather
+        // than in a category of its own because it answers the same question as the roads and
+        // settlements above it - what is actually on the ground - so an operator finds the
+        // built environment in one place.
+        ...withThumbs(ewsExposureItems),
         // evacuation_points: {
         //     label: "Evacuation Points",
         //     type: "geojson",
@@ -1937,6 +1955,10 @@ export const ncop_menu_items = {
       }
       return { toggle };
     })(),
+    // Drought signals from Earth Engine: rain vs normal, vegetation condition, soil wetness (ews-data-layers.js)
+    "Drought & Soil Moisture": {
+      static: withThumbs(ewsDroughtItems),
+    },
   },
 
   weather: {
@@ -2175,8 +2197,8 @@ export const ncop_menu_items = {
           image: getImage("temperature_cams.webp"),
           type: "raster",
           theme: "slider",
-          title: "Temperature (°C)",
-          information:"The Temperature (850hPa) layer displays the temperature levels at 850 hPa pressure level. This layer is essential for understanding atmospheric conditions and their impact on weather patterns.",
+          title: "Temperature at 850 hPa (°C)",
+          information:"Air temperature at the 850 hPa level (about 1.5 km up) every 12 hours for the next 10 days over South & Southeast Asia, from the ECMWF IFS open forecast (0.25°). Forecasters use it to track warm and cold air masses, heatwaves and cold waves, and fronts, without the daily heating of the ground. Over high mountains (Tibet, Karakoram) the 850 hPa level lies below the ground, so values there are extrapolated. Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
         },
         ecmwf_lightning: {
           label: "Lightning Forecast",
@@ -2187,14 +2209,22 @@ export const ncop_menu_items = {
           information:"The Lightning Forecast layer provides predictions of lightning activity based on ECMWF data. This layer is crucial for anticipating severe weather events and ensuring safety during thunderstorms.",
         },
         ecmwf_cyclone: {
-          label: "Tropical Cyclone Strike Probability",
-          image: getImage("Tropical_Cyclone_strike_propability.webp"),
+          label: "Cyclone & Storm Winds",
+          image: getImage("ews_ecmwf_cyclone.webp"),
           type: "raster",
           theme: "slider",
-          title: "Probability %",
-          information:"The Tropical Cyclone Strike Probability layer provides predictions of tropical cyclone activity based on ECMWF data. This layer is crucial for anticipating severe weather events and ensuring safety during cyclonic conditions.",
+          title: "Daily maximum wind gust (km/h)",
+          information:"Where the ECMWF forecast puts damaging winds each day (UTC) for the next 10 days over South & Southeast Asia: the strongest 10 m gust of the day, shown from gale force (62 km/h) up, in cyclone wind classes: gale 62-88, storm 89-117, cyclone/hurricane force 118-149, severe 150-179, extreme 180+ km/h. Over the Arabian Sea and Bay of Bengal it marks where a cyclone's winds are expected; over mountains, strong gusts can also come from ordinary storms. This stands in for ECMWF's Tropical Cyclone Strike Probability chart, whose free source was switched off; ECMWF's open cyclone-track files need a decoder NCOP does not have yet. Check official warnings from PMD and RSMC New Delhi (and the GDACS cyclone layer). Data: ECMWF IFS open data (CC BY 4.0) via Google Earth Engine.",
         },
+        // Heat index, precipitation type and daily precipitation from the ECMWF open forecast via Earth Engine (ews-data-layers.js)
+        ...withThumbs(ewsHeatItems),
+        ...withThumbs(ewsEcmwfItems),
       },
+    },
+    // Pakistan's coast: cyclone fuel, how low the land lies, what defends it (ews-data-layers.js).
+    // Placed next to "Cyclone & Storm Winds" above, which is the layer operators reach for first.
+    "Coastal & Sea": {
+      static: withThumbs(ewsCoastalItems),
     },
     "Meteoblue Forecast": {
       temporal: {
@@ -2361,7 +2391,7 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "The PMD Weather Stations layer displays the locations (with daily data) of weather stations managed by the MET Monitoring. This layer is essential for monitoring real-time weather conditions and collecting meteorological data across the country.",
+            "Latest readings from PMD's weather stations: PMD SYNOP reports received over the WMO network (via Ogimet, hourly, with measured rain), airport METARs (NOAA Aviation Weather Center) and PMD flood automatic weather stations. Times are PKT; stations silent for more than 26 hours are left out. Source: /api/pmd/stations-live/.",
           dynamicLegend: {
             title: "PMD Weather Stations",
             entries: [
@@ -2667,7 +2697,7 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "Current conditions + 12-step (~36 h) forecast for major cities from PMD Monitor. Circle color = current temperature. Source: /api/pmd/monitor/city-forecast/.",
+            "Forecast for 50 Pakistani cities in 12-hour steps (08:00 and 20:00 PKT) for up to 6 days, from the latest ECMWF run. Temperatures are corrected to each city's height. Circle colour = temperature in the current step. Source: /api/pmd/city-forecast/.",
           dynamicLegend: {
             title: "Current Temperature (°C)",
             entries: [
@@ -2677,7 +2707,7 @@ export const ncop_menu_items = {
               { swatch: "#f97316", shape: "circle", label: "≈ 32 °C — hot" },
               { swatch: "#ef4444", shape: "circle", label: "≥ 40 °C — extreme" },
             ],
-            note: "Click a city to see the 12-step (~36 h) forecast breakdown.",
+            note: "Click a city to see the forecast in 12-hour steps.",
           },
         },
         nwfc_observations: {
@@ -2772,8 +2802,10 @@ export const ncop_menu_items = {
     // ==========================================================
     "PMD Glaciers & GLOF": {
       toggle: {
+        // PMD's six alert states. These are hazard colours and are never themed.
+        // Taken from PMD's own dashboard (PMD_PARAMETERS_API.md §3).
         pmd_glof_obs: {
-          label: "GLOF Observations",
+          label: "GLOF Stations (live)",
           theme: null,
           source: {
             id: "pmd_glof_obs-source",
@@ -2787,13 +2819,83 @@ export const ncop_menu_items = {
               source: "pmd_glof_obs-source",
               paint: {
                 "circle-color": [
-                  "match", ["to-number", ["coalesce", ["get", "alert_level"], 0]],
-                  60, "#dc2626",
-                  40, "#f97316",
-                  20, "#eab308",
-                  "#22c55e",
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm",    "#dc2626",
+                  "prealarm", "#f97316",
+                  "warning",  "#facc15",
+                  "normal",   "#22c55e",
+                  "error",    "#6b7280",
+                  "#9ca3af",
                 ],
-                "circle-radius": 6,
+                // A station in alert is drawn larger so it reads at national zoom.
+                "circle-radius": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm", 9, "prealarm", 8, "warning", 7, 5,
+                ],
+                // A lake gauge is ringed white; a weather-only site stays dark, so the
+                // dots that can actually see an outburst stand out from the rest.
+                "circle-stroke-color": [
+                  "case", ["==", ["get", "role"], "lake gauge"], "#f8fafc", "#0f172a",
+                ],
+                "circle-stroke-width": [
+                  "case", ["==", ["get", "role"], "lake gauge"], 1.6, 1,
+                ],
+                "circle-opacity": 0.9,
+              },
+            },
+          ],
+          popup: true,
+          information:
+            "Glacial-lake (GLOF) monitoring stations across Pakistan's northern belt, live from PMD's Parameters API. " +
+            "Colour is PMD's own alert state for the station; a white ring marks a station with a lake gauge on it " +
+            "(water level, discharge or an on-site alarm button) as opposed to a weather-only site. " +
+            "A station that has sent nothing for more than 48 hours is Inactive and shown grey whatever state PMD last " +
+            "stamped on it, and a reading outside what the sensor can physically measure is shown as Error, not an alert — " +
+            "on 4 Dec 2026 one gauge reported 2,147,483.647 m of water, which is the sensor's fault value, not a flood. " +
+            "Only water level, discharge and the alarm button set a station's state: PMD also puts alarm bands on battery " +
+            "voltage and air temperature, and a flat battery is not a flood. Readings refresh every 10 minutes upstream. " +
+            "Source: /api/pmd/glof/stations/. This replaces the GCOP relay of PMD Monitor, which returns every reading " +
+            "empty while 147 of its 185 stations still show an out-of-date 'WARNING'.",
+          dynamicLegend: {
+            title: "PMD station alert state",
+            entries: [
+              { swatch: "#22c55e", shape: "circle", label: "Normal — reporting, inside its bands" },
+              { swatch: "#facc15", shape: "circle", label: "Warning — PMD state 40–69" },
+              { swatch: "#f97316", shape: "circle", label: "Pre-alarm — PMD state 70–89" },
+              { swatch: "#dc2626", shape: "circle", label: "Alarm — PMD state 90 or above" },
+              { swatch: "#6b7280", shape: "circle", label: "Error — sensor fault; raises nothing" },
+              { swatch: "#9ca3af", shape: "circle", label: "Inactive — silent over 48 hours" },
+            ],
+            note: "PMD's own classification of its own gauge. One gauge speaks for one valley: a lake can burst above a gauge that never sees it coming.",
+          },
+        },
+        pmd_glof_params: {
+          label: "Station Readings by Parameter",
+          theme: null,
+          source: {
+            id: "pmd_glof_params-source",
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          },
+          layers: [
+            {
+              id: "pmd_glof_params-circle",
+              type: "circle",
+              source: "pmd_glof_params-source",
+              paint: {
+                "circle-color": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm",    "#dc2626",
+                  "prealarm", "#f97316",
+                  "warning",  "#facc15",
+                  "normal",   "#22c55e",
+                  "error",    "#6b7280",
+                  "#9ca3af",
+                ],
+                "circle-radius": [
+                  "match", ["coalesce", ["get", "state"], "inactive"],
+                  "alarm", 9, "prealarm", 8, "warning", 7, 5,
+                ],
                 "circle-stroke-color": "#0f172a",
                 "circle-stroke-width": 1,
                 "circle-opacity": 0.9,
@@ -2802,16 +2904,24 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "GLOF (Glacial Lake Outburst Flood) monitoring stations across Pakistan's northern belt. Circle color = alert level (green normal, yellow watch, orange warning, red emergency). Source: /api/pmd/monitor/glof-obs/.",
+            "One PMD station parameter at a time, for every station that reports it — water level by default. " +
+            "Each dot carries that parameter's current value, its unit, PMD's alert state for it and how long ago it " +
+            "was read; the popup also names the alarm band PMD's own threshold puts the value in, where PMD gives one. " +
+            "PMD publishes 42 parameters (stage, discharge, rain, snow depth, air and water temperature, wind, humidity, " +
+            "solar radiation, battery health and more); pick another with /api/pmd/glof/parameter/?element=<name>, and read " +
+            "the series behind any station with /api/pmd/glof/trend/. Silent stations are kept and shown grey rather than " +
+            "dropped, so it is visible which sensors are down. Source: /api/pmd/glof/parameter/.",
           dynamicLegend: {
-            title: "GLOF Alert Level",
+            title: "Alert state for the chosen parameter",
             entries: [
-              { swatch: "#22c55e", shape: "circle", label: "Normal (0) — no anomaly" },
-              { swatch: "#eab308", shape: "circle", label: "Watch (20) — elevated risk" },
-              { swatch: "#f97316", shape: "circle", label: "Warning (40) — imminent threat" },
-              { swatch: "#dc2626", shape: "circle", label: "Emergency (60) — outburst possible" },
+              { swatch: "#22c55e", shape: "circle", label: "Normal — inside its bands" },
+              { swatch: "#facc15", shape: "circle", label: "Warning — PMD state 40–69" },
+              { swatch: "#f97316", shape: "circle", label: "Pre-alarm — PMD state 70–89" },
+              { swatch: "#dc2626", shape: "circle", label: "Alarm — PMD state 90 or above" },
+              { swatch: "#6b7280", shape: "circle", label: "Error — reading unusable" },
+              { swatch: "#9ca3af", shape: "circle", label: "Inactive — silent over 48 hours" },
             ],
-            note: "Alert level is a numeric flag from the ARG / AWS / DG / WL-R station telemetry.",
+            note: "The state is PMD's for that one parameter, so a station can be Normal here and in alert on another parameter.",
           },
         },
         pmd_glacier_lakes: {
@@ -3293,82 +3403,85 @@ export const ncop_menu_items = {
           image: getImage("pm_2.5.webp"),
           type: "raster",
           theme: "slider",
-          title: "PM2.5 (µg/m³)",
-          information: "The PM2.5 layer displays the concentration of particulate matter with a diameter of 2.5 micrometers or less. This layer is essential for understanding air quality and its impact on human health.",
+          title: "PM2.5 (µg/m³, daily mean)",
+          information: "Forecast fine particles (PM2.5) near the ground, the pollutant behind most smog health effects, for the next days over South & Southeast Asia. Colours follow the US EPA AQI bands for a 24-hour average: green under 9.1, yellow to 35.4, orange to 55.4, red to 125.4, purple to 225.4, maroon above (µg/m³). A model forecast, not station readings; compare with the WAQI stations and Hawanama layers. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         particulate_matter_10: {
           label: "Particulate Matter (10)",
           image: getImage("pm_10.webp"),
           type: "raster",
           theme: "slider",
-          title: "PM10 (µg/m³)",
-          information: "The PM10 layer displays the concentration of particulate matter with a diameter of 10 micrometers or less. This layer is essential for understanding air quality and its impact on human health.",
+          title: "PM10 (µg/m³, daily mean)",
+          information: "Forecast coarse particles (PM10: dust, smoke, road and construction dust) near the ground. Colours follow the US EPA AQI bands for a 24-hour average: green under 55, yellow to 154, orange to 254, red to 354, purple to 424, maroon above (µg/m³). Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         nitrogen_dioxide_850hPa: {
-          label: "Nitrogen Dioxide (850hPa)",
+          label: "Nitrogen Dioxide (total column)",
           image: getImage("no2.webp"),
           type: "raster",
           theme: "slider",
-          title: "Nitrogen Dioxide (ppbv)",
-          information: "The Nitrogen Dioxide layer displays the concentration of nitrogen dioxide at 850 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "NO₂ in the air column (mg/m²)",
+          information: "Forecast nitrogen dioxide in the whole air column (traffic, industry, power plants, brick kilns). The open CAMS copy has no 850 hPa level, so this shows the total column; amounts under 3 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         ozone: {
-          label: "Ozone",
+          label: "Ozone (total column)",
           image: getImage("O3.webp"),
           type: "raster",
           theme: "slider",
-          title: "Ozone (µg/m³)",
-          information: "The Ozone layer displays the concentration of ozone in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "Total ozone (Dobson units)",
+          information: "Forecast total ozone in the air column, mostly the stratospheric ozone layer that blocks UV, in Dobson units (DU). Low values mean more UV reaches the ground. It is not the ground-level ozone in smog. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sulphur_dioxide_850hPa: {
-          label: "Sulphur Dioxide (850hPa)",
+          label: "Sulphur Dioxide (total column)",
           image: getImage("SO2.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sulphur Dioxide (µg/m³)",
-          information: "The Sulphur Dioxide layer displays the concentration of sulphur dioxide at 850 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "SO₂ in the air column (mg/m²)",
+          information: "Forecast sulphur dioxide in the whole air column (coal and oil burning, industry, volcanoes). The open CAMS copy has no 850 hPa level, so this shows the total column; amounts under 2 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         carbon_monoxide: {
-          label: "Carbon Monoxide",
+          label: "Carbon Monoxide (total column)",
           image: getImage("CO.webp"),
           type: "raster",
           theme: "slider",
-          title: "Carbon Monoxide (ppbv)",
-          information: "The Carbon Monoxide layer displays the concentration of carbon monoxide in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "CO in the air column (g/m²)",
+          information: "Forecast carbon monoxide in the whole air column. CO comes from burning (crop fires, traffic, heating) and lasts weeks, so it shows how smoke plumes travel across the region. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         dust: {
           label: "Dust",
           image: getImage("cams_composition_duaod550.webp"),
           type: "raster",
           theme: "slider",
-          title: "Dust",
-          information: "The Dust layer displays the concentration of dust particles in the atmosphere. This layer is essential for understanding air quality and its impact on human health.",
+          title: "Dust aerosol optical depth (550 nm)",
+          information: "Forecast desert dust in the air, as aerosol optical depth (how much the dust dims sunlight). Over 0.3 is a noticeable dust haze; over 1 a dust storm. Values under 0.05 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         methane_at_300hPa: {
-          label: "Methane at 300hPa",
+          label: "Methane (total column)",
           image: getImage("methane.webp"),
           type: "raster",
           theme: "slider",
-          title: "Methane (ppbv)",
-          information: "The Methane at 300hPa layer displays the concentration of methane at 300 hPa pressure level. This layer is essential for understanding air quality and its impact on human health.",
+          title: "CH₄ in the air column (g/m²)",
+          information: "Forecast methane in the whole air column. The open CAMS copy has no 300 hPa level, so this shows the total column. Over high mountains the column is shorter, so values there are lower. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sulphate_aod_550: {
           label: "Sulphate Aerosol (AOD 550nm)",
           image: getImage("cams_composition_suaod550.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sulphate AOD",
-          information: "The Sulphate Aerosol Optical Depth layer displays the concentration of sulphate aerosol particles at 550nm wavelength. These particles form from SO₂ emissions and play a significant role in air quality, visibility reduction, and climate by reflecting sunlight. Major sources include industrial emissions and volcanic activity.",
+          title: "Sulphate aerosol optical depth",
+          information: "Forecast sulphate particles (formed from SO₂ from coal, oil and industry) as aerosol optical depth. Values under 0.02 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         biomass_burning_aod_550: {
           label: "Biomass Burning Aerosol (AOD 550nm)",
           image: getImage("cams_composition_bbaod550_biomass.webp"),
           type: "raster",
           theme: "slider",
-          title: "Biomass Burning AOD",
-          information: "The Biomass Burning Aerosol Optical Depth layer displays the concentration of smoke particles from wildfires, agricultural burning, and forest fires at 550nm wavelength. These aerosols significantly impact air quality, visibility, and climate. This layer is crucial for monitoring fire seasons and smoke transport.",
+          title: "Smoke aerosol optical depth (organic + black carbon)",
+          information: "Forecast smoke from crop-residue burning, wildfires and wood burning, as the optical depth of organic matter plus black carbon aerosol. Use it with the VIIRS fires layer. Values under 0.02 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         co2_850hpa: {
+          // Hidden: its ecCharts source answers 403 (token disabled) and no open CO2 forecast exists in
+          // Earth Engine; the CAMS Atmosphere Data Store would need a registered key.
+          hidden: true,
           label: "Carbon Dioxide at 850hPa",
           image: getImage("cams_composition_co2_850hpa.webp"),
           type: "raster",
@@ -3377,6 +3490,9 @@ export const ncop_menu_items = {
           information: "The Carbon Dioxide at 850hPa layer displays the concentration of CO₂ at 850 hPa pressure level (approximately 1.5 km altitude). CO₂ is the primary greenhouse gas from fossil fuel combustion, deforestation, and industrial processes. This layer helps monitor atmospheric CO₂ distribution and transport patterns.",
         },
         co2_surface: {
+          // Hidden: its ecCharts source answers 403 (token disabled) and no open CO2 forecast exists in
+          // Earth Engine; the CAMS Atmosphere Data Store would need a registered key.
+          hidden: true,
           label: "Carbon Dioxide at Surface",
           image: getImage("cams_composition_co2_surface.webp"),
           type: "raster",
@@ -3385,28 +3501,28 @@ export const ncop_menu_items = {
           information: "The Carbon Dioxide at Surface layer displays ground-level CO₂ concentrations. This layer shows the spatial and temporal variations of atmospheric CO₂, which is crucial for understanding carbon sources and sinks, urban emissions, and the global carbon cycle. Surface measurements are key for climate change monitoring.",
         },
         hcho_surface: {
-          label: "Formaldehyde at Surface",
+          label: "Formaldehyde (total column)",
           image: getImage("cams_composition_co2_surface.webp"),
           type: "raster",
           theme: "slider",
-          title: "HCHO (ppbv)",
-          information: "The Formaldehyde at Surface layer displays ground-level HCHO concentrations. Formaldehyde is a volatile organic compound (VOC) produced by incomplete combustion, vegetation, and industrial sources. It contributes to ozone formation and is a respiratory irritant. This layer helps identify pollution sources and photochemical smog formation.",
+          title: "HCHO in the air column (mg/m²)",
+          information: "Forecast formaldehyde in the whole air column, a sign of fires and of chemistry that leads to ground-level ozone. Amounts under 1 mg/m² are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         sea_salt_aod_550: {
           label: "Sea Salt Aerosol (AOD 550nm)",
           image: getImage("cams_composition_seasalt.webp"),
           type: "raster",
           theme: "slider",
-          title: "Sea Salt AOD",
-          information: "The Sea Salt Aerosol Optical Depth layer displays the concentration of sea salt particles at 550nm wavelength. These natural aerosols are generated by wave breaking and sea spray, particularly in high wind conditions. Sea salt aerosols affect climate, cloud formation, and can contribute to reduced visibility in coastal areas.",
+          title: "Sea salt aerosol optical depth",
+          information: "Forecast sea-salt particles from wind over the sea, as aerosol optical depth; mainly along coasts and over the Arabian Sea and Bay of Bengal. Values under 0.01 are left see-through. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily mean), each day from the newest CAMS run that covers it.",
         },
         uv_index_daily_max: {
           label: "UV Index (Daily Maximum)",
           image: getImage("cams_composition_uvindex_daily_max.webp"),
           type: "raster",
           theme: "slider",
-          title: "UV Index",
-          information: "The UV Index Daily Maximum layer displays the peak ultraviolet radiation level expected during the day. The UV Index ranges from 0 (low) to 11+ (extreme) and indicates the strength of solar UV radiation reaching the Earth's surface. This layer is essential for sun protection planning and skin cancer prevention. Values above 3 require sun protection measures.",
+          title: "UV index (daily maximum)",
+          information: "Forecast highest UV index of each day (sunburn risk), with the WHO colours: low under 3, moderate 3-5, high 6-7, very high 8-10, extreme 11+. Data: CAMS global forecast (Copernicus Atmosphere Monitoring Service, ECMWF; CC BY 4.0) via Google Earth Engine, about 44 km, one frame per day (daily maximum), each day from the newest CAMS run that covers it.",
         },
       },
       toggle: {
@@ -3577,6 +3693,10 @@ export const ncop_menu_items = {
         Object.entries(hawanamaTemporalItems).map(([k, v]) => [k, { ...v, image: getImage(v.thumbnail || "pm_2.5.webp") }])
       ),
       toggle: hawanamaToggleItems,
+    },
+    // Satellite smog sources via Earth Engine: VIIRS fires, Sentinel-5P NO2 and smoke/dust (ews-data-layers.js)
+    "Smog Sources from Satellite": {
+      temporal: withThumbs(ewsSmogItems),
     },
     "Meteoblue Air-Quality Forecast": {
       temporal: {
@@ -3805,6 +3925,9 @@ export const ncop_menu_items = {
     // ========================================================================
     "Hazard Alerts": {
       nested: {
+        "World Natural Disasters (Live)": {
+          static: wndMenuItems(),
+        },
         // 🆕 NEW: GDACS Alerts sub-accordion with static layers
         "GDACS Alerts": {
           static: {
@@ -4398,3 +4521,15 @@ export const ncop_menu_items = {
   },
 };
 window.ncop_menu_items = ncop_menu_items;
+
+// The boundary layers' tile URLs above were resolved when this module was imported, which is
+// before anything has had a chance to discover that a GeoServer is down. Sources are added
+// lazily - the first time a sidebar toggle is switched on - so these definitions are read long
+// after import, and a failover that only re-pointed the sources already on the map would send
+// every layer switched on afterwards straight back to the dead server. Registering them lets
+// the election rewrite them in place. See boundary-tiles.js.
+for (const [layer, item] of Object.entries(
+  ncop_menu_items.gis_layers["Administrative Boundaries"].toggle
+)) {
+  registerBoundarySourceDef(layer, item.source);
+}

@@ -10,6 +10,18 @@ from .gefs_views import GefsFramesView, GefsPointView, GefsHealthView, GefsDistr
 from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
+from .ews_layers import EwsLayerFramesView, EwsLayerTileView
+from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView, EcmwfOutlookView
+from .decision_board import (DecisionBoardMeteogramView, DecisionBoardProgressView,
+                             DecisionBoardSusceptibilityView, DecisionBoardTehsilsView,
+                             DecisionBoardView)
+from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
+from .pmd_nwfc import NwfcObservationsView
+from .pmd_live import CityForecastView, LiveStationsView
+from .pmd_params import (GlofElementsView, GlofParameterView, GlofStationsView,
+                         GlofTrendView)
+from .boundary_tiles import BoundaryStatusView, BoundaryTileView
+from .meteoblue import MeteoblueFramesView, MeteoblueSpendView, MeteoblueTileView
 from .hawanama_views import (
     HawanamaStationsView, HawanamaStationHistoryView, HawanamaStationsDailyView, HawanamaTileDatesView,
     HawanamaTileView, HawanamaPointView, HawanamaForecastView, HawanamaNowcastView, HawanamaFiresOutlookView,
@@ -96,6 +108,17 @@ urlpatterns = [
     # National Flood Watch early-warning document (flood_ews.py)
     path("api/flood/watch/", FloodEwsView.as_view(), name="flood-watch"),
     path("api/flood/watch/map/<slug:name>.png", FloodMapView.as_view(), name="flood-watch-map"),
+    # Early-warning data layers from Earth Engine (heat, fires, NO2, smoke, soil, drought, buildings)
+    path("api/decision-board/", DecisionBoardView.as_view(), name="decision-board"),
+    path("api/decision-board/progress/", DecisionBoardProgressView.as_view(), name="decision-board-progress"),
+    path("api/decision-board/tehsils/", DecisionBoardTehsilsView.as_view(), name="decision-board-tehsils"),
+    path("api/decision-board/meteogram/", DecisionBoardMeteogramView.as_view(), name="decision-board-meteogram"),
+    path("api/decision-board/susceptibility/", DecisionBoardSusceptibilityView.as_view(), name="decision-board-susceptibility"),
+    path("api/district-reports/<slug:key>/", DistrictReportView.as_view(), name="district-report"),
+    path("api/district-reports/<slug:key>/snapshot/<int:index>.png", DistrictReportSnapshotView.as_view(), name="district-report-snapshot"),
+    path("api/district-reports/<slug:key>/map/<slug:name>.png", DistrictReportMapView.as_view(), name="district-report-map"),
+    path("api/ews-layers/<slug:key>/", EwsLayerFramesView.as_view(), name="ews-layer-frames"),
+    path("api/ews-layers/<slug:key>/tile/<int:z>/<int:x>/<int:y>", EwsLayerTileView.as_view(), name="ews-layer-tile"),
     # Food Security & Agriculture Watch story digest (foodsec_watch.py)
     path("api/foodsec/watch/", FoodSecurityWatchView.as_view(), name="foodsec-watch"),
     # Hawanama (Pakistan Air Quality Initiative) air-quality proxy — see
@@ -129,6 +152,33 @@ urlpatterns = [
     path("get-gdacs-event-details/<str:event_type>/<int:event_id>/",GdacsEventDetailsApi.as_view(),name="gdacs-event-details",),
     path("get-gdacs-event-details/<str:event_type>/<int:event_id>/<int:episode_id>/",GdacsEventDetailsApi.as_view(),name="gdacs-event-details-ep",),
     path("get-nasa-eonet-events/<str:category_slug>/", NasaEonetEventsGeojsonApi.as_view(), name="nasa-eonet-events"),
+    # World Natural Disasters — live regional hazards (Hazard Alerts)
+    # PMD NWFC station observations scraped by NCOP itself (needs PMD to allow this server through Cloudflare)
+    path("api/pmd/nwfc/observations/", NwfcObservationsView.as_view(), name="pmd-nwfc-observations"),
+    path("api/pmd/stations-live/", LiveStationsView.as_view(), name="pmd-stations-live"),
+    path("api/pmd/city-forecast/", CityForecastView.as_view(), name="pmd-city-forecast"),
+    path("api/pmd/nwfc/weekly-outlook/", EcmwfOutlookView.as_view(), name="pmd-nwfc-weekly-outlook-fallback"),
+    # PMD glacier-lake / GLOF telemetry, live from PMD's Parameters API.
+    # Replaces the GCOP relay of PMD Monitor, which answers with every reading null.
+    path("api/pmd/glof/stations/", GlofStationsView.as_view(), name="pmd-glof-stations"),
+    path("api/pmd/glof/elements/", GlofElementsView.as_view(), name="pmd-glof-elements"),
+    path("api/pmd/glof/parameter/", GlofParameterView.as_view(), name="pmd-glof-parameter"),
+    path("api/pmd/glof/trend/", GlofTrendView.as_view(), name="pmd-glof-trend"),
+    # Meteoblue: the only route from a browser to Meteoblue. The key stays here and
+    # every distinct tile is bought once per model run, however many operators look.
+    # Boundary tiles: NCOP's own disk cache, which tries both boundary GeoServers itself.
+    # The browser reaches this only when it cannot reach either server directly.
+    path("api/boundaries/status/", BoundaryStatusView.as_view(), name="boundary-status"),
+    path("api/boundaries/tms/<str:layer>/<int:z>/<int:x>/<int:y>.pbf",
+         BoundaryTileView.as_view(), name="boundary-tile"),
+    path("api/meteoblue/spend/", MeteoblueSpendView.as_view(), name="meteoblue-spend"),
+    # Both of these must stay ABOVE the catch-all tile route below, which would otherwise
+    # swallow them as a <kind>/<path> and try to proxy them upstream.
+    path("api/meteoblue/frames/<str:tileset>/", MeteoblueFramesView.as_view(), name="meteoblue-frames"),
+    path("api/meteoblue/<str:kind>/<path:path>", MeteoblueTileView.as_view(), name="meteoblue-tile"),
+    path("get-wnd-hazards/", WndHazardEventsView.as_view(), name="wnd-hazards"),
+    path("get-wnd-hazards/types/", WndHazardTypesView.as_view(), name="wnd-hazard-types"),
+    path("get-wnd-hazards/event/<slug:slug>/", WndHazardEventDetailView.as_view(), name="wnd-hazard-event"),
     path("get-usgs-earthquake-alerts/", UsgsEarthquakeAlertsGeojsonApi.as_view(), name="usgs-earthquake-alerts"),
     path("get-usgs-earthquake-detail/<str:event_id>/", UsgsEarthquakeDetailApi.as_view(), name="usgs-earthquake-detail"),
     path("get-usgs-shakemap-content/", UsgsShakemapContentProxyApi.as_view(), name="usgs-shakemap-content"),

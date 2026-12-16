@@ -10,6 +10,7 @@ import {
 } from "./gcop-api-cache.js";
 import { pmdWarningsFilter } from "./pmd-warnings-filter.js";
 import { isGefsDistrictLayer, renderGefsDistrictReport } from "./gefs-district-report.js";
+import { isDistrictReportLayer, renderDistrictHazardReport } from "./district-hazard-report.js";
 import { exportGefsOutlook } from "./gefs-outlook-export.js";
 
 // =========================================================================
@@ -207,23 +208,29 @@ const PMD_TAB_TRACKED_LAYERS = {
     primaryLayerId: "pmd_glof_obs-circle",
     sourceId: "pmd_glof_obs-source",
     icon: { shape: "circle", color: "#67e8f9" },
+    // PMD's own six states (PMD_PARAMETERS_API.md §3), not the relay's old
+    // four-step scale — "Watch" and "Emergency" were never PMD's words, and PMD's
+    // state 20 means Error, which is a fault and not an elevated risk.
     legend: [
       { label: "Normal",    color: "#22c55e" },
-      { label: "Watch",     color: "#facc15" },
-      { label: "Warning",   color: "#f97316" },
-      { label: "Emergency", color: "#dc2626" },
+      { label: "Warning",   color: "#facc15" },
+      { label: "Pre-alarm", color: "#f97316" },
+      { label: "Alarm",     color: "#dc2626" },
+      { label: "Error",     color: "#6b7280" },
+      { label: "Inactive",  color: "#9ca3af" },
     ],
-    // §3.5 schema: id, name, city, province, station_type, obs_time,
-    // water_level (m), flow (m³/s), rainfall (mm), rain_intensity,
-    // alert_level (0/20/40/60), alert_label (NORMAL / WATCH /
-    // WARNING / EMERGENCY), connectivity (OK / OFFLINE /
-    // SENSOR_FAULT), has_water_level_sensor, stale.
+    // Live schema (/api/pmd/glof/stations/): id, station_id, name, city, province,
+    // station_type, role ("lake gauge" / "weather only"), state (normal | warning |
+    // prealarm | alarm | error | inactive), state_label, state_color, state_from,
+    // alert_label, obs_time, age_h, stale, connectivity (ONLINE / OFFLINE /
+    // SENSOR_FAULT), battery_low, battery_v, water_level (m), reading_count,
+    // crossed_threshold, elements[].
     columns: [
       { key: "name",         label: "Station" },
       { key: "city",         label: "City" },
-      { key: "alert_label",  label: "Alert", chip: "alert" },
+      { key: "state_label",  label: "Alert", chip: "alert" },
       { key: "water_level",  label: "WL",    unit: "m",     numeric: 2 },
-      { key: "rainfall",     label: "Rain",  unit: "mm",    numeric: 1 },
+      { key: "age_h",        label: "Age",   unit: "h",     numeric: 1 },
       { key: "connectivity", label: "Link",  chip: "kind" },
     ],
     maxRows: 15,
@@ -1055,6 +1062,26 @@ export class WeatherReportControl {
       return;
     }
     this.#gefsMode = false;
+
+    // ECMWF IFS forecast layers and Hawanama PM2.5: district values and
+    // exposure come pre-computed from /api/district-reports/ (same idea as
+    // GEFS above), so no map sampling. The report has its own CSV export.
+    if (isDistrictReportLayer(layerKey)) {
+      this.#titleEl.textContent = "Weather Report";
+      this.#clearThreshold();
+      this.#setExportEnabled(false);
+      this.#lastReport = null;
+      this.#lastFingerprint = "";
+      renderDistrictHazardReport({
+        container: this.#contentEl,
+        footerEl: this.#footerEl,
+        subtitleEl: this.#subtitleEl,
+        state,
+        districtVisible: this.#anyLayerVisible(DISTRICT_LAYER_IDS),
+        rerender: () => this.#scheduleRender(),
+      });
+      return;
+    }
 
     const tempMeta = layerKey ? LAYER_KIND_MAP[layerKey] : null;
     const activeStations = this.#activeStationKeys();
@@ -2284,7 +2311,13 @@ export class WeatherReportControl {
   }
 
   #pmdErrorBody(reason) {
-    return `<p class="wrp-pmd-empty">Unavailable · ${escapeHtml(String(reason || "no response"))}</p>`;
+    // Plain words for the user; the technical reason stays in the tooltip for support.
+    const raw = String(reason?.message || reason || "no response");
+    const upstream = /HTTP 50[234]|paused after recent failure|Failed to fetch|NetworkError/i.test(raw);
+    const text = upstream
+      ? "PMD's service could not be reached right now (PMD's website is blocking automated access). NCOP will try again automatically."
+      : `Unavailable · ${raw}`;
+    return `<p class="wrp-pmd-empty" title="${escapeHtml(raw)}">${escapeHtml(text)}</p>`;
   }
 
   #pmdEmptyBody(text) {
@@ -4325,9 +4358,11 @@ export class WeatherReportControl {
     const gSnap = snap.find((s) => s.key === "pmd_glof_obs");
     let glofAlerts = 0;
     if (gSnap) {
+      // The live feed states, not the relay's old 0/20/40/60 numbers: PMD's state 20
+      // is Error (a fault), so counting ">= 20" would have called faults alerts.
       for (const f of gSnap.features) {
-        const lvl = Number(f?.properties?.alert_level);
-        if (Number.isFinite(lvl) && lvl >= 20) glofAlerts++;
+        const st = String(f?.properties?.state || "").toLowerCase();
+        if (st === "warning" || st === "prealarm" || st === "alarm") glofAlerts++;
       }
     }
     // Historical records above 45 °C
@@ -4514,23 +4549,37 @@ export class WeatherReportControl {
         };
       }
       case "pmd_glof_obs": {
-        const byAlert = { normal: 0, watch: 0, warning: 0, emergency: 0 };
+        const WORD = {
+          normal: "Normal", warning: "Warning", prealarm: "Pre-alarm",
+          alarm: "Alarm", error: "Error", inactive: "Inactive",
+        };
+        const byState = { normal: 0, warning: 0, prealarm: 0, alarm: 0, error: 0, inactive: 0 };
+        let gauges = 0, gaugesLive = 0;
         for (const f of features) {
-          const lbl = String(props(f).alert_label || "").toLowerCase();
-          if (lbl in byAlert) byAlert[lbl]++;
+          const p = props(f);
+          const st = String(p.state || "inactive").toLowerCase();
+          if (st in byState) byState[st]++;
+          if (p.role === "lake gauge") {
+            gauges++;
+            if (st !== "inactive") gaugesLive++;
+          }
         }
-        const hs = Object.entries(byAlert).filter(([, n]) => n > 0)
-          .map(([lvl, n]) => ({ label: `${lvl[0].toUpperCase() + lvl.slice(1)} · ${n} station${n === 1 ? "" : "s"}` }));
-        const critical = byAlert.warning + byAlert.emergency;
+        const hs = Object.entries(byState).filter(([, n]) => n > 0)
+          .map(([st, n]) => ({ label: `${WORD[st]} · ${n} station${n === 1 ? "" : "s"}` }));
+        // Error is a fault, not a risk, so it is deliberately not counted as critical.
+        const critical = byState.warning + byState.prealarm + byState.alarm;
+        const worst = byState.alarm > 0 ? "Alarm" : byState.prealarm > 0 ? "Pre-alarm" : "Warning";
         return {
           hotspots: hs,
           meaning: critical > 0
-            ? `${critical} GLOF station${critical === 1 ? "" : "s"} at Warning or Emergency alert.`
-            : `GLOF network in Normal or Watch state — no critical outlets.`,
-          forecast: `Correlate with upstream rainfall and glacier-lake area for burst risk.`,
+            ? `${critical} station${critical === 1 ? "" : "s"} at Warning or above, the worst at ${worst} — PMD's own state on its own gauge.`
+            : `No station is in alert. ${gaugesLive} of ${gauges} lake gauges are reporting; the rest have been silent over 48 hours and their valleys are unwatched.`,
+          forecast: `A gauge reports a surge that has already started, so it is a few hours of warning downstream, not a forecast. Read it with snowmelt conditions and upstream rain, and with the glacier-lake inventory for which lakes sit above the gauge.`,
           mitigation: critical > 0
-            ? `Notify local administration in the affected valley; verify downstream evacuation triggers with FFD.`
-            : `Continue routine GLOF monitoring.`,
+            ? `Check the station's trend before acting — one reading can be a sensor fault. Then notify the valley administration and confirm downstream triggers with FFD.`
+            : byState.inactive > 0
+              ? `Routine monitoring. ${byState.inactive} silent station${byState.inactive === 1 ? "" : "s"} need servicing: a silent gauge is not a calm one.`
+              : `Routine monitoring.`,
         };
       }
       case "pmd_lightning": {

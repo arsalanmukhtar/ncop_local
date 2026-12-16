@@ -72,10 +72,21 @@ async function _fetchWithRetry(url) {
   throw lastErr || new Error(`GCOP fetch ${url}: exhausted retries`);
 }
 
+// When a URL has failed every retry, remember that for a few minutes so repeated callers
+// get the last good copy (or a quick failure) instead of re-requesting a down upstream.
+const _FAIL_PAUSE_MS = 5 * 60 * 1000;
+const _failedUntil = new Map();   // url -> ms epoch
+const _lastGood = new Map();      // url -> last successful payload (this page session)
+
 export async function fetchGcopCached(url, ttlSeconds = 300) {
   const now = Date.now();
   const cached = _cache.get(url);
   if (cached && cached.expiresAt > now) return cached.data;
+
+  if ((_failedUntil.get(url) || 0) > now) {
+    if (_lastGood.has(url)) return _lastGood.get(url);
+    throw new Error(`GCOP fetch ${url}: upstream unavailable (paused after recent failure)`);
+  }
 
   const inflight = _pending.get(url);
   if (inflight) return inflight;
@@ -85,7 +96,13 @@ export async function fetchGcopCached(url, ttlSeconds = 300) {
       const resp = await _fetchWithRetry(url);
       const data = await resp.json();
       _cache.set(url, { data, expiresAt: Date.now() + ttlSeconds * 1000 });
+      _lastGood.set(url, data);
+      _failedUntil.delete(url);
       return data;
+    } catch (err) {
+      _failedUntil.set(url, Date.now() + _FAIL_PAUSE_MS);
+      if (_lastGood.has(url)) return _lastGood.get(url);
+      throw err;
     } finally {
       _pending.delete(url);
     }
@@ -117,7 +134,11 @@ export function getFfdRivers() {
  * Server caches ~5 min; we mirror the TTL.
  */
 export function getPmdStations() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/stations/`, 300);
+  // NCOP's live merge first (PMD SYNOP via WMO GTS, airport METARs, PMD flood AWS): PMD Monitor
+  // stopped taking in METAR/SYNOP on 31 Oct 2026. GCOP's Monitor copy only if NCOP's is down.
+  return fetchGcopCached(`${window.location.origin}/api/pmd/stations-live/`, 300)
+    .then((d) => (d && Array.isArray(d.features) && d.features.length ? d : Promise.reject(new Error("empty"))))
+    .catch(() => fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/stations/`, 300));
 }
 
 // ---------------------------------------------------------------------------
@@ -170,9 +191,40 @@ export function getPmdMonsoon(warningOnly = false) {
   return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/monsoon/${suffix}`, 300);
 }
 
-/** §3.5 — GLOF observations (~250 stations).  Server caches 2m. */
+/** §3.5 — GLOF observations, as relayed by GCOP from PMD Monitor.
+ *  NOT USED any more: since before 4 Dec 2026 this answers with 185 stations whose
+ *  every reading is null and every station OFFLINE, while 147 still carry a stale
+ *  "WARNING" label. `getPmdGlofStations()` reaches the same sensors live instead.
+ *  Kept so the old feed can still be compared against the live one. */
 export function getPmdGlofObs() {
   return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/glof-obs/`, 120);
+}
+
+/** Glacier-lake / GLOF stations, live from PMD's Parameters API via NCOP.
+ *  Readings merged across the elements a lake outburst shows in, each station carrying
+ *  PMD's own alert state. Upstream refreshes on a 10-minute cron, so 5 min here. */
+export function getPmdGlofStations() {
+  return fetchGcopCached(`${window.location.origin}/api/pmd/glof/stations/`, 300);
+}
+
+/** The parameter roster (42 elements), plus PMD's state colours and network totals. */
+export function getPmdGlofElements() {
+  return fetchGcopCached(`${window.location.origin}/api/pmd/glof/elements/`, 3600);
+}
+
+/** Every station reporting one parameter, with that parameter's own alert state. */
+export function getPmdGlofParameter(element) {
+  const q = encodeURIComponent(element || "Water Level");
+  return fetchGcopCached(`${window.location.origin}/api/pmd/glof/parameter/?element=${q}`, 300);
+}
+
+/** The reading series behind one station + one parameter, for a trend chart. */
+export function getPmdGlofTrend(element, stationId, days = 1) {
+  const q = encodeURIComponent(element || "Water Level");
+  const d = Math.max(1, Math.min(365, Number(days) || 1));
+  return fetchGcopCached(
+    `${window.location.origin}/api/pmd/glof/trend/?element=${q}&station=${encodeURIComponent(stationId)}&days=${d}`,
+    300);
 }
 
 /** §3.6 — Recent lightning strikes.  Server caches 3m; `hours` in [1,48]. */
@@ -181,9 +233,10 @@ export function getPmdLightning(hours = 1) {
   return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/lightning/?hours=${h}`, 180);
 }
 
-/** §3.7 — 12-period city forecast.  Server caches 30m. */
+/** City forecast in 12-hour steps for 50 Pakistani cities, from the latest ECMWF run (NCOP).
+ *  PMD Monitor's city forecast stopped in Aug 2026, so it is no longer used. */
 export function getPmdCityForecast() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/monitor/city-forecast/`, 1800);
+  return fetchGcopCached(`${window.location.origin}/api/pmd/city-forecast/`, 1800);
 }
 
 /** §3.9 — Static glacier lake inventory (2018–2021).  Server caches 24h. */
@@ -202,7 +255,11 @@ export function getPmdPublicForecast() {
 
 /** §4.1 — NWFC station observations (second-opinion vs §3.1). */
 export function getNwfcObservations() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/observations/`, 300);
+  // NCOP's own scraper first (works once PMD lets this server through weather.gov.pk's
+  // Cloudflare check); GCOP's copy as the fallback.
+  return fetchGcopCached(`${window.location.origin}/api/pmd/nwfc/observations/`, 300)
+    .then((d) => (d && Array.isArray(d.features) && d.features.length ? d : Promise.reject(new Error("empty"))))
+    .catch(() => fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/observations/`, 300));
 }
 
 /** §4.2 — Daily city forecast (NWFC).  Server caches 6h. */
@@ -217,7 +274,11 @@ export function getNwfcReports() {
 
 /** §4.4 — Multi-day narrative weather outlook (prose per day). */
 export function getNwfcWeeklyOutlook() {
-  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/weekly-outlook/`, 3600);
+  // PMD's own outlook via GCOP first; if GCOP cannot reach PMD (502), NCOP's outlook written from
+  // the live ECMWF forecast, same shape, flagged `fallback` (district_reports.EcmwfOutlookView).
+  return fetchGcopCached(`${GCOP_BASE_URL}/api/pmd/nwfc/weekly-outlook/`, 3600)
+    .then((d) => (d && Array.isArray(d.days) && d.days.length ? d : Promise.reject(new Error("empty outlook"))))
+    .catch(() => fetchGcopCached(`${window.location.origin}/api/pmd/nwfc/weekly-outlook/`, 1800));
 }
 
 /**

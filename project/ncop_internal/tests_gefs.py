@@ -141,7 +141,9 @@ class BuildTests(_Tmp):
     def test_build_publishes_atomically_and_prunes(self):
         for run in ("2026111500", "2026111600", "2026111700", "2026111800", "2026111900"):
             self._build(run)
-        self.assertEqual(gc.built_runs(), ["2026111600", "2026111700", "2026111800", "2026111900"])   # keeps 4 (lag)
+        # Only the newest run is kept. An older run can never be served again - past days are
+        # dropped from the front, so it is only a shorter, staler outlook of the same thing.
+        self.assertEqual(gc.built_runs(), ["2026111900"])
         m = gc.manifest()
         self.assertEqual((m["run"], m["data_version"]), ("2026111900", gc.DATA_VERSION))
         fr = m["frames"]["precip"]
@@ -379,6 +381,11 @@ class LagTests(_Tmp):
             self.assertAlmostEqual(v["value"], 1.0, places=1)
 
     def test_served_run_upgraded_when_recipe_changes(self):
+        # A deployment with lagging switched on keeps as many runs as the blend has members;
+        # _KEEP_RUNS is read from LAG_WEIGHTS at import, so both move together here.
+        keep = mock.patch.object(gc, "_KEEP_RUNS", 2)
+        keep.start()
+        self.addCleanup(keep.stop)
         for i, run in enumerate(("2026111800", "2026111900")):
             with mock.patch.object(gc, "fetch_step", side_effect=_fake_step_offset(2.0 * i)):
                 self.assertTrue(gc.build_run(run))
@@ -574,3 +581,194 @@ class ConfidenceTests(SimpleTestCase):
         # tiny absolute error is High even without skill (e.g. dry-season rain)
         self.assertEqual(int(gcal.confidence_level(np.array([0.4]), np.array([-0.2]), "precip")[0]), 2)
         self.assertEqual(int(gcal.confidence_level(np.array([3.0]), np.array([0.2]), "precip")[0]), 1)
+
+
+class TheNewestRunIsTheOnlyOne(_Tmp):
+    """Only the newest run is served, so only the newest is kept - but never at the cost of a
+    blank layer: the old one goes only once the new one is on disk."""
+
+    def test_the_old_run_survives_until_the_new_one_is_published(self):
+        self._build("2026111800")
+        seen = {}
+        real = gc._publish
+
+        def spy(tmp, run):
+            seen["before"] = gc.built_runs()
+            real(tmp, run)
+            seen["after"] = gc.built_runs()
+        with mock.patch.object(gc, "_publish", spy):
+            self._build("2026111900")
+        self.assertEqual(seen["before"], ["2026111800"], "the old run must still be servable")
+        self.assertIn("2026111900", seen["after"])
+        self.assertEqual(gc.built_runs(), ["2026111900"])
+
+    def test_keep_runs_never_drops_below_what_the_blend_needs(self):
+        self.assertGreaterEqual(gc._KEEP_RUNS, len(gc.LAG_WEIGHTS))
+        self.assertGreaterEqual(gc._KEEP_RUNS, 1)
+
+    def test_pruning_without_a_current_run_keeps_everything(self):
+        """A rebuild for a new layout must not empty the directory on the way."""
+        self._build("2026111900")
+        with mock.patch.object(gc, "DATA_VERSION", gc.DATA_VERSION + 1):
+            self.assertEqual(gc.built_runs(), [])
+            gc._prune()
+        self.assertEqual(gc.built_runs(), ["2026111900"])
+
+
+class ABuildThatDiedDoesNotBlockTheNextOne(_Tmp):
+    """A GEFS build lives in a thread of the web process and dies when that process does. The
+    lock and the half-built directory it leaves behind used to keep the outlook days behind."""
+
+    def test_a_lock_from_a_dead_process_is_taken_at_once(self):
+        with open(gc._lock_path(), "w", encoding="utf-8") as f:
+            f.write("999999")                       # a pid that is not running
+        self.assertTrue(gc._lock_dead())
+        self.assertFalse(gc.building(), "a dead build must not be reported as running")
+        self.assertTrue(gc._acquire_lock(), "the next build must not wait for the stale timeout")
+        gc._release_lock()
+
+    def test_a_live_build_still_holds_the_door(self):
+        self.assertTrue(gc._acquire_lock())        # written with this process's own pid
+        try:
+            self.assertFalse(gc._lock_dead())
+            self.assertTrue(gc.building())
+            self.assertFalse(gc._acquire_lock(), "two builds may not run at once")
+        finally:
+            gc._release_lock()
+        self.assertFalse(gc.building())
+
+    def test_an_unreadable_lock_still_times_out(self):
+        with open(gc._lock_path(), "w", encoding="utf-8") as f:
+            f.write("not a pid")
+        self.assertEqual(gc._lock_owner(), 0)
+        self.assertFalse(gc._lock_dead())          # young: left alone
+        old = os.path.getmtime(gc._lock_path()) - gc._LOCK_STALE_SECONDS - 60
+        os.utime(gc._lock_path(), (old, old))
+        self.assertTrue(gc._lock_dead())
+
+    def test_pid_liveness_never_signals_the_process(self):
+        """os.kill(pid, 0) is a test on POSIX and a TERMINATE on Windows. This must never be the
+        thing that stops the user's own server."""
+        self.assertTrue(gc._pid_alive(os.getpid()))
+        self.assertFalse(gc._pid_alive(0))
+        self.assertFalse(gc._pid_alive(None))
+        self.assertFalse(gc._pid_alive(999999))
+        with mock.patch.object(os, "kill", side_effect=AssertionError("os.kill must not be used")) as k:
+            if os.name == "nt":
+                gc._pid_alive(os.getpid())
+                k.assert_not_called()
+
+    def test_the_wreck_of_a_killed_build_is_cleared(self):
+        self._build("2026111900")
+        wreck = os.path.join(gc._root(), ".tmp-2026121300-dead01")
+        os.makedirs(wreck)
+        with open(os.path.join(wreck, "precip_d01.png"), "wb") as f:
+            f.write(b"x")
+        self.assertFalse(gc.building())
+        gc._prune()
+        self.assertFalse(os.path.exists(wreck), "an orphan half-build must not pile up for days")
+
+    def test_a_live_builds_own_directory_is_left_alone(self):
+        self._build("2026111900")
+        mine = os.path.join(gc._root(), ".tmp-2026121300-mine01")
+        os.makedirs(mine)
+        self.assertTrue(gc._acquire_lock())
+        try:
+            gc._prune()
+            self.assertTrue(os.path.exists(mine), "prune must not delete the running build's work")
+        finally:
+            gc._release_lock()
+
+    def test_refresh_clears_the_wreckage_before_it_decides(self):
+        """The order matters: a dead lock cleared only AFTER build_run is asked to run is a dead
+        lock that still blocked this refresh."""
+        self._build("2026111900")
+        with open(gc._lock_path(), "w", encoding="utf-8") as f:
+            f.write("999999")
+        with mock.patch.object(gc, "find_latest_complete_run", return_value="2026111900"):
+            gc.refresh(force_check=True)
+        self.assertFalse(os.path.exists(gc._lock_path()))
+
+
+class ItSaysHowOldTheOutlookIs(_Tmp):
+    def test_a_fresh_run_is_not_stale(self):
+        self._build("2026111900")
+        fr = gc.frames("precip", lambda p: f"/m/{p}")
+        self.assertEqual(fr["run"], "2026111900")
+        self.assertAlmostEqual(fr["run_age_hours"], 1.0, places=1)
+        self.assertFalse(fr["run_stale"])
+        self.assertEqual(fr["extra_lead_days"], 0)
+        self.assertEqual(fr["first_day"], 1)
+
+    def test_an_old_run_is_served_but_labelled(self):
+        """A stale outlook beats a blank layer - but every day it serves carries the extra lead,
+        and saying so is the only honest way to show it."""
+        from datetime import datetime, timezone
+        self._build("2026111900")
+        self.now.return_value = datetime(2026, 12, 2, 1, tzinfo=timezone.utc)   # 13 days later
+        fr = gc.frames("precip", lambda p: f"/m/{p}")
+        self.assertEqual(fr["run"], "2026111900")
+        self.assertTrue(fr["run_stale"])
+        self.assertGreater(fr["run_age_hours"], gc._STALE_RUN_HOURS)
+        self.assertEqual(fr["extra_lead_days"], 13)
+        self.assertEqual(fr["first_day"], 14)
+        self.assertEqual(len(fr["frames"]), gc.DAYS - 13)
+        self.assertEqual(fr["frames"][0]["day"], 14, "day 1 on the map is the run's day 14")
+
+    def test_the_age_is_measured_from_the_runs_own_init(self):
+        self.assertIsNone(gc.run_age_hours({}))
+        self.assertIsNone(gc.run_age_hours({"init_time": "nonsense"}))
+        self.assertAlmostEqual(gc.run_age_hours({"init_time": "2026-11-19T00:00:00+00:00"}), 1.0, places=1)
+
+    def test_health_names_the_run_on_the_map_and_whether_a_newer_exists(self):
+        self._build("2026111900")
+        gc._state["latest"] = "2026121300"
+        h = gc.health()
+        self.assertEqual(h["served_run"], "2026111900")
+        self.assertTrue(h["upstream_is_newer"])
+        self.assertFalse(h["served_stale"])
+        self.assertEqual(h["orphan_build_dirs"], [])
+        self.assertIsNone(h["lock_owner_pid"])
+        gc._state["latest"] = "2026111900"
+        self.assertFalse(gc.health()["upstream_is_newer"])
+
+
+class ChasingTheNewestRunNeverTakesAHalfOne(_Tmp):
+    """The whole risk of always wanting the newest run: a 00Z run's day-35 extension uploads
+    hours after its day-16 files, so for part of every morning the newest run on the server is
+    real but incomplete. Taking it would serve a 35-day outlook with missing days."""
+
+    def test_an_incomplete_newest_run_is_skipped_for_yesterdays_complete_one(self):
+        from datetime import datetime, timezone
+        complete = set()
+        for prod in gc._PRODUCTS:
+            prefix = f"gefs.20261213/00/atmos/{prod['path']}.f"
+            for h in prod["leads"]:
+                complete |= {f"{prefix}{h:03d}", f"{prefix}{h:03d}.idx"}
+        # 14 Dec is uploaded only as far as day 16; 13 Dec is whole.
+        partial = set()
+        prefix = f"gefs.20261214/00/atmos/{gc._HR['path']}.f"
+        for h in gc._HR["leads"]:
+            partial |= {f"{prefix}{h:03d}", f"{prefix}{h:03d}.idx"}
+
+        def listing(pref):
+            return {n for n in complete | partial if n.startswith(pref)}
+        with mock.patch.object(gc, "_listing", side_effect=listing):
+            got = gc.find_latest_complete_run(now=datetime(2026, 12, 14, 6, tzinfo=timezone.utc))
+        self.assertEqual(got, "2026121300", "a half-uploaded run must never be served")
+
+    def test_a_listing_failure_does_not_pick_a_worse_run_silently(self):
+        from datetime import datetime, timezone
+        with mock.patch.object(gc, "_listing", side_effect=OSError("network down")):
+            self.assertIsNone(gc.find_latest_complete_run(now=datetime(2026, 12, 14, tzinfo=timezone.utc)))
+
+    def test_discovery_does_not_look_back_further_than_the_lookback(self):
+        from datetime import datetime, timezone
+        seen = []
+
+        def listing(pref):
+            seen.append(pref.split("/")[0])
+            return set()
+        with mock.patch.object(gc, "_listing", side_effect=listing):
+            gc.find_latest_complete_run(now=datetime(2026, 12, 14, tzinfo=timezone.utc), lookback_days=2)
+        self.assertEqual(sorted(set(seen)), ["gefs.20261212", "gefs.20261213", "gefs.20261214"])

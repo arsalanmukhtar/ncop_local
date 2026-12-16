@@ -41,6 +41,7 @@ from shapely.geometry import (
 )
 from shapely.geometry.polygon import orient
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from typing import Optional, Tuple, List, Dict, Any
@@ -116,7 +117,6 @@ User = get_user_model()
 def dashboard_view(request):
     return render(request, "dashboard.html", {
         "mapbox_token": settings.MAPBOX_ACCESS_TOKEN,
-        "metblut": settings.METEOBLUE_TOKEN,  # ← add this line
         "waqi_token": settings.WAQI_API_TOKEN,  # ← add this line
     })
 
@@ -661,28 +661,195 @@ PAKISTAN_HEATWAVE_CITIES = [
 _HEATWAVE_API_SEMAPHORE = threading.Semaphore(8)
 # Single shared session with retry/backoff.
 _heatwave_session = requests.Session()
+def _heatwave_retry():
+    """Retry policy for Open-Meteo that can never sleep until tomorrow.
+
+    Measured 14 December 2026: when the free daily allowance is spent, Open-Meteo answers 429 with
+    `Retry-After: 49694` - 13.8 HOURS - and urllib3 honours that header by default, sleeping for it
+    INSIDE the request, where the 8-second timeout cannot see it. Forty cities doing that behind an
+    8-wide semaphore hung the Decision Board's build indefinitely; the board never finished and the
+    card reported "the board is being prepared" forever.
+
+    The quota is honoured by NOT CALLING (see _om_quota_blocked), never by sleeping in a request.
+    """
+    # 429 is deliberately NOT in status_forcelist. urllib3 turns an exhausted retry into a raised
+    # MaxRetryError instead of returning the response, so retrying a 429 here hid the response -
+    # and with it the X-RateLimit-Reset header the quota gate is built on, which is why the gate
+    # stayed open and all forty cities kept calling. A daily-allowance 429 is not transient; it is
+    # answered by not calling again, not by calling again sooner.
+    kw = dict(total=2, backoff_factor=0.4, status_forcelist=(500, 502, 503, 504),
+              allowed_methods=("GET",), respect_retry_after_header=False)
+    try:
+        return Retry(**kw)
+    except TypeError:                     # very old urllib3: allowed_methods was method_whitelist
+        kw["method_whitelist"] = kw.pop("allowed_methods")
+        return Retry(**kw)
+
+
 _heatwave_session.mount(
     "https://",
-    HTTPAdapter(
-        max_retries=Retry(
-            total=2,
-            backoff_factor=0.4,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=("GET",),
-        ),
-        pool_connections=16,
-        pool_maxsize=32,
-    ),
+    HTTPAdapter(max_retries=_heatwave_retry(), pool_connections=16, pool_maxsize=32),
 )
+
+# Open-Meteo's free allowance is a DAILY one (10,000 requests, X-RateLimit-Window 86400) and it is
+# shared by every part of NCOP that calls the API - the heat watch, the popup charts and the
+# board's meteogram. Once it is spent, asking again cannot succeed before the reset, so the gate
+# below remembers the reset time and the callers return the cache instead of queuing 40 requests
+# that are all certain to fail.
+_OM_QUOTA = {"until": 0.0, "note": ""}
+_OM_QUOTA_LOCK = threading.Lock()
+
+
+def _om_quota_blocked():
+    """True while Open-Meteo's daily allowance is known to be spent."""
+    return time.time() < _OM_QUOTA["until"]
+
+
+def _om_quota_note():
+    return _OM_QUOTA["note"] if _om_quota_blocked() else ""
+
+
+def _om_quota_clear():
+    """Forget a recorded quota block. For tests, and for an operator who knows the allowance was
+    raised or the window rolled over and does not want to wait for the recorded reset."""
+    with _OM_QUOTA_LOCK:
+        _OM_QUOTA.update(until=0.0, note="")
+
+
+def _om_note_quota(response):
+    """Remember a daily-quota 429, so the next caller does not repeat it.
+
+    The reset time comes from the upstream's own X-RateLimit-Reset (a unix time). Retry-After is
+    deliberately NOT used to sleep anywhere - only to work out when it is worth asking again.
+    """
+    until = None
+    for header, absolute in (("X-RateLimit-Reset", True), ("Retry-After", False)):
+        raw = response.headers.get(header)
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        until = v if absolute else time.time() + v
+        break
+    if until is None:
+        until = time.time() + 3600
+    # Never gate for more than a day: the window IS a day, and a clock skew must not lock NCOP out.
+    until = min(until, time.time() + 86400)
+    with _OM_QUOTA_LOCK:
+        if until > _OM_QUOTA["until"]:
+            left = max(0, int(until - time.time()))
+            _OM_QUOTA.update(
+                until=until,
+                note=(f"Open-Meteo's free daily allowance is spent; it resets in about "
+                      f"{left // 3600} h {left % 3600 // 60} min. Cached readings are shown "
+                      f"until then."))
+            logger.warning("Open-Meteo daily quota exhausted; not calling again for %d s", left)
+
+
+# --------------------------------------------------------------------------- MET Norway
+# An independent, keyless, open-licence source for the same quantities Open-Meteo serves, used as
+# a FALLBACK only: while Open-Meteo's allowance holds, this costs exactly nothing. MET Norway's
+# terms require an identifying User-Agent and that clients cache rather than re-poll, so every
+# city's reading is kept on disk until the upstream's own Expires time, the shared 8-wide
+# semaphore caps concurrency, and only cities whose cached reading has expired are fetched.
+# Licence: Norwegian Licence for Open Government Data / CC BY 4.0, attribution carried in the
+# payload's `attribution` field so whatever renders it can show the credit the licence asks for.
+METNO_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+# Identifies the application, as MET Norway asks. Deliberately carries NO personal detail.
+METNO_UA = "NCOP/1.0 (National Common Operating Picture; operational multi-hazard monitoring)"
+METNO_ATTRIBUTION = "Forecast from MET Norway (api.met.no), NLOD / CC BY 4.0"
+METNO_TTL_S = 1800              # floor; the upstream's Expires header extends it when it is later
+METNO_TIMEOUT = 8
+
+_metno_session = requests.Session()
+_metno_session.headers.update({"User-Agent": METNO_UA, "Accept": "application/json"})
+_metno_session.mount("https://", HTTPAdapter(max_retries=_heatwave_retry(),
+                                             pool_connections=8, pool_maxsize=16))
+
+
+def _metno_city(city):
+    """One city's current conditions from MET Norway, from disk where still fresh, else fetched."""
+    ck = f"metno-now:{city['name']}:{round(float(city['lat']), 3)}:{round(float(city['lon']), 3)}"
+    hit = _heatwave_disk_get(ck, METNO_TTL_S)
+    if hit is not None:
+        return hit
+    with _HEATWAVE_API_SEMAPHORE:
+        try:
+            r = _metno_session.get(METNO_URL, params={"lat": round(float(city["lat"]), 4),
+                                                      "lon": round(float(city["lon"]), 4)},
+                                   timeout=METNO_TIMEOUT)
+            if r.status_code != 200:
+                logger.warning("MET Norway non-200 (%s) for %s", r.status_code, city["name"])
+                return None
+            doc = r.json()
+        except Exception as exc:
+            logger.warning("MET Norway fetch failed for %s: %s", city["name"], exc)
+            return None
+    series = ((doc.get("properties") or {}).get("timeseries") or [])
+    if not series:
+        return None
+    step = series[0]
+    inst = (((step.get("data") or {}).get("instant") or {}).get("details") or {})
+    temp = inst.get("air_temperature")
+    if temp is None:
+        return None
+    nxt = lambda k, f: (((step.get("data") or {}).get(k) or {}).get("details") or {}).get(f)
+    # Daily max/min come from the next 6 hours where MET publishes them; they are a SHORT-RANGE
+    # max, not a calendar-day max, so they are only used to fill a gap and never relabelled.
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [city["lon"], city["lat"]]},
+        "properties": {
+            "name": city["name"], "province": city.get("province", ""),
+            "temperature": temp,
+            "apparent_temperature": None,
+            "humidity": inst.get("relative_humidity"),
+            "precipitation": nxt("next_1_hours", "precipitation_amount"),
+            "wind_speed": inst.get("wind_speed"),
+            "weather_code": None,
+            "weather": ((step.get("data") or {}).get("next_1_hours") or {}).get("summary", {}).get("symbol_code"),
+            "temp_max": nxt("next_6_hours", "air_temperature_max"),
+            "temp_min": nxt("next_6_hours", "air_temperature_min"),
+            "alert_level": _heatwave_alert(temp),
+            "updated": step.get("time"),
+            "source": "met_no",
+            "is_forecast": True,
+        },
+    }
+    _heatwave_disk_put(ck, feature)
+    return feature
+
+
+def _heatwave_alert(temp):
+    """Heatwave alert tier (PMD-style thresholds for Pakistan). One definition, both sources."""
+    if not isinstance(temp, (int, float)):
+        return "Normal"
+    if temp >= 48:
+        return "Extreme"
+    if temp >= 44:
+        return "Severe"
+    if temp >= 40:
+        return "High"
+    if temp >= 36:
+        return "Elevated"
+    return "Normal"
 
 
 def _heatwave_get(url, params, timeout=8):
-    """Rate-limited GET wrapper for Open-Meteo. Returns (json, error)."""
+    """Rate-limited GET wrapper for Open-Meteo. Returns (json, error).
+
+    Returns immediately, without a request, while the daily allowance is known to be spent: forty
+    cities each discovering that for themselves is forty pointless round trips on every build.
+    """
+    if _om_quota_blocked():
+        return None, {"status": 429, "quota": True, "body": {"reason": _om_quota_note()}}
     with _HEATWAVE_API_SEMAPHORE:
         try:
             r = _heatwave_session.get(url, params=params, timeout=timeout)
             if r.status_code == 200:
                 return r.json(), None
+            if r.status_code == 429:
+                _om_note_quota(r)
             # Surface upstream error messages (helps debug 4xx mistakes).
             try:
                 body = r.json()
@@ -833,17 +1000,7 @@ class HeatwaveMonitoringView(View):
             t_min = (daily.get("temperature_2m_min") or [None])[0]
         except Exception:
             t_max = t_min = None
-        # Heatwave alert tier (PMD-style thresholds for Pakistan)
-        alert = "Normal"
-        if isinstance(temp, (int, float)):
-            if temp >= 48:
-                alert = "Extreme"
-            elif temp >= 44:
-                alert = "Severe"
-            elif temp >= 40:
-                alert = "High"
-            elif temp >= 36:
-                alert = "Elevated"
+        alert = _heatwave_alert(temp)
         feature = {
             "type": "Feature",
             "geometry": {"type": "Point", "coordinates": [city["lon"], city["lat"]]},
@@ -868,6 +1025,108 @@ class HeatwaveMonitoringView(View):
             _heatwave_disk_put(ck, feature)
         return feature
 
+    # ---------------------------------------------------------------- open-source fallback
+    # When Open-Meteo's daily allowance is spent, NCOP does not go blank: it answers from ECMWF
+    # IFS, which it already holds. pmd_live.city_forecast() is built from the same Earth Engine
+    # IFS run the district reports use, covers 49 named Pakistani cities, and costs no external
+    # quota at all. Every feature says which source it came from, because an IFS FORECAST is not
+    # a station observation and must never be presented as one.
+    FALLBACK_SOURCE = "ECMWF IFS (via Earth Engine), the same run as NCOP's district reports"
+
+    def _from_metno(self):
+        """The heat watch rebuilt from MET Norway: an independent, keyless, open-licence model.
+
+        Only reached when Open-Meteo cannot answer, so in normal operation it costs nothing. Each
+        city is cached on disk, so even in the degraded state a build fetches only what expired.
+        """
+        feats = []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for fut in as_completed([ex.submit(_metno_city, c)
+                                     for c in PAKISTAN_HEATWAVE_CITIES]):
+                try:
+                    f = fut.result()
+                except Exception:
+                    continue
+                if f:
+                    feats.append(f)
+        if not feats:
+            return None
+        return {"type": "FeatureCollection", "features": feats, "source": "met_no",
+                "fallback": True, "attribution": METNO_ATTRIBUTION,
+                "note": ("These are MET Norway FORECAST values for each city, not current "
+                         "observations. "
+                         + (_om_quota_note() or "Open-Meteo could not be reached.")).strip(),
+                "source_detail": "MET Norway Locationforecast 2.0 (api.met.no)"}
+
+    def _fallback(self):
+        """Every source NCOP can answer the heat watch from, in COST order.
+
+        The order is deliberate. MET Norway is an independent external model and the closest
+        substitute for what this layer claims to show, so it goes first once Open-Meteo is out;
+        NCOP's own ECMWF IFS city forecast needs no external call at all and is the floor under
+        both. Whichever answers, the payload says which one it was and that it is a forecast.
+        """
+        for fn in (self._from_metno, self._from_ifs):
+            try:
+                got = fn()
+            except Exception:
+                logger.warning("heat-watch fallback %s failed", fn.__name__, exc_info=True)
+                continue
+            if got:
+                return got
+        return None
+
+    def _from_ifs(self):
+        """The heat watch rebuilt from the ECMWF IFS city forecast, or None if that is empty too."""
+        try:
+            from . import pmd_live
+            doc = pmd_live.city_forecast()
+        except Exception:
+            logger.warning("IFS fallback for the heat watch failed", exc_info=True)
+            return None
+        feats = (doc or {}).get("features") or []
+        if not feats:
+            return None
+        province = {c["name"].strip().lower(): c.get("province", "")
+                    for c in PAKISTAN_HEATWAVE_CITIES}
+        out = []
+        for f in feats:
+            p = f.get("properties") or {}
+            temp = p.get("temp")
+            if temp is None:
+                continue
+            out.append({
+                "type": "Feature", "geometry": f.get("geometry"),
+                "properties": {
+                    "name": p.get("name"),
+                    "province": province.get(str(p.get("name") or "").strip().lower(), ""),
+                    "temperature": temp,
+                    # IFS does not publish an apparent temperature, and inventing one from
+                    # temperature alone would be a different quantity wearing the same label.
+                    "apparent_temperature": None,
+                    "humidity": p.get("humidity"),
+                    "precipitation": p.get("precipitation"),
+                    "wind_speed": p.get("wind_speed"),
+                    # Not an Open-Meteo WMO code; the IFS lane carries a worded summary instead.
+                    "weather_code": None,
+                    "weather": p.get("weather"),
+                    "temp_max": p.get("temp_max"),
+                    "temp_min": p.get("temp_min"),
+                    "alert_level": _heatwave_alert(temp),
+                    "updated": (doc or {}).get("run"),
+                    "source": "ecmwf_ifs",
+                    "is_forecast": True,
+                },
+            })
+        if not out:
+            return None
+        return {"type": "FeatureCollection", "features": out, "source": "ecmwf_ifs",
+                "fallback": True, "run": (doc or {}).get("run"),
+                "note": ("These are ECMWF IFS FORECAST values for each city, not current "
+                         "observations. "
+                         + (_om_quota_note() or "Open-Meteo could not be reached.")).strip(),
+                "source_detail": self.FALLBACK_SOURCE}
+
     def _read_cache(self):
         with self._cache_lock:
             if self._cache["data"] and self._cache["ts"]:
@@ -876,8 +1135,12 @@ class HeatwaveMonitoringView(View):
         return None
 
     def _write_cache(self, data):
+        # MUTATE the shared dict rather than rebinding self._cache: `self._cache = {...}` creates
+        # an INSTANCE attribute that shadows the class one, and Django builds a new instance per
+        # request, so the "hot in-memory cache" never survived a single request. Measured: two
+        # consecutive calls both rebuilt the whole 40-city aggregate.
         with self._cache_lock:
-            self._cache = {"data": data, "ts": datetime.now()}
+            type(self)._cache.update(data=data, ts=datetime.now())
 
     def get(self, request, *args, **kwargs):
         # 1. Hot in-memory cache
@@ -892,7 +1155,17 @@ class HeatwaveMonitoringView(View):
             self._write_cache(disk_cached)
             return JsonResponse(disk_cached)
 
-        # 3. Network — _fetch_city_now itself reads/writes per-city disk
+        # 3. Allowance spent? Then do not queue forty requests that are all certain to fail -
+        # answer from ECMWF IFS, which NCOP already holds and which costs no external quota.
+        if _om_quota_blocked():
+            fb = self._fallback()
+            if fb is not None:
+                self._write_cache(fb)
+                r = JsonResponse(fb)
+                r["Cache-Control"] = "public, max-age=600"
+                return r
+
+        # 4. Network — _fetch_city_now itself reads/writes per-city disk
         # entries, so cities whose samples are still fresh skip the API.
         features = []
         with ThreadPoolExecutor(max_workers=10) as executor:
@@ -905,7 +1178,17 @@ class HeatwaveMonitoringView(View):
                 except Exception as exc:
                     logger.debug("Heatwave city fetch failed: %s", exc)
 
-        geojson = {"type": "FeatureCollection", "features": features}
+        if not features:
+            # Nothing came back - quota, outage or a blocked network. Answer from IFS rather than
+            # handing the map an empty layer that reads as "no heat anywhere".
+            fb = self._fallback()
+            if fb is not None:
+                self._write_cache(fb)
+                r = JsonResponse(fb)
+                r["Cache-Control"] = "public, max-age=600"
+                return r
+
+        geojson = {"type": "FeatureCollection", "features": features, "source": "open_meteo"}
         self._write_cache(geojson)
         if features:
             _heatwave_disk_put(disk_key, geojson)
@@ -1739,6 +2022,76 @@ EONET_BASE = "https://eonet.gsfc.nasa.gov/api/v3"
 USGS_BASE = "https://earthquake.usgs.gov/fdsnws/event/1"
 GEOGLOWS_BASE = "https://geoglows.ecmwf.int/api"
 
+# ---- GDACS: how the six hazard-event layers are really fetched -------------
+#
+# Measured live against the GDACS API on 16 December 2026. Three things about
+# it are not obvious, and each one of them had broken a layer:
+#
+#  1. "geteventlist/MAP" is dead. It answers 400 "Eventtype is required." no
+#     matter what it is sent, so all six GDACS layers were drawing nothing at
+#     all. "geteventlist/SEARCH" is the endpoint that still works.
+#  2. SEARCH ignores "eventtypes". Asked for "EQ,TC" it hands back the same
+#     all-hazard list as if it had been asked for nothing. The parameter it
+#     reads is "eventlist", and several types in it are joined by semicolons
+#     ("EQ;TC"), not by commas.
+#  3. The list carries one point per event. Everything the map actually draws
+#     -- a cyclone's green/orange/red wind bands and its track, an
+#     earthquake's shaking rings, a fire's perimeter, a flood's extent --
+#     arrives from a second call per event, properties.url.geometry. NCOP's
+#     layer definitions have always painted Poly_Green/Poly_Orange/Poly_Red
+#     and polygonlabel, which exist only in that second call, so without the
+#     fan-out below the fill and outline sublayers had nothing to colour.
+GDACS_EVENT_TYPES = ("EQ", "TC", "FL", "DR", "WF", "VO")
+
+# Every type gets its geometry expanded. Measured cost of one cold fan-out at
+# six workers: earthquakes 19 events / 20 s / 12.5 MB, cyclones 15 / 8 s /
+# 4.3 MB, droughts 7 / 13 s, fires 15 / 4 s, volcanoes 6 / 2 s. Floods
+# measured 103 s -- but twelve of those thirteen calls were quick and one
+# single call hung for 103 s by itself, which is what the per-call timeout is
+# for. The budget then caps the whole fan-out: an event whose geometry is
+# late loses its polygons, and no request waits on it.
+GDACS_GEOMETRY_WORKERS = 6
+GDACS_GEOMETRY_TIMEOUT = 20
+GDACS_GEOMETRY_BUDGET = 45
+
+# How far back to ask. GDACS filters on an event's START date, not on whether
+# its activity window overlaps the range, and it answers 204 No Content with
+# an empty body when nothing matches. A 20-day window returns nothing at all
+# for five of the six types today, because GDACS's list is "the most recent
+# few per hazard" and the newest cyclone on it started 45 days ago. 365 days
+# reproduces GDACS's own unfiltered current-events list exactly for all six
+# types -- 19/15/13/7/15/6 events, same oldest dates -- while still sending
+# explicit bounds instead of trusting an undocumented default, and while
+# staying inside the roughly one year GDACS itself calls reliable. Asking for
+# longer than a year switches the API to a different, 100-capped set that
+# reaches further back.
+#
+# Judging what is still *news* is a separate job and is not done here: the
+# Decision Board inbox applies its own per-hazard freshness cutoffs
+# (board_inbox.LIVE_DAYS). This layer's job is to show what GDACS is showing.
+GDACS_EVENTS_MAX_AGE_DAYS = 365
+GDACS_EVENTS_CACHE_TTL = 300                           # 5 minutes of "fresh"
+GDACS_EVENTS_STALE_TTL = GDACS_EVENTS_CACHE_TTL * 6    # 30 min of "better than blank"
+
+GDACS_UA = {
+    "Accept": "application/json",
+    "User-Agent": "NCOP/1.0 (+disaster monitoring)",
+}
+
+# Every event in the feed points its marker at GDACS's own image host, and that
+# host rejects the request: it answers 200 with a 244-byte "Request Rejected"
+# page from a web application firewall instead of an image, which the browser
+# reports as ERR_TOO_MANY_REDIRECTS. A browser user agent, a referer, a bare
+# request and curl were all refused alike on 16 December 2026, so the images can
+# be neither hotlinked nor proxied. NCOP draws the same markers itself and
+# serves them from its own static files - see the make_gdacs_icons command - and
+# the feed's URLs are rewritten onto them on the way past. Nothing downstream
+# changes: the map still reads the marker off the feature's own "icon".
+GDACS_ICON_URL = re.compile(
+    r"/gdacs_icons/maps/(Green|Orange|Red)/(EQ|TC|FL|DR|WF|VO)\.png", re.I
+)
+GDACS_ICON_KEYS = ("icon", "iconoverall")
+
 
 def _safe_get_json(url, params=None, timeout=15):
     try:
@@ -1748,6 +2101,118 @@ def _safe_get_json(url, params=None, timeout=15):
     except requests.RequestException as e:
         print("GDACS JSON error:", url, e)
     return None
+
+
+def _gdacs_get_json(path, params=None, timeout=20):
+    """Ask GDACS, keeping "nothing matched" apart from "the fetch failed".
+
+    Returns the parsed payload, or an empty dict when GDACS answers 204 No
+    Content with an empty body, which is how it reports a quiet window.
+    Raises on anything else, so that a passing upstream blip is never stored
+    as a genuinely quiet period.
+    """
+    resp = requests.get(
+        f"{GDACS_BASE}/{path.lstrip('/')}",
+        params=params,
+        timeout=timeout,
+        headers=GDACS_UA,
+    )
+    resp.raise_for_status()
+    if resp.status_code == 204 or not (resp.content or b"").strip():
+        return {}
+    return resp.json()
+
+
+def _local_gdacs_icon(url):
+    """The NCOP-served marker standing in for a GDACS one, as a rooted path.
+
+    Kept rooted rather than absolute so that one cached answer serves every
+    hostname NCOP is reached by; the view makes it absolute on the way out,
+    because the browser registers each marker under its own URL.
+    """
+    found = GDACS_ICON_URL.search(url or "")
+    if not found:
+        return f"{settings.STATIC_URL}img/gdacs/unknown.png"
+    return (f"{settings.STATIC_URL}img/gdacs/"
+            f"{found.group(1).capitalize()}/{found.group(2).upper()}.png")
+
+
+def _relocate_gdacs_icons(features):
+    """Point every marker at NCOP's copy. A feature carrying no marker is left
+    alone - giving it one it never had would put a pin on the map that GDACS
+    did not ask for."""
+    for feature in features:
+        props = (feature or {}).get("properties")
+        if not isinstance(props, dict):
+            continue
+        for key in GDACS_ICON_KEYS:
+            if props.get(key):
+                props[key] = _local_gdacs_icon(props[key])
+
+
+def _absolute_gdacs_icons(request, data):
+    """Expand the rooted marker paths against this request's own host."""
+    origin = request.build_absolute_uri("/").rstrip("/")
+    out = []
+    for feature in data.get("features") or []:
+        props = (feature or {}).get("properties")
+        if isinstance(props, dict) and any(
+            str(props.get(k) or "").startswith("/") for k in GDACS_ICON_KEYS
+        ):
+            moved = {k: origin + props[k] for k in GDACS_ICON_KEYS
+                     if str(props.get(k) or "").startswith("/")}
+            feature = {**feature, "properties": {**props, **moved}}
+        out.append(feature)
+    return {**data, "features": out}
+
+
+def _expand_gdacs_event_geometries(payload):
+    """Add each event's own polygons, track lines and rings to the list.
+
+    One extra call per event, run in parallel. An event whose geometry is
+    slow, broken or absent still keeps the point it had in the list, so one
+    bad upstream call costs that event's polygons and nothing more.
+    """
+    features = [f for f in ((payload or {}).get("features") or []) if isinstance(f, dict)]
+    links = []
+    for feature in features:
+        url = (feature.get("properties") or {}).get("url") or {}
+        link = url.get("geometry") if isinstance(url, dict) else None
+        if link:
+            links.append(link)
+    if not links:
+        return payload
+
+    def _one(link):
+        resp = requests.get(link, timeout=GDACS_GEOMETRY_TIMEOUT, headers=GDACS_UA)
+        resp.raise_for_status()
+        if resp.status_code == 204 or not (resp.content or b"").strip():
+            return []
+        return [f for f in ((resp.json() or {}).get("features") or []) if isinstance(f, dict)]
+
+    extra = []
+    dropped = 0
+    pool = ThreadPoolExecutor(max_workers=GDACS_GEOMETRY_WORKERS)
+    try:
+        pending = [pool.submit(_one, link) for link in links]
+        try:
+            for done in as_completed(pending, timeout=GDACS_GEOMETRY_BUDGET):
+                try:
+                    extra.extend(done.result())
+                except Exception:
+                    dropped += 1
+        except FuturesTimeout:
+            dropped += sum(1 for f in pending if not f.done())
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    merged = dict(payload or {})
+    merged["features"] = features + extra
+    _relocate_gdacs_icons(merged["features"])
+    merged["_geometry_events"] = len(links)
+    if dropped:
+        merged["_geometry_dropped"] = dropped
+    return merged
 
 
 def _safe_geoglows_json(path, params=None, timeout=20):
@@ -2025,16 +2490,70 @@ def _try_fetch_geojson(url, timeout=20):
     return None
 
 
-# ---- Existing list endpoint (unchanged behavior) ----
 class GdacsEventsGeojsonApi(View):
+    """GET /get-gdacs-events/<EQ|TC|FL|DR|WF|VO>/ -> one FeatureCollection.
+
+    GDACS's event points plus every event's own expanded geometry, merged so
+    that the browser makes a single request and the fill, outline, label and
+    icon sublayers all read from the same source. See the GDACS notes near
+    GDACS_EVENT_TYPES for what this API does and does not accept.
+    """
+
     def get(self, request, event_slug):
-        url = f"{GDACS_BASE}/events/geteventlist/MAP"
-        params = {"eventtypes": event_slug}
-        response_data = _safe_get_json(url, params) or {
-            "type": "FeatureCollection",
-            "features": [],
-        }
-        return JsonResponse(response_data)
+        slug = (event_slug or "").strip().upper()
+        if slug not in GDACS_EVENT_TYPES:
+            return JsonResponse(
+                {
+                    "type": "FeatureCollection",
+                    "features": [],
+                    "_error": f"unknown GDACS event type {event_slug!r}",
+                },
+                status=400,
+            )
+
+        # One copy of the answer, kept for the longer span, plus a small marker
+        # saying it is still fresh. Holding "fresh" and "fallback" as two full
+        # copies would cost twice the memory, and an expanded earthquake answer
+        # is 14 MB in a worker.
+        payload_key = f"gdacs:events:{slug}:v2"
+        fresh_key = f"{payload_key}:fresh"
+
+        cached = cache.get(payload_key)
+        if cached is not None and cache.get(fresh_key):
+            return JsonResponse(_absolute_gdacs_icons(request, cached))
+
+        try:
+            today = datetime.utcnow().date()
+            listing = _gdacs_get_json(
+                "events/geteventlist/SEARCH",
+                {
+                    "eventlist": slug,
+                    "fromdate": (today - timedelta(days=GDACS_EVENTS_MAX_AGE_DAYS)).isoformat(),
+                    "todate": today.isoformat(),
+                },
+            )
+            data = _expand_gdacs_event_geometries(listing)
+        except Exception:
+            # Never store a failure as "nothing is happening": serve the last
+            # good answer if there is one and let the next request try again,
+            # rather than blanking the layer for the length of the cache.
+            logger.warning("GDACS event list failed for %s", slug, exc_info=True)
+            if cached is not None:
+                return JsonResponse(
+                    {**_absolute_gdacs_icons(request, cached), "_stale": True}
+                )
+            return JsonResponse(
+                {"type": "FeatureCollection", "features": [], "_stale": True}
+            )
+
+        if not isinstance(data, dict) or not isinstance(data.get("features"), list):
+            # A quiet window: GDACS answered, it just had nothing to report.
+            data = {"type": "FeatureCollection", "features": []}
+        data.setdefault("type", "FeatureCollection")
+
+        cache.set(payload_key, data, GDACS_EVENTS_STALE_TTL)
+        cache.set(fresh_key, True, GDACS_EVENTS_CACHE_TTL)
+        return JsonResponse(_absolute_gdacs_icons(request, data))
 
 
 def _safe_json_dumps(value):
@@ -10065,10 +10584,47 @@ class NwfcRainfallReportAPIView(APIView):
             cache.set(self.STALE_KEY, payload, self.STALE_TTL)
             return JsonResponse(payload)
         except Exception as e:
+            # 1) The last official NWFC report (up to STALE_TTL old) beats any estimate.
             stale = cache.get(self.STALE_KEY)
             if stale is not None:
                 return JsonResponse({**stale, "_stale": True, "_error": str(e)[:200]})
+            # 2) NWFC unreachable and nothing cached (weather.gov.pk blocks this server behind a
+            #    Cloudflare challenge): NASA GPM IMERG satellite rainfall averaged over every
+            #    district, in the same shape (rain_obs.py), flagged `fallback` with its `source`.
+            fb = self._imerg_fallback()
+            if fb is not None:
+                return JsonResponse({**fb, "_error": str(e)[:200]})
             return JsonResponse(
                 {"error": f"rainfall report unavailable: {str(e)[:200]}"},
                 status=502,
             )
+
+    FALLBACK_KEY = "nwfc_rainfall_report_imerg"
+    FALLBACK_TTL = 60 * 60          # 1 h: IMERG late-run data advance every 30 min, about a day behind
+    FALLBACK_FAIL_KEY = "nwfc_rainfall_report_imerg_failed"
+
+    def _imerg_fallback(self):
+        hit = cache.get(self.FALLBACK_KEY)
+        if hit is not None:
+            return hit
+        if cache.get(self.FALLBACK_FAIL_KEY):
+            return None                 # failed recently: do not hammer Earth Engine
+        try:
+            from . import rain_obs
+            daily_payloads = rain_obs.imerg_daily_payloads(self.REPORT_WINDOW_DAYS)
+            payload = dict(daily_payloads[0])
+            payload["reports"] = [{"date": p["date"], "source_url": None, "period_utc": p.get("period_utc")}
+                                  for p in daily_payloads]
+            payload["window_hours"] = 24 * len(daily_payloads)
+            merged = _merge_rainfall_reports(daily_payloads)
+            payload["districts_multiday"] = merged["districts"]
+            payload["provinces_multiday"] = merged["provinces"]
+            payload["total_mm_multiday"] = merged["total_mm"]
+            payload["fallback"] = True
+            payload["source"] = rain_obs.SOURCE
+            cache.set(self.FALLBACK_KEY, payload, self.FALLBACK_TTL)
+            return payload
+        except Exception:
+            logger.warning("NWFC rainfall report: IMERG fallback failed", exc_info=True)
+            cache.set(self.FALLBACK_FAIL_KEY, True, 10 * 60)
+            return None

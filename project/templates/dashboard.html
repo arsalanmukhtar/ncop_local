@@ -7,12 +7,29 @@
     <title>NCOP</title>
     <meta name="viewport" content="initial-scale=1,maximum-scale=1,user-scalable=no" />
 
+    {# Theme Studio: paint the loading skeleton in the saved theme's colours (record written by theme-studio.js) #}
+    <script>
+        (function () {
+            try {
+                var b = JSON.parse(localStorage.getItem("ncop_theme_boot") || "null");
+                if (!b || !b.sk) return;
+                for (var k in b.sk) {
+                    var v = String(b.sk[k] || "");
+                    if (v && !/[{};<>]/.test(v)) document.documentElement.style.setProperty("--sk-" + k, v);
+                }
+            } catch (e) { /* storage blocked: default skeleton */ }
+        })();
+    </script>
+
     {# Expose per-request values BEFORE loading the Vite entry #}
     <script>
         window.MAPBOX_ACCESS_TOKEN = "{{ mapbox_token|escapejs }}";
         window.USER_ID = "{{ user.id|escapejs }}";
         window.USERNAME = "{{ user.username|escapejs }}";
-        window.metbluT = "{{ metblut|escapejs }}";
+        // The Meteoblue key is no longer sent to the browser. Meteoblue's API reference
+        // requires that it not be exposed publicly, and every Meteoblue layer now loads
+        // through NCOP's own proxy at /api/meteoblue/..., which keeps the key server-side
+        // and serves repeat tiles from disk instead of buying them again.
         window.waqiT = "{{ waqi_token|escapejs }}";
     </script>
 
@@ -98,7 +115,7 @@
             position: fixed;
             inset: 0;
             z-index: 99999;
-            background: linear-gradient(135deg, #eef2f7 0%, #e2e8f0 100%);
+            background: var(--sk-bg, linear-gradient(135deg, #eef2f7 0%, #e2e8f0 100%));
             transition: opacity 0.45s ease;
         }
 
@@ -110,10 +127,10 @@
         #app-skeleton .sk-block {
             position: absolute;
             border-radius: 14px;
-            background: linear-gradient(90deg,
+            background: var(--sk-block, linear-gradient(90deg,
                     rgba(226, 232, 240, 0.7) 0%,
                     rgba(248, 250, 252, 0.95) 50%,
-                    rgba(226, 232, 240, 0.7) 100%);
+                    rgba(226, 232, 240, 0.7) 100%));
             background-size: 200% 100%;
             animation: sk-shimmer 1.6s ease-in-out infinite;
             box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
@@ -152,6 +169,8 @@
             border-radius: 12px;
         }
 
+        html[style*="--sk-radius"] #app-skeleton .sk-block { border-radius: var(--sk-radius) !important; }
+
         #app-skeleton .sk-spinner {
             position: absolute;
             top: 50%;
@@ -159,8 +178,8 @@
             width: 56px;
             height: 56px;
             margin: -28px 0 0 -28px;
-            border: 4px solid rgba(99, 102, 241, 0.18);
-            border-top-color: #6366f1;
+            border: 4px solid var(--sk-track, rgba(99, 102, 241, 0.18));
+            border-top-color: var(--sk-spin, #6366f1);
             border-radius: 50%;
             animation: sk-spin 0.9s linear infinite;
         }
@@ -201,20 +220,44 @@
         </div>
     </div>
 
-    <div id="userPanel"
-        class="fixed top-12 right-2 z-40 bg-black/80 backdrop-filter backdrop-blur-lg border-2 border-white rounded-xl p-4 min-w-[200px] transform transition-all duration-300 translate-x-full opacity-0">
-        <div class="flex items-center space-x-3 mb-3">
-            <div class="flex items-center justify-center w-8 h-8 bg-white/20 rounded-md">
-                <i data-lucide="user" class="w-4 h-4 text-white"></i>
+    <!-- Operator panel (the rail's user button). Server-renders who is signed in; the live
+         rows - theme, basemap, projection, active layers, map view, what is switched on -
+         are filled by UserControl in nav-controls.js from state the app already keeps, and
+         only while the panel is open. Styling: _user-panel.css, theme tokens throughout. -->
+    <div id="userPanel" class="user-panel" role="dialog" aria-label="Operator panel">
+        <div class="up-id">
+            <span class="up-avatar" aria-hidden="true">{{ user.first_name|default:user.username|slice:":1"|upper }}</span>
+            <div class="up-who">
+                <p class="up-name">{{ user.first_name|default:user.username }}</p>
+                <p class="up-sub">@{{ user.username }}{% if user.is_staff %} &middot; staff{% endif %}</p>
             </div>
-            <div>
-                <p class="text-white font-medium text-sm">{{ user.first_name|default:user.username }}</p>
-                <p class="text-gray-300 text-xs">Dashboard User</p>
-            </div>
+            <span class="up-live" title="This panel reads the live state of your map"><i aria-hidden="true"></i>live</span>
         </div>
-        <a href="{% url 'logout' %}"
-            class="w-full flex items-center justify-center px-3 py-2 bg-red-500/80 hover:bg-red-500 rounded-lg text-sm font-medium text-white transition-colors duration-200">
-            <i data-lucide="log-out" class="w-4 h-4 mr-2"></i> Logout
+
+        <dl class="up-grid">
+            <div><dt>Signed in</dt><dd>{{ user.last_login|date:"D j M, H:i"|default:"this session" }}</dd></div>
+            <div><dt>Theme</dt><dd data-ud="theme">&mdash;</dd></div>
+            <div><dt>Basemap</dt><dd data-ud="basemap">&mdash;</dd></div>
+            <div><dt>Projection</dt><dd data-ud="projection">&mdash;</dd></div>
+        </dl>
+
+        <section class="up-sec">
+            <h4 class="up-h"><i data-lucide="layers" aria-hidden="true"></i>Active layers<span class="up-count" data-ud="layer-count">0</span></h4>
+            <ul class="up-layers" data-ud="layers"></ul>
+        </section>
+
+        <section class="up-sec">
+            <h4 class="up-h"><i data-lucide="crosshair" aria-hidden="true"></i>Map view</h4>
+            <p class="up-view" data-ud="view">&mdash;</p>
+        </section>
+
+        <section class="up-sec up-sec--on">
+            <h4 class="up-h"><i data-lucide="toggle-right" aria-hidden="true"></i>Switched on</h4>
+            <div class="up-chips" data-ud="whatson"></div>
+        </section>
+
+        <a href="{% url 'logout' %}" class="up-logout">
+            <i data-lucide="log-out" aria-hidden="true"></i> Sign out
         </a>
     </div>
 

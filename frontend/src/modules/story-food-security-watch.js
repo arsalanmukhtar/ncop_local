@@ -964,10 +964,13 @@ function _scheduleAdvance(card, token, seq, caption, minDwellMs = 0) {
     if (_isStale(token, seq) || !_state.isPlaying) return;
     const speaking = _state.ttsEnabled && window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending);
     if (speaking) { _state.tickTimer = setTimeout(advance, 1000); return; }
-    // Stop at the end instead of looping back to the intro.
-    const next = _state.index + _state.direction;
-    if (next >= _state.scenes.length || next < 0) { _pause(); return; }
-    _gotoScene(next);
+    // Run straight from the last beat back into the first, the way the older briefings
+    // do: these play unattended on a wall, and a briefing that ends on a dead card stops
+    // being a briefing. _gotoScene already wraps the index both ways - ((i % n) + n) % n -
+    // so looping only means stopping refusing to use it, in rewind as well as forward.
+    // Only unattended playback changes: pausing, scrubbing, rewind and the export path
+    // (which opens paused on the first scene and never reaches here) are untouched.
+    _gotoScene(_state.index + _state.direction);
   };
   _state.tickTimer = setTimeout(advance, dwell);
 }

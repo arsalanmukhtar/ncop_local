@@ -1,0 +1,583 @@
+/* =============================================================================
+   Theme Studio (theme-studio.js)
+   -----------------------------------------------------------------------------
+   Everything here is scoped to Theme Studio's own elements (.ncop-ts-*,
+   .ncop-fx-*) or to html[data-ncop-theme] / [data-ncop-fx] / [data-ncop-glass]
+   / [data-ncop-font] / [data-ncop-radius], which are only set while a theme is
+   active. With "NCOP Day" or "NCOP Night" selected none of those attributes
+   exist, so NCOP looks exactly as before.
+   Colours are NCOP's own variables (overridden per theme by theme-studio.js).
+   Map data colours, legends and warning severities are never touched.
+   ============================================================================= */
+
+/* ---------- Header card: the three buttons sit in one capsule with the sun/moon ---------- */
+.ncop-container .ncop-ts-cluster {
+    position: absolute;
+    top: 81px;
+    right: 1px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    padding: 0 34px 0 2px;               /* right padding = the sun/moon button's slot */
+    border-radius: 9px;
+    background: var(--overlay-bg);
+    border: 1px solid var(--border-dark);
+    box-shadow: inset 0 1px 0 var(--glass-lighter, rgba(255, 255, 255, 0.06));
+    z-index: 999;                         /* the sun/moon wrapper (z 1000) stays on top */
+}
+.ncop-container .ncop-ts-cluster__slot {
+    position: absolute;
+    right: 32px;
+    top: 7px;
+    bottom: 7px;
+    width: 1px;
+    background: var(--border-dark);
+}
+.ncop-container .ncop-ts-hbtn {
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+.ncop-container .ncop-ts-hbtn:hover {
+    background: var(--hover-bg);
+    color: var(--text-primary);
+}
+.ncop-container .ncop-ts-hbtn:active { transform: scale(0.94); }
+.ncop-container .ncop-ts-hbtn:focus-visible {
+    outline: 2px solid var(--ndma-blue);
+    outline-offset: 1px;
+}
+.ncop-container .ncop-ts-hbtn svg { pointer-events: none; }
+html[data-ncop-theme] .ncop-container .ncop-ts-hbtn#ncop-theme-picker-btn { color: var(--ndma-blue); }
+
+/* ---------- Windows (Picker / Creator / Saved) ---------- */
+.ncop-ts-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10050;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.32);
+    padding: 16px;
+}
+.ncop-ts-backdrop[hidden] { display: none; }
+.ncop-ts-modal {
+    width: min(780px, 100%);
+    max-height: min(84vh, 760px);
+    display: flex;
+    flex-direction: column;
+    background: var(--popup-bg);
+    color: var(--popup-text);
+    border: 1px solid var(--popup-border);
+    border-radius: var(--ncop-ts-radius, 14px);
+    box-shadow: var(--popup-shadow);
+    backdrop-filter: blur(18px) saturate(115%);
+    -webkit-backdrop-filter: blur(18px) saturate(115%);
+    overflow: hidden;
+}
+.ncop-ts-modal__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 12px;
+    border-bottom: 1px solid var(--popup-divider);
+}
+.ncop-ts-modal__head h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.01em; }
+.ncop-ts-modal__body { padding: 14px 16px 16px; overflow-y: auto; scrollbar-width: thin; }
+.ncop-ts-modal__foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--popup-divider);
+    flex-wrap: wrap;
+}
+.ncop-ts-modal__foot[hidden] { display: none; }
+.ncop-ts-note { margin: 0 0 4px; font-size: 12px; color: var(--popup-text-muted); line-height: 1.5; }
+.ncop-ts-h {
+    margin: 14px 0 8px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--popup-text-muted);
+}
+.ncop-ts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; }
+.ncop-ts-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px;
+    text-align: left;
+    border-radius: 10px;
+    background: var(--popup-card-bg);
+    border: 1px solid var(--popup-card-border);
+    color: var(--popup-text);
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.15s ease, background-color 0.15s ease;
+}
+.ncop-ts-card:hover { transform: translateY(-1px); border-color: var(--ndma-blue); }
+.ncop-ts-card:focus-visible { outline: 2px solid var(--ndma-blue); outline-offset: 2px; }
+.ncop-ts-card.is-active { border-color: var(--ndma-blue); box-shadow: 0 0 0 2px var(--ndma-blue-light); }
+.ncop-ts-card__name { font-size: 13px; font-weight: 600; }
+.ncop-ts-card__sub { font-size: 11px; color: var(--popup-text-muted); line-height: 1.35; }
+.ncop-ts-card__mode {
+    position: absolute;
+    top: 13px;
+    right: 13px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.45);
+}
+.ncop-ts-swatch {
+    display: flex;
+    height: 30px;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid var(--popup-divider);
+    /* checker so translucent glass colours read as glass */
+    background: repeating-conic-gradient(#8a8f96 0 25%, #c9cdd2 0 50%) 0 0 / 8px 8px;
+}
+.ncop-ts-swatch i { flex: 1; }
+.ncop-ts-import { margin-top: 14px; border-top: 1px solid var(--popup-divider); padding-top: 10px; }
+.ncop-ts-import summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--popup-text); }
+.ncop-ts-import textarea,
+.ncop-ts-input {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    padding: 7px 9px;
+    font-size: 12px;
+    font-family: ui-monospace, Consolas, monospace !important;
+    color: var(--popup-text);
+    background: var(--popup-card-bg);
+    border: 1px solid var(--popup-card-border);
+    border-radius: 8px;
+}
+.ncop-ts-input { margin-top: 0; font-family: inherit; }
+.ncop-ts-import textarea:focus,
+.ncop-ts-input:focus { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.ncop-ts-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.ncop-ts-msg { font-size: 12px; }
+.ncop-ts-msg.is-ok { color: var(--popup-text); }
+.ncop-ts-msg.is-bad { color: #f87171; }
+.ncop-ts-btn {
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 8px;
+    border: 1px solid var(--popup-card-border);
+    background: var(--popup-card-bg);
+    color: var(--popup-text);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.ncop-ts-btn:hover { border-color: var(--ndma-blue); }
+.ncop-ts-btn:focus-visible { outline: 2px solid var(--ndma-blue); outline-offset: 1px; }
+.ncop-ts-btn--primary { background: var(--ndma-blue); border-color: transparent; color: #fff; }
+.ncop-ts-btn--primary:hover { filter: brightness(1.08); }
+.ncop-ts-btn--quiet { background: transparent; }
+.ncop-ts-icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--popup-text-muted);
+    cursor: pointer;
+}
+.ncop-ts-icon-btn:hover { background: var(--hover-bg); color: var(--popup-text); }
+.ncop-ts-icon-btn:focus-visible { outline: 2px solid var(--ndma-blue); }
+
+/* Creator */
+.ncop-ts-creator { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 14px; }
+.ncop-ts-cats { display: flex; flex-direction: column; gap: 2px; }
+.ncop-ts-cat {
+    text-align: left;
+    padding: 7px 9px;
+    font-size: 12.5px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--popup-text-muted);
+    cursor: pointer;
+}
+.ncop-ts-cat:hover { background: var(--hover-bg); color: var(--popup-text); }
+.ncop-ts-cat.is-active { background: var(--active-bg); color: var(--popup-text); font-weight: 600; }
+.ncop-ts-cat.is-locked { opacity: 0.75; }
+.ncop-ts-lock {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-left: 4px;
+    color: var(--popup-text-muted);
+}
+.ncop-ts-toks { min-width: 0; }
+.ncop-ts-tok {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1.1fr) 28px;
+    gap: 8px;
+    align-items: center;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--popup-divider);
+}
+.ncop-ts-tok label { font-size: 12.5px; display: flex; flex-direction: column; gap: 1px; }
+.ncop-ts-tok code { font-size: 10px; color: var(--popup-text-muted); font-family: ui-monospace, Consolas, monospace !important; }
+.ncop-ts-tok input[type="color"] {
+    width: 34px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--popup-card-border);
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+}
+.ncop-ts-tok [data-revert] { visibility: hidden; }
+.ncop-ts-tok.is-changed [data-revert] { visibility: visible; color: var(--ndma-blue); }
+.ncop-ts-count { margin-right: auto; font-size: 12px; color: var(--popup-text-muted); font-variant-numeric: tabular-nums; }
+.ncop-ts-modal__foot .ncop-ts-input { flex: 1 1 180px; width: auto; font-family: "Inter", sans-serif !important; }
+
+/* Saved */
+.ncop-ts-saved { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ncop-ts-saved li {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: center;
+    padding: 8px;
+    border-radius: 10px;
+    background: var(--popup-card-bg);
+    border: 1px solid var(--popup-card-border);
+}
+.ncop-ts-saved li.is-active { border-color: var(--ndma-blue); }
+.ncop-ts-saved__name { font-size: 13px; font-weight: 600; display: flex; flex-direction: column; min-width: 0; }
+.ncop-ts-saved__name small { font-size: 11px; font-weight: 400; color: var(--popup-text-muted); }
+.ncop-ts-saved__actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.ncop-ts-saved__actions .ncop-ts-btn { padding: 4px 8px; font-size: 11.5px; }
+.ncop-ts-empty { text-align: center; padding: 26px 8px; color: var(--popup-text-muted); }
+.ncop-ts-empty p { margin: 6px 0 0; }
+
+@media (max-width: 640px) {
+    .ncop-ts-creator { grid-template-columns: 1fr; }
+    .ncop-ts-cats { flex-direction: row; flex-wrap: wrap; }
+    .ncop-ts-saved li { grid-template-columns: 1fr; }
+    .ncop-ts-saved__actions { justify-content: flex-start; }
+}
+
+/* ---------- Surfaces NCOP colours with fixed literals: follow the theme ---------- */
+html[data-ncop-theme] #userPanel {
+    background: var(--primary-bg) !important;
+    border-color: var(--border-light) !important;
+}
+html[data-ncop-theme] .ncop-container .ncop-docs-btn {
+    background: var(--overlay-bg);
+    border-color: var(--border-dark);
+    color: var(--text-secondary);
+}
+html[data-ncop-theme] .ncop-container .ncop-docs-btn:hover { background: var(--hover-bg); color: var(--text-primary); }
+html[data-ncop-theme] .ncop-container h1 { color: var(--text-primary) !important; }
+html[data-ncop-theme] .ncop-container h1 .text-gray-300 { color: var(--text-muted) !important; }
+html[data-ncop-theme] .layer-legend-toggle-btn { background-color: var(--secondary-bg); border-color: var(--border-dark); color: var(--text-primary); }
+html[data-ncop-theme] .layer-legend-toggle-btn:hover { background-color: var(--hover-bg); }
+html[data-ncop-theme] .story-select { background: var(--secondary-bg); border-color: var(--border-dark); color: var(--text-primary); }
+html[data-ncop-theme] .gee-description-box,
+html[data-ncop-theme] .gee-temporal-slider { background: var(--secondary-bg); }
+html[data-ncop-theme] .split-compare-divider__grip { background: var(--popup-bg-solid); }
+html[data-ncop-theme] .split-compare-panel__select,
+html[data-ncop-theme] .split-compare-panel__select option { background-color: var(--popup-bg-solid); color: var(--popup-text); }
+html[data-ncop-theme] .layer-style-panel .lsp-native-select,
+html[data-ncop-theme] .layer-style-panel .lsp-native-select option { background-color: var(--popup-bg-solid) !important; color: var(--popup-text) !important; border-color: var(--popup-border) !important; }
+
+/* Light themes start from NCOP Night, whose grey chips are fixed colours: retint them */
+html[data-ncop-theme][data-theme="night"] .news-box,
+html[data-ncop-theme][data-theme="night"] .toggle-btn,
+html[data-ncop-theme][data-theme="night"] #toggle-social-btn,
+html[data-ncop-theme][data-theme="night"] #fetch-regular-btn,
+html[data-ncop-theme][data-theme="night"] .ncop-data-table th { background: var(--secondary-bg) !important; }
+html[data-ncop-theme][data-theme="night"] .news-box:hover,
+html[data-ncop-theme][data-theme="night"] .toggle-btn:hover,
+html[data-ncop-theme][data-theme="night"] #toggle-social-btn:hover,
+html[data-ncop-theme][data-theme="night"] #fetch-regular-btn:hover,
+html[data-ncop-theme][data-theme="night"] .ncop-data-table tbody tr:hover { background: var(--tertiary-bg) !important; }
+html[data-ncop-theme][data-theme="night"] .news-box.selected,
+html[data-ncop-theme][data-theme="night"] .gee-chat-user,
+html[data-ncop-theme][data-theme="night"] #story-modal #story-root #storyChapters .chapter-item.active {
+    background: var(--accent-bg-blue) !important;
+    border-color: var(--border-blue) !important;
+}
+html[data-ncop-theme][data-theme="night"] .ncop-toggle-slider { background: var(--border-strong) !important; }
+html[data-ncop-theme][data-theme="night"] .toggle-switch.active { background: var(--ndma-blue) !important; }
+
+/* ---------- Corners (each theme's own radius) ---------- */
+html[data-ncop-radius] :is(.ncop-container, .sidebar-panel, .basemap-panel, .projection-panel, .layer-info-panel,
+    .layer-order-panel, .weather-report-panel, .flood-model-panel, .gis-export-panel, .news-modal, #story-modal,
+    #gee-chat-modal, #ncop-assistant-modal, .heatwave-modal, .iwmi-status-card, #userPanel, #ncopTourPanel) {
+    border-radius: var(--ncop-ts-radius) !important;
+}
+
+/* ---------- Solid panels (Control Room, Briefing Paper): no glass blur ---------- */
+html[data-ncop-glass="solid"] :is(.ncop-container, .sidebar-panel, .basemap-panel, .projection-panel, .layer-info-panel,
+    .layer-order-panel, .weather-report-panel, .flood-model-panel, .gis-export-panel, .news-modal, #story-modal,
+    #gee-chat-modal, #ncop-assistant-modal, .heatwave-modal, .iwmi-status-card, #userPanel, #ncopTourPanel,
+    .map-right-rail, .ncop-ts-modal, .mapboxgl-popup-content) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+html[data-ncop-glass="solid"] #temp-slider1 .ts-panel { background: var(--secondary-bg) !important; }
+
+/* Control Room: aligned figures for monitoring */
+html[data-ncop-numbers="tabular"] body { font-variant-numeric: tabular-nums; }
+
+/* Heading fonts per theme (Inter is forced on * with !important, so these need the same).
+   Body text always stays Inter for reading. */
+html[data-ncop-font="serif"] :is(h1, h2, h3, h4, [class*="__title"], [class*="-title"]) {
+    font-family: "Source Serif 4", Georgia, "Times New Roman", serif !important;
+    letter-spacing: 0;
+}
+html[data-ncop-font="fraunces"] :is(h1, h2, h3, h4, [class*="__title"], [class*="-title"]) {
+    font-family: "Fraunces", Georgia, serif !important;
+}
+html[data-ncop-font="tactical"] :is(h1, h2, h3, h4, [class*="__title"], [class*="-title"]) {
+    font-family: "Share Tech Mono", ui-monospace, Consolas, monospace !important;
+}
+html[data-ncop-font="chakra"] :is(h1, h2, h3, h4, [class*="__title"], [class*="-title"]) {
+    font-family: "Chakra Petch", "Inter", sans-serif !important;
+}
+html[data-ncop-font="vt323"] :is(h1, h2, h3, h4, [class*="__title"], [class*="-title"]) {
+    font-family: "VT323", ui-monospace, Consolas, monospace !important;
+    letter-spacing: 0.02em;
+}
+/* Tactical Ops and Neon Grid: window and panel headings in spaced capitals (not the long header-card title) */
+html:is([data-ncop-font="tactical"], [data-ncop-font="chakra"]) :is(h2, h3, h4, [class*="__title"]):not(.ncop-container h1) {
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+}
+
+/* Panel textures — drawn over each panel's own colour, never over the map */
+html[data-ncop-texture] :is(.ncop-container, .sidebar-panel, .basemap-panel, .projection-panel, .layer-info-panel,
+    .layer-order-panel, .weather-report-panel, .flood-model-panel, .gis-export-panel, .news-modal,
+    #gee-chat-modal, #ncop-assistant-modal, .heatwave-modal, #userPanel, .ncop-ts-modal) {
+    background-image: var(--ncop-ts-texture) !important;
+    background-size: var(--ncop-ts-texture-size, auto) !important;
+}
+html[data-ncop-texture="grid"] {            /* Tactical Ops: faint map grid */
+    --ncop-ts-texture: linear-gradient(rgba(200, 185, 138, 0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(200, 185, 138, 0.06) 1px, transparent 1px);
+    --ncop-ts-texture-size: 16px 16px;
+}
+html[data-ncop-texture="scan"] {            /* Neon Grid: fine scanlines */
+    --ncop-ts-texture: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px);
+}
+html[data-ncop-texture="crt"] {             /* Retro Terminal: CRT scanlines */
+    --ncop-ts-texture: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.22) 0 1px, transparent 1px 3px);
+}
+
+/* Neon Grid: neon cyan edge on the main panels and the active rail button */
+html[data-ncop-theme="cyber"] :is(.ncop-container, .sidebar-panel, .basemap-panel, .projection-panel, .layer-info-panel,
+    .layer-order-panel, .weather-report-panel, .flood-model-panel, .gis-export-panel, .map-right-rail, .ncop-ts-modal) {
+    box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.35), 0 0 18px rgba(0, 229, 255, 0.14), 0 10px 30px rgba(0, 0, 0, 0.45) !important;
+}
+html[data-ncop-theme="cyber"] .map-right-rail > .rail-btn:is(.rail-on, .active, [class*="active-"], .terrain-active) {
+    box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.6), 0 0 10px rgba(255, 43, 214, 0.35) !important;
+}
+
+/* =============================================================================
+   Effects — one per theme. Movement and fades only; paused while the time slider
+   plays or the tab is hidden (html.ncop-fx-paused); none with reduced motion.
+   ============================================================================= */
+#ncop-fx-layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; contain: strict; }
+.ncop-fx-ov { position: fixed; overflow: hidden; pointer-events: none; }
+
+/* Indus Command — radar sweep around the active rail button */
+@property --ncop-sweep {
+    syntax: "<angle>";
+    inherits: false;
+    initial-value: 0deg;
+}
+html[data-ncop-fx="sweep"] .map-right-rail > .rail-btn:is(.rail-on, .active, [class*="active-"], .terrain-active) { position: relative; }
+html[data-ncop-fx="sweep"] .map-right-rail > .rail-btn:is(.rail-on, .active, [class*="active-"], .terrain-active)::after {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    padding: 1.5px;
+    border-radius: 9px;
+    pointer-events: none;
+    background: conic-gradient(from var(--ncop-sweep), transparent 0deg 250deg, var(--ndma-blue) 340deg, var(--ncop-ts-accent2) 360deg);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    animation: ncop-sweep 3.2s linear infinite;
+}
+@keyframes ncop-sweep { to { --ncop-sweep: 360deg; } }
+
+/* Monsoon Glass — a band of light crosses a panel as it opens */
+.ncop-fx-sheen::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -50%;
+    width: 50%;
+    background: linear-gradient(100deg, transparent, rgba(190, 245, 255, 0.20), transparent);
+    transform: translateX(0) skewX(-12deg);
+    animation: ncop-sheen 1.05s cubic-bezier(.3, .6, .3, 1) forwards;
+    animation-delay: inherit;
+}
+@keyframes ncop-sheen { to { transform: translateX(300%) skewX(-12deg); } }
+
+/* Karakoram Ice — frost clears from a panel as it opens */
+.ncop-fx-frost {
+    background: linear-gradient(160deg, rgba(232, 244, 255, 0.46), rgba(190, 215, 240, 0.22));
+    animation: ncop-frost 0.9s ease-out both;
+}
+@keyframes ncop-frost { from { opacity: 1; } to { opacity: 0; } }
+
+/* Graphite — a line of light runs along the hovered panel's top edge */
+.ncop-fx-trace {
+    position: fixed;
+    height: 1px;
+    overflow: hidden;
+    display: none;
+}
+.ncop-fx-trace::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 35%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+    animation: ncop-trace 1.7s linear infinite;
+}
+@keyframes ncop-trace { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+
+/* Control Room — only alerts move: a ring pulses twice around a new pop-up */
+.ncop-fx-attn {
+    overflow: visible;
+    border: 2px solid var(--ndma-blue);
+    animation: ncop-attn 1.2s ease-out 2 both;
+}
+.ncop-fx-attn--alert { border-color: #dc2626; }
+@keyframes ncop-attn { from { opacity: 0.9; transform: scale(0.98); } to { opacity: 0; transform: scale(1.06); } }
+
+/* Aurora Nocturne — soft light drifting behind the header card and sidebar glass */
+.ncop-fx-aurora { position: fixed; overflow: hidden; pointer-events: none; display: none; }
+.ncop-fx-aurora__glow {
+    position: absolute;
+    inset: -40%;
+    background:
+        radial-gradient(32% 24% at 30% 32%, rgba(124, 140, 255, 0.42), transparent 70%),
+        radial-gradient(30% 22% at 64% 24%, rgba(79, 209, 255, 0.32), transparent 70%),
+        radial-gradient(28% 20% at 46% 72%, rgba(170, 120, 255, 0.28), transparent 70%);
+    animation: ncop-aurora 24s ease-in-out infinite alternate;
+}
+@keyframes ncop-aurora {
+    from { transform: translate3d(-6%, -4%, 0) rotate(0deg); }
+    to { transform: translate3d(7%, 6%, 0) rotate(8deg); }
+}
+
+/* Margalla Day (lift) and Briefing Paper (settle) are played from JS with the Web Animations API. */
+
+/* Forest Canopy — a leaf-green edge travels down as the panel unfurls (the reveal itself is a JS clip-path) */
+.ncop-fx-unfurl::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--ndma-blue), transparent);
+    box-shadow: 0 0 10px var(--ndma-blue);
+    animation: ncop-unfurl 0.6s cubic-bezier(.2, .7, .2, 1) both;
+    animation-delay: inherit;
+}
+@keyframes ncop-unfurl {
+    0% { transform: translateY(0); opacity: 1; }
+    85% { opacity: 1; }
+    100% { transform: translateY(var(--h, 300px)); opacity: 0; }
+}
+
+/* Tactical Ops — four corner brackets close in on the panel, hold, then fade */
+.ncop-fx-lockon {
+    overflow: visible;
+    --b: var(--ndma-blue);
+    background:
+        linear-gradient(var(--b), var(--b)) top left / 16px 2px no-repeat, linear-gradient(var(--b), var(--b)) top left / 2px 16px no-repeat,
+        linear-gradient(var(--b), var(--b)) top right / 16px 2px no-repeat, linear-gradient(var(--b), var(--b)) top right / 2px 16px no-repeat,
+        linear-gradient(var(--b), var(--b)) bottom left / 16px 2px no-repeat, linear-gradient(var(--b), var(--b)) bottom left / 2px 16px no-repeat,
+        linear-gradient(var(--b), var(--b)) bottom right / 16px 2px no-repeat, linear-gradient(var(--b), var(--b)) bottom right / 2px 16px no-repeat;
+    border-radius: 0 !important;
+    animation: ncop-lockon 0.8s cubic-bezier(.2, .8, .2, 1) both;
+}
+@keyframes ncop-lockon {
+    0% { opacity: 0; transform: scale(1.12); }
+    45% { opacity: 1; transform: scale(1); }
+    75% { opacity: 1; }
+    100% { opacity: 0; transform: scale(1); }
+}
+
+/* Neon Grid — cyan/magenta slices jump sideways (displacement only; brightness barely changes) */
+.ncop-fx-glitch::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(0, 229, 255, 0.22), rgba(255, 43, 214, 0.20));
+    animation: ncop-glitch 0.34s steps(1, end) both;
+    animation-delay: inherit;
+}
+@keyframes ncop-glitch {
+    0% { opacity: 1; clip-path: inset(10% 0 70% 0); }
+    25% { opacity: 1; clip-path: inset(55% 0 25% 0); transform: translateX(6px); }
+    50% { opacity: 1; clip-path: inset(30% 0 52% 0); transform: translateX(-5px); }
+    75% { opacity: 1; clip-path: inset(78% 0 6% 0); transform: translateX(2px); }
+    100% { opacity: 0; }
+}
+
+/* Retro Terminal — a soft phosphor line across the middle as the panel switches on */
+.ncop-fx-crt::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 2px;
+    background: rgba(240, 230, 200, 0.55);
+    box-shadow: 0 0 12px rgba(240, 230, 200, 0.45);
+    transform-origin: center;
+    animation: ncop-crt 0.42s ease-out both;
+    animation-delay: inherit;
+}
+@keyframes ncop-crt {
+    0% { transform: scaleX(0.05); opacity: 0.9; }
+    40% { transform: scaleX(1); opacity: 0.8; }
+    100% { transform: scaleX(1) scaleY(40); opacity: 0; }
+}
+
+html.ncop-fx-paused[data-ncop-fx] .map-right-rail > .rail-btn::after,
+html.ncop-fx-paused .ncop-fx-trace::after,
+html.ncop-fx-paused .ncop-fx-aurora__glow { animation-play-state: paused !important; }
+
+@media (prefers-reduced-motion: reduce) {
+    html[data-ncop-fx] .map-right-rail > .rail-btn::after,
+    .ncop-fx-ov, .ncop-fx-ov::after,
+    .ncop-fx-trace, .ncop-fx-aurora { animation: none !important; display: none !important; }
+    .ncop-ts-card, .ncop-ts-hbtn { transition: none; }
+}

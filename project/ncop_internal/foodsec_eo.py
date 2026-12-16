@@ -36,7 +36,6 @@ from datetime import date
 from statistics import NormalDist
 
 import numpy as np
-import requests
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
@@ -128,10 +127,9 @@ def districts_fc(ee):
     from . import gefs_districts as gd
     tmp = os.path.join(tempfile.gettempdir(), f"foodsec-dist-{uuid.uuid4().hex[:6]}.zip")
     try:
-        r = requests.get(gd.wfs_url(), timeout=120)
-        r.raise_for_status()
-        with open(tmp, "wb") as f:
-            f.write(r.content)
+        # Falls back to NCOP's second GeoServer if the first is down; same districts,
+        # same order. See gefs_districts.DISTRICT_SOURCES.
+        gd.fetch_shapezip(tmp, timeout=120)
         shp = next(n for n in zipfile.ZipFile(tmp).namelist() if n.lower().endswith(".shp"))
         ds = ogr.Open(f"/vsizip/{tmp.replace(os.sep, '/')}/{shp}")
         layer = ds.GetLayer()
