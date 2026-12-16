@@ -37,7 +37,10 @@ const LINE_ID = "decision-board-line";
 // is derived from this, so a long list takes longer rather than moving faster.
 const AUTOSCROLL_PX_S = 16;
 const AUTOSCROLL_MIN_S = 18;
-const AUTOSCROLL_TARGET = { situation: ".db-list", outlook: ".db-ol" };
+const AUTOSCROLL_TARGET = { situation: ".db-list", outlook: ".db-ol", inbox: ".db-ibs.ev" };
+// The inbox runs its event list, not the whole tab: the warnings above it and the method
+// below are there to be read standing still, and a wall display scrolling an explanation
+// past the room is worse than one that holds it.
 
 const LEGEND_ID = "decisionBoardLegend";
 // Hazard susceptibility: THREE sources at most, whatever is turned on - one for the national
@@ -217,10 +220,10 @@ export class DecisionBoardControl {
   // key on first open, so the board answered a question nobody had asked and
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf",
+  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf", inboxHome: false,
     // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
     // asked for - which is also what anyone who has set "reduce motion" needs.
-    auto: { situation: false, outlook: false } };
+    auto: { situation: false, outlook: false, inbox: false } };
   #tick = { el: null };   // the one panel currently wrapped as a marquee, so it can be unwrapped
   #rows = [];
   // The multi-centre meteogram, one district at a time. Never part of the board document:
@@ -1226,13 +1229,126 @@ export class DecisionBoardControl {
     return out.join("\n");
   }
 
+  /* The Inbox. Four feeds that overlap on purpose - World Natural Disasters already merges
+   * GDACS and USGS, and both are now read directly as well - so the server merges them into one
+   * row per real incident carrying the sources that reported it. Three sources agreeing is a
+   * stronger signal than one; the same event printed three times is just noise.
+   *
+   * Warnings and events are kept apart because they are different objects: a PMD warning says
+   * what is EXPECTED, a GDACS or USGS record says what HAPPENED.
+   */
   #inbox() {
-    const doc = this.#doc;
-    const items = (doc.inbox || []).map((x) => `<li><span class="db-lvl sm" style="background:${doc.colors[x.lvl || 0]};color:${textOn(doc.colors[x.lvl || 0])}">${esc(doc.ladder[x.lvl || 0])}</span>
-        <div><b>${esc(x.title)}</b><small>${esc(x.src)}${x.where ? ` · ${esc(x.where)}` : ""}${x.t ? ` · ${esc(ago(x.t))}` : ""}</small></div>
-        ${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">Open</a>` : ""}</li>`).join("");
-    return `<p class="db-note">One feed for PMD warnings, Flood and Food Watch changes, and World Natural Disasters events in and around Pakistan (earthquakes, cyclones, floods, fires and more, from USGS, GDACS, NASA, WMO and others). Global feeds raise attention here only; they never set a district's level.</p>
-      <ul class="db-inbox">${items || `<li class="db-empty">Nothing new.</li>`}</ul>`;
+    const doc = this.#doc, m = doc.inbox_meta || null;
+    const all = doc.inbox || [];
+    const homeOnly = this.#ui.inboxHome;
+    const warnings = all.filter((x) => x.kindly !== "event");
+    let events = all.filter((x) => x.kindly === "event");
+    const nHome = events.filter((x) => x.home).length;
+    if (homeOnly) events = events.filter((x) => x.home);
+
+    const KIND = {
+      earthquake: "Earthquake", cyclone: "Cyclone", storm: "Storm", flood: "Flood",
+      drought: "Drought", wildfire: "Wildfire", volcano: "Volcano", landslide: "Landslide",
+      avalanche: "Avalanche", tsunami: "Tsunami", heat: "Heat", cold: "Cold", snow: "Snow",
+      other: "Other",
+    };
+    const row = (x) => {
+      const col = doc.colors[x.lvl || 0];
+      const srcs = (x.feeds || [x.src]).filter(Boolean);
+      return `<article class="db-ib${x.home ? " home" : ""}" style="--c:${col}">
+        <header>
+          <span class="db-lvl sm" style="background:${col};color:${textOn(col)}">${esc(doc.ladder[x.lvl || 0])}</span>
+          ${x.kind ? `<span class="db-ib-kind">${esc(KIND[x.kind] || x.kind)}</span>` : ""}
+          ${x.mag != null ? `<span class="db-ib-mag" title="Magnitude, from the agency that reported it">M ${esc(Number(x.mag).toFixed(1))}</span>` : ""}
+          ${x.home ? `<span class="db-ib-home" title="Inside Pakistan or within 2° of its border">Pakistan &amp; borders</span>` : ""}
+          <span class="db-ib-when">${esc(x.updated || x.t ? ago(x.updated || x.t) : "")}</span>
+        </header>
+        <p class="db-ib-title">${esc(x.title)}</p>
+        ${x.where ? `<p class="db-ib-where">${esc(x.where)}</p>` : ""}
+        <footer>
+          <span class="db-ib-srcs" title="${esc(srcs.length > 1 ? `Reported independently by ${srcs.length} sources, merged into one entry` : "Reported by one source only")}">
+            ${srcs.map((sname, i) => `<span class="db-ib-src${i === 0 ? " of-record" : ""}">${esc(sname)}</span>`).join("")}
+            ${srcs.length > 1 ? `<em>${srcs.length} sources agree</em>` : ""}
+          </span>
+          ${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">Open</a>` : ""}
+        </footer>
+      </article>`;
+    };
+
+    const warnRow = (x) => {
+      const col = doc.colors[x.lvl || 0];
+      return `<article class="db-ib warn" style="--c:${col}">
+        <header>
+          <span class="db-lvl sm" style="background:${col};color:${textOn(col)}">${esc(doc.ladder[x.lvl || 0])}</span>
+          <span class="db-ib-kind">Official warning</span>
+          <span class="db-ib-when">${esc(x.t ? ago(x.t) : "")}</span>
+        </header>
+        <p class="db-ib-title">${esc(x.title)}</p>
+        ${x.where ? `<p class="db-ib-where">${esc(x.where)}</p>` : ""}
+        <footer><span class="db-ib-srcs"><span class="db-ib-src of-record">${esc(x.src || "PMD")}</span></span>
+          ${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">Open</a>` : ""}</footer>
+      </article>`;
+    };
+
+    return `<div class="db-lit-head">
+        <div class="db-lit-stats">
+          <span><b>${m ? m.read : all.length}</b>records read</span>
+          <span><b>${m ? m.events : events.length}</b>distinct events</span>
+          <span><b>${m ? m.merged_away : 0}</b>duplicates merged away</span>
+          <span><b>${m ? m.corroborated : 0}</b>seen by more than one source</span>
+        </div>
+        <p>Four feeds, and they overlap on purpose. <b>World Natural Disasters</b> already merges USGS,
+        EMSC, GDACS, NASA and the WMO Alert Hub; <b>GDACS</b> and <b>USGS</b> are read directly as well,
+        so the room gets the primary agency's own record and not only the aggregator's copy of it.
+        An event reported by several of them is shown <b>once</b>, naming every source that saw it —
+        three sources agreeing is a stronger signal than one, and the same event printed three times
+        only inflates how much appears to be happening. Global feeds raise attention here;
+        <b>they never set a district's level</b>.</p>
+      </div>
+
+      ${warnings.length ? `<section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Official warnings for Pakistan</h4>
+          <span class="db-lit-count">${warnings.length}</span></header>
+        <p class="db-lit-gnote">Kept apart from the events below, and never merged into them: a warning says
+          what is <b>expected</b>, an event record says what <b>happened</b>. Collapsing one into the other
+          would claim the event had occurred.</p>
+        <div class="db-ibs">${warnings.map(warnRow).join("")}</div>
+      </section>` : ""}
+
+      <section class="db-lit-group">
+        <header class="db-lit-gh"><h4>Events in the region</h4>
+          <span class="db-lit-count">${events.length} shown${m ? ` of ${m.events}` : ""}</span></header>
+        <div class="db-ib-bar">
+          <span class="db-note" style="margin:0">Newest first, over the same ground the World Natural Disasters layer covers.</span>
+          <label class="db-auto${homeOnly ? " on" : ""}" title="Show only events inside Pakistan or within 2° of its border (${nHome} of ${all.filter((x) => x.kindly === "event").length}).">
+            <input type="checkbox" data-db-ui="inboxhome"${homeOnly ? " checked" : ""}>
+            <span class="db-auto-dot" aria-hidden="true"></span>Pakistan &amp; borders only</label>
+          ${this.#autoToggle("inbox", "the alerts")}
+        </div>
+        <div class="db-ibs ev${this.#ui.auto.inbox ? " db-scroll" : ""}">${events.map(row).join("") || `<p class="db-empty">Nothing in this window.</p>`}</div>
+      </section>
+
+      ${m ? `<section class="db-lit-group">
+        <header class="db-lit-gh"><h4>How the duplicates are removed, and what is cut</h4>
+          <span class="db-lit-count">method</span></header>
+        <div class="db-acc-read">
+          <div><span>One event, many sources</span><p>Records are bucketed by hazard and day, and only
+            records from <b>different</b> feeds are compared — this is standard record linkage (Fellegi &amp;
+            Sunter 1969; Christen 2012), and the bucketing is what keeps it cheap enough to run on every
+            build. ${esc(m.rule || "")} Matches are merged transitively, so if two feeds each match a third
+            all three become one entry.</p></div>
+          <div><span>How long a hazard stays here</span><p>${esc(m.cutoff_rule || "")} Each window is that
+            hazard's own documented operational life rather than one flat cut-off — ${esc(m.aged_out || 0)}
+            record${(m.aged_out || 0) === 1 ? " was" : "s were"} dropped as no longer current on this build.</p></div>
+          <div><span>What it cannot do</span><p>A space-time window cannot tell a <b>duplicate</b> from an
+            <b>aftershock</b>: both are close in space and time. Comparing only across feeds and requiring the
+            magnitudes to agree keeps it tolerable, and every row names what was merged — but in a dense
+            aftershock sequence this will occasionally put two real earthquakes in one row.</p></div>
+          <div><span>Which earthquakes appear</span><p>Magnitude ${esc(String(m.mag_min_region))} and above across the
+            region, lowered to ${esc(String(m.mag_min_home))} inside Pakistan and its borders, where a magnitude that is
+            unremarkable regionally is felt and reported at home.</p></div>
+        </div>
+      </section>` : ""}`;
   }
 
   // Every dataset and every calculation, with the published work behind it. Served as data from
@@ -2122,6 +2238,7 @@ export class DecisionBoardControl {
     if (k === "map") { this.#ui.mapOn = e.target.checked; this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
     if (k === "mapday") { this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
     if (k === "rptfmt") { this.#ui.rptFmt = e.target.value; }   // no redraw: the choice is the control's own state
+    if (k === "inboxhome") { this.#ui.inboxHome = e.target.checked; this.#draw(); }
     if (k === "auto") {
       this.#ui.auto[e.target.dataset.tab] = e.target.checked;
       this.#draw();                       // the container needs its scroller class either way

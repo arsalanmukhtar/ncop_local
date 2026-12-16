@@ -893,3 +893,212 @@ class PastOutlookAttributionTests(TestCase):
         detail = next(r for r in status if r["id"] == "mb_past")["detail"]
         self.assertIn("neither Meteoblue nor metered", detail)
         self.assertIn("DWD", detail)
+
+
+def _blank_ledger():
+    """A fresh ledger for today, so a test never inherits the real one from disk."""
+    return dict(date=mb._today(), credits=0, calls=0, board_credits=0,
+                served_from_cache=0, refused=0, refused_by={}, cooldown_until=0,
+                minute=[], warn_calls=0, warn_credits=0)
+
+
+class TheWarningBandsMeteoblueActuallyPublishes(TestCase):
+    """Two of the four official-warning layers could never load.
+
+    Meteoblue names its lead-time bands "all", "<24h", "24-48h" and ">48h". The browser
+    sends the angle brackets percent-encoded, Django decodes them before a view sees
+    them, and NCOP's own path guard allowed no angle bracket - so "<24h" and ">48h" were
+    turned away with a 400 whatever the state of the budget, while "24-48h" and "all"
+    went through. The map reported it as "no tile for part of this view", which reads
+    like a model-domain edge and hid it.
+    """
+
+    def test_every_band_the_map_asks_for_is_accepted(self):
+        for band in mb.WARN_BANDS:
+            mb._validate("warn", f"{band}/3/5/2.pbf")      # raises if refused
+
+    def test_the_two_with_angle_brackets_are_among_them(self):
+        self.assertIn("<24h", mb.WARN_BANDS)
+        self.assertIn(">48h", mb.WARN_BANDS)
+
+    def test_the_map_and_the_proxy_agree_on_the_spelling(self):
+        """The layer config sends them percent-encoded; what arrives is the decoded
+        form, so the two lists have to be the same list."""
+        from urllib.parse import unquote
+
+        js = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                                  "frontend", "src", "modules", "time-functions.js"),
+                     encoding="utf-8").read()
+        block = js[js.index("generateMBX_MeteoblueOfficialWeatherWarningsLayers"):]
+        listed = block[block.index("const urls = ["):block.index("]", block.index("const urls = ["))]
+        asked = [unquote(part.strip().strip('"\'')) for part in
+                 listed.split("[", 1)[1].split(",")]
+        self.assertTrue(asked, "no warning bands found in the layer config")
+        # Every band the map asks for must be one the proxy knows; the proxy may know
+        # more (meteoalarm is served by the same API but not currently on the map).
+        self.assertEqual(sorted(set(asked) - set(mb.WARN_BANDS)), [])
+
+    def test_a_band_it_does_not_publish_is_still_refused(self):
+        for bad in ("<36h", "72h", "", "all/extra"):
+            with self.assertRaises(ValueError):
+                mb._validate("warn", f"{bad}/3/5/2.pbf")
+
+    def test_the_guard_still_turns_away_what_it_is_there_for(self):
+        for bad in ("../../etc/passwd/3/5/2.pbf", "all;rm -rf/3/5/2.pbf",
+                    "all/3/5/2.pbf?apikey=x"):
+            with self.assertRaises(ValueError):
+                mb._validate("warn", bad)
+
+
+class TheLedgerSaysWhenItIsRefusing(TestCase):
+    """A spend report that reads "refused: 0" beside a blank map explains nothing.
+
+    Only a 429 from Meteoblue used to be counted. A budget that had simply run out -
+    by far the commoner reason, and the one behind every 503 on the map - was not.
+    """
+
+    def setUp(self):
+        # A ledger of our own. Loading the real one would read whatever the running
+        # server has spent and refused today, which is not a fixture.
+        self._doc = mb._L["doc"]
+        mb._L["doc"] = _blank_ledger()
+        self.addCleanup(lambda: mb._L.__setitem__("doc", self._doc))
+
+    def _spent(self):
+        d = mb._ledger()
+        d["credits"] = mb.DAILY_CREDITS
+        return d
+
+    def test_a_refused_call_is_counted_and_named(self):
+        self._spent()
+        with self.assertRaises(mb.Refused):
+            mb._may_call()
+        report = mb.spend_report()
+        self.assertEqual(report["refused"], 1)
+        self.assertEqual(report["refused_by"], {"budget-spent": 1})
+
+    def test_a_background_job_running_out_is_told_apart_from_the_map(self):
+        d = mb._ledger()
+        d["board_credits"] = int(mb.DAILY_CREDITS * mb.BOARD_CREDIT_SHARE)
+        with self.assertRaises(mb.Refused):
+            mb._may_call(board=True)
+        self.assertEqual(mb.spend_report()["refused_by"], {"board-budget-spent": 1})
+
+    def test_counting_a_refusal_does_not_touch_the_disk(self):
+        """There can be hundreds of refusals in a few seconds, one per tile the map
+        wants; writing the ledger for each would cost more than the refusal saves."""
+        self._spent()
+        with mock.patch.object(mb, "_atomic_write") as wrote:
+            for _ in range(50):
+                with self.assertRaises(mb.Refused):
+                    mb._may_call()
+        wrote.assert_not_called()
+        self.assertEqual(mb.spend_report()["refused"], 50)
+
+
+class AWarningTileCostsTwentyMapTiles(TestCase):
+    """The warnings host is billed at a different rate and says so to nobody.
+
+    From the account's own usage statistics for 1-16 December 2026: warnings 13,918 calls
+    for 55,672,000 credits, which is exactly 4,000 a call, against 200 for a map tile -
+    and that feed was 98.3% of everything the account spent. The warnings host sends no
+    MB-Credits-Accounted header at all (measured), so NCOP fell back to 200 and
+    under-counted its dominant feed twentyfold.
+    """
+
+    def setUp(self):
+        self._doc = mb._L["doc"]
+        mb._L["doc"] = _blank_ledger()
+        self.addCleanup(lambda: mb._L.__setitem__("doc", self._doc))
+
+    def test_the_rates_are_the_ones_the_account_is_billed(self):
+        self.assertEqual(mb.CREDITS_BY_KIND["warn"], 4000)
+        self.assertEqual(mb.CREDITS_BY_KIND["map"], 200)
+        self.assertEqual(mb.CREDITS_BY_KIND["time"], 0)       # the Time API is free
+        self.assertEqual(mb.CREDITS_BY_KIND["warn"], 20 * mb.CREDITS_BY_KIND["map"])
+
+    def test_a_silent_upstream_is_charged_the_rate_not_the_default(self):
+        """No header is the normal case for warnings, not an error case."""
+        resp = mock.Mock(headers={})
+        with mock.patch.object(mb, "_save_ledger"):
+            self.assertEqual(mb._charge(resp, board=False, kind="warn"), 4000)
+            self.assertEqual(mb._charge(resp, board=False, kind="map"), 200)
+
+    def test_what_meteoblue_does_say_still_wins(self):
+        resp = mock.Mock(headers={"MB-Credits-Accounted": "123"})
+        with mock.patch.object(mb, "_save_ledger"):
+            self.assertEqual(mb._charge(resp, board=False, kind="warn"), 123)
+
+    def test_the_gate_reserves_what_the_feed_really_costs(self):
+        """With a flat reservation the expensive feed walked through a budget that had
+        only room for a cheap one."""
+        d = mb._ledger()
+        d["credits"] = mb.DAILY_CREDITS - 1000        # room for a map tile, not a warning
+        mb._may_call(kind="map")                      # allowed
+        with self.assertRaises(mb.Refused):
+            mb._may_call(kind="warn")
+
+    def test_warnings_spend_is_reported_on_its_own(self):
+        resp = mock.Mock(headers={})
+        with mock.patch.object(mb, "_save_ledger"):
+            mb._charge(resp, board=False, kind="warn")
+        self.assertEqual(mb.spend_report()["warn_credits"], 4000)
+
+
+class TheBudgetCoversAtLeastOneLayer(TestCase):
+    """The old budget was 100 calls. One eleven-frame hourly layer over Pakistan at
+    provincial zoom is 176 map tiles, so a single layer activation spent 1.76 days and
+    every Meteoblue layer went to 503 within seconds."""
+
+    FRAMES_ON_THE_BIGGEST_HOURLY_LAYER = 11
+    TILES_OVER_PAKISTAN_AT_Z6 = 16
+
+    def test_one_layer_activation_fits_inside_a_day(self):
+        cost = (self.FRAMES_ON_THE_BIGGEST_HOURLY_LAYER
+                * self.TILES_OVER_PAKISTAN_AT_Z6 * mb.CREDITS_BY_KIND["map"])
+        self.assertLess(cost, mb.DAILY_CREDITS,
+                        "a single layer still cannot be opened within the daily budget")
+
+    def test_one_look_at_every_warning_band_fits_too(self):
+        cost = 4 * self.TILES_OVER_PAKISTAN_AT_Z6 * mb.CREDITS_BY_KIND["warn"]
+        self.assertLess(cost, mb.DAILY_CREDITS)
+
+    def test_the_budget_stays_inside_what_the_account_has(self):
+        """Read 16 Dec 2026: 2,311,127,360 credits left, expiring 2027-08-01 (228 days),
+        with the account already burning 3,538,675 a day across all its consumers."""
+        remaining, days, other_burn = 2_311_127_360, 228, 3_538_675
+        self.assertLess((mb.DAILY_CREDITS + other_burn) * days, remaining)
+
+
+class ALayerMustBeAbleToFinishLoading(TestCase):
+    """The per-minute gate, not the budget, is what was breaking the hourly layers.
+
+    Every frame of a layer is its own tile source and they all load the moment the layer
+    is switched on, so turning one on is a burst, not a trickle. Measured 16 December
+    2026: 599 of 828 tile requests refused by this gate and none at all by the budget.
+    A refused tile is not retried by Mapbox, so it leaves a hole in the map.
+    """
+
+    FRAMES_ON_AN_HOURLY_LAYER = 12
+    TILES_OVER_PAKISTAN = {5: 4, 6: 16, 7: 49}
+
+    def test_an_hourly_layer_fits_in_one_minute_at_working_zooms(self):
+        for z in (5, 6):
+            burst = self.FRAMES_ON_AN_HOURLY_LAYER * self.TILES_OVER_PAKISTAN[z]
+            self.assertLessEqual(
+                burst, mb.MAX_CALLS_PER_MIN,
+                f"an hourly layer at zoom {z} is {burst} tiles and cannot finish loading")
+
+    def test_it_stays_inside_what_meteoblue_documents(self):
+        """"Without further agreement, we impose a rate limit of 500 calls per minute" -
+        and NCOP is not the only system holding this key."""
+        self.assertLessEqual(mb.MAX_CALLS_PER_MIN, 500)
+        self.assertLessEqual(mb.MAX_CALLS_PER_MIN, 400,
+                             "leave headroom for the other consumers of this account")
+
+    def test_spend_is_still_guarded_by_the_budget_not_the_rate(self):
+        """A minute of warnings at the rate cap would be 1.6M credits, so the daily
+        budget has to be the limit that actually binds."""
+        worst_minute = mb.MAX_CALLS_PER_MIN * mb.CREDITS_BY_KIND["warn"]
+        self.assertLess(mb.DAILY_CREDITS, worst_minute * 2,
+                        "the budget must bite before a sustained expensive burst can")

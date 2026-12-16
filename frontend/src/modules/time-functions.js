@@ -1758,6 +1758,7 @@ export function generateOceanSurfaceHeightLayers() {
       source: {
         id,
         type: "raster",
+        maxzoom: MB_MAX_ZOOM,
         // Adding tileSize for consistency, assuming 256
         tileSize: 256, 
         tiles: [
@@ -1837,6 +1838,26 @@ const MBX_HOUR_SUFFIXES = [
 // is Django's - Vite only serves the module assets.
 const MB_PROXY = `${typeof window !== "undefined" && window.location ? window.location.origin : ""}/api/meteoblue`;
 
+// Stop asking Meteoblue for detail its models do not have.
+//
+// A Mapbox source with maxzoom set keeps using its deepest tiles past that zoom instead of
+// fetching new ones, which is exactly right here: these are smooth model fields, not
+// imagery. NEMS4 is a 4 km model and NEMSGLOBAL coarser still, while one 512-pixel tile at
+// zoom 6 already covers about 1 km a pixel - so zoom 7 and beyond buy interpolation and
+// nothing else, at three and ten times the tiles.
+//
+// The cost is the point. Tiles over Pakistan per frame: 4 at zoom 5, 16 at zoom 6, 49 at
+// zoom 7, 156 at zoom 8. Every frame of a layer loads the moment that layer is switched on,
+// so a twelve-frame hourly layer was 588 tiles at zoom 7 - over the per-minute limit, which
+// left permanent holes because a refused tile is never retried. Capped, it is 192 whatever
+// the operator zooms to. It matters most for warnings, where a tile costs 4,000 credits
+// rather than 200: the warning areas are regions, and zoom 6 vector geometry resolves them
+// to about 140 m, far finer than the areas themselves.
+//
+// The LHASA2 raster below has carried this cap from the start; this applies the same rule
+// to the rest.
+const MB_MAX_ZOOM = 6;
+
 //METEOBLUE LAYERS --------------------------------------------
 /***********************************************************************
  * 1) Meteoblue Daily: CloudsLow / CloudsMid / Precip / Snow (vector)
@@ -1868,6 +1889,7 @@ export function generateMeteoblueNEMSCloudPrecipLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [baseUrl],
       },
       layers: [
@@ -2002,6 +2024,7 @@ export function generateMBX_MeteoblueHourlyCloudPrecipLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [baseUrl],
       },
       layers: [
@@ -2117,6 +2140,7 @@ export function generateMBX_MeteoblueHourlyTemperatureLayers(model, level) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [url],
       },
       layers: [
@@ -2308,6 +2332,7 @@ export function generateMBX_MeteoblueSnowfallHourlyLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/snow~679~sfc~hourly~none~contourSteps~0.1~0.5~1~2~4~8~12~16~20~25~30~40~50~70~90~110~140/{z}/{x}/{y}`,
@@ -2370,6 +2395,7 @@ export function generateMBX_MeteoblueCAPEHourlyLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerCAPEInternal~157~180-0%20mb%20above%20gnd~hourly~none` +
@@ -2436,6 +2462,7 @@ export function generateMBX_MeteoblueStormHelicityHourlyLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/stormhelicityColortable~190~3000-0%20m%20above%20gnd~hourly~none` +
@@ -2492,6 +2519,7 @@ export function generateMBX_MeteoblueDailySnowfallLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/snow~679~sfc~daily~sum~contourSteps~0.1~0.5~1~2~4~8~12~16~20~30~50~75~105~150~200~270~360/{z}/{x}/{y}`,
@@ -2554,6 +2582,7 @@ export function generateMBX_MeteoblueDailyCAPELayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerCAPEInternal~157~180-0%20mb%20above%20gnd~daily~max` +
@@ -2628,6 +2657,7 @@ export function generateMBX_MeteoblueOfficialWeatherWarningsLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/warn/${urls[index]}/{z}/{x}/{y}.pbf`,
         ],
@@ -2812,6 +2842,7 @@ export function generateMBX_MeteoblueForecastWarningsDailyLayers(model) {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/${model}/${time}` +
           `/layerriskInternal~61~sfc~daily~sum~contourSteps~40.0~60.0~90.0` +
@@ -2924,6 +2955,7 @@ export function generateMeteoblueCAMSAirQualityHourlyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~hourly~none~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}`,
         ],
@@ -2981,6 +3013,7 @@ export function generateMeteoblueCAMSAirQualityDailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/aqiColortable~706~sfc~daily~mean~contourSteps~-10.0~25.0~50.0~75.0~100.0/{z}/{x}/{y}`,
         ],
@@ -3038,6 +3071,7 @@ export function generateMeteoblueCAMSDesertDustHourlyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~hourly~none~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}`,
         ],
@@ -3107,6 +3141,7 @@ export function generateMeteoblueCAMSDesertDustDailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/desertDust~702~sfc~daily~mean~contourSteps~30.0~50.0~100.0~150.0~200.0~250.0~300.0~400.0~600.0~800.0~1500.0/{z}/{x}/{y}`,
         ],
@@ -3176,6 +3211,7 @@ export function generateMeteoblueCAMSAODHourlyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~hourly~none~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}`,
         ],
@@ -3263,6 +3299,7 @@ export function generateMeteoblueCAMSAODDailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSGLOBAL/${timeParam}/aod~703~atmos col~daily~mean~contourSteps~-10.0~0.05~0.1~0.15~0.2~0.25~0.3~0.35~0.4~0.45~0.5~0.6~0.7~0.8~0.9~1.0~1.5~2.0~3.0~5.0/{z}/{x}/{y}`,
         ],
@@ -3350,6 +3387,7 @@ export function generateMeteoblueCAMSNO2DailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/no2~705~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}`,
         ],
@@ -3441,6 +3479,7 @@ export function generateMeteoblueCAMSCODailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/COColorTable~711~sfc~daily~mean~contourSteps~0.0~35.0~70.0~90.0~110.0~130.0~150.0~170.0~200.0~230.0~260.0~300.0~350.0~400.0~450.0~600.0~800.0~1000.0~1200.0~1400.0~1800.0~2200.0/{z}/{x}/{y}`,
         ],
@@ -3532,6 +3571,7 @@ export function generateMeteoblueCAMSSO2DailyLayers() {
       source: {
         id: sourceId,
         type: "vector",
+        maxzoom: MB_MAX_ZOOM,
         tiles: [
           `${MB_PROXY}/map/vector/CAMSAUTO/${timeParam}/so2~704~sfc~daily~mean~contourSteps~-0.1~1.0~2.0~3.0~4.0~5.0~7.0~10.0~15.0~20.0~25.0~30.0~40.0~60.0~100.0~150.0~200.0~250.0~300.0~350.0~400.0~500.0/{z}/{x}/{y}`,
         ],

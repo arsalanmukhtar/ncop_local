@@ -328,12 +328,6 @@
 .decision-board .db-why { margin-top: 8px; border-top: 1px solid var(--border-light); padding-top: 6px; }
 
 .decision-board .db-inbox { list-style: none; margin: 0; padding: 0; }
-.decision-board .db-inbox li {
-    display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center;
-    padding: 6px 0; border-bottom: 1px solid var(--border-light);
-}
-.decision-board .db-inbox small { display: block; color: var(--text-muted); }
-.decision-board .db-inbox a { color: var(--ndma-blue); font-size: 11px; }
 
 .decision-board h4 { margin: 12px 0 6px; font-size: 12.5px; }
 .decision-board .db-ladder { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
@@ -791,6 +785,62 @@
 @media (max-width: 760px) {
     .decision-board .db-acc-lanes { grid-template-columns: 1fr; }
     .decision-board .db-acc-test .db-lit-tag { margin-left: 0; }
+}
+
+/* ============================================================ the inbox
+   One card per real incident, however many feeds reported it. The card's left edge carries the
+   level, and the SOURCES sit in the footer as chips - the first one is the agency that speaks
+   for the event, the rest corroborate it. "3 sources agree" is deliberately quiet: how many
+   feeds saw something is a confidence statement, not a severity one, and it must never read
+   louder than the level itself. */
+.decision-board .db-ibs { display: grid; gap: 7px; }
+.decision-board .db-ib {
+    background: var(--secondary-bg); border: 1px solid var(--border-dark);
+    border-left: 3px solid var(--c, var(--border-light));
+    border-radius: 9px; padding: 8px 10px;
+    transition: background .15s ease, border-color .15s ease;
+}
+.decision-board .db-ib:hover { background: var(--tertiary-bg); border-color: var(--border-light); }
+/* An official warning is a different object from an observed event, and is marked as one. */
+.decision-board .db-ib.warn { border-style: dashed; border-left-style: solid; }
+.decision-board .db-ib > header {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px;
+}
+.decision-board .db-ib-kind,
+.decision-board .db-ib-mag,
+.decision-board .db-ib-home {
+    padding: 1px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 650;
+    background: var(--tertiary-bg); border: 1px solid var(--border-dark); color: var(--text-secondary);
+    white-space: nowrap;
+}
+.decision-board .db-ib-mag { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+/* At home is the one thing a Pakistani duty room scans for, so it is the one tinted chip. */
+.decision-board .db-ib-home { background: var(--info-bg); border-color: var(--border-blue); color: var(--text-primary); }
+.decision-board .db-ib-when {
+    margin-left: auto; font-size: 10px; color: var(--text-muted); white-space: nowrap;
+}
+.decision-board .db-ib-title {
+    margin: 0; font-size: 12px; line-height: 1.45; font-weight: 600; color: var(--text-primary);
+}
+.decision-board .db-ib-where {
+    margin: 2px 0 0; font-size: 10.5px; line-height: 1.45; color: var(--text-secondary);
+}
+.decision-board .db-ib > footer {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px;
+}
+.decision-board .db-ib-srcs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.decision-board .db-ib-src {
+    padding: 1px 6px; border-radius: 4px; font-size: 9.5px; white-space: nowrap;
+    background: var(--tertiary-bg); border: 1px solid var(--border-dark); color: var(--text-muted);
+}
+/* The agency that speaks for the event, as opposed to the ones that corroborate it. */
+.decision-board .db-ib-src.of-record { color: var(--text-primary); font-weight: 650; border-color: var(--border-light); }
+.decision-board .db-ib-srcs em {
+    font-style: normal; font-size: 9.5px; color: var(--text-muted); letter-spacing: .02em;
+}
+.decision-board .db-ib > footer a { margin-left: auto; color: var(--ndma-blue); font-size: 10.5px; }
+.decision-board .db-ib-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 7px;
 }
 
 /* ============================================================ sources & method tab
@@ -1706,6 +1756,9 @@
    across the seam matches the spacing everywhere else. */
 .decision-board .db-list > .db-mq,
 .decision-board .db-list > .db-mq > .db-mq-half { display: grid; gap: 2px; }
+/* The inbox list is a grid like the ranked list, just with more air between rows. */
+.decision-board .db-ibs > .db-mq,
+.decision-board .db-ibs > .db-mq > .db-mq-half { display: grid; gap: 7px; }
 .decision-board .db-ol > .db-mq,
 .decision-board .db-ol > .db-mq > .db-mq-half {
     display: flex; flex-direction: column; gap: 10px; flex: 0 0 auto;

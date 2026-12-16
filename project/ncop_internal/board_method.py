@@ -738,6 +738,103 @@ CATALOG = [
         ],
     },
     {
+        "group": "The alert inbox: four feeds, one row per event",
+        "note": "The inbox reads sources that overlap ON PURPOSE. World Natural Disasters is an "
+                "aggregator that already merges USGS, EMSC, GDACS, NASA EONET and FIRMS, "
+                "NOAA/NWS, the WMO Alert Hub, MeteoAlarm and ReliefWeb; GDACS and USGS are then "
+                "read DIRECTLY as well, so the room sees the primary agency's own record - its "
+                "official alert level, its magnitude, its link - and not only an aggregator's "
+                "copy of it. The cost of that is the same earthquake arriving three times, which "
+                "in an operations room is worse than useless: it inflates how much appears to be "
+                "happening and buries the events only one source saw. So the feeds are merged "
+                "into one entry per real incident, carrying the list of sources that reported "
+                "it - which is the more useful fact anyway, because several independent sources "
+                "agreeing is a stronger signal than one. Nothing in the inbox sets a district's "
+                "level; it raises attention only.",
+        "rows": [
+            {"what": "Merging the same event across feeds",
+             "data": "Every event record from World Natural Disasters, GDACS and USGS inside the "
+                     "region World Natural Disasters itself covers",
+             "refresh": "Each board build, in memory. GDACS and USGS are cached for 10 minutes; "
+                        "the aggregator is read in process and shares the 5-minute cache the map "
+                        "layer already fills.",
+             "formula": "This is record linkage and follows its standard three steps. BLOCKING: "
+                        "records are bucketed by hazard kind and calendar day, each also entered "
+                        "against the day either side so an event at 23:58 still meets the same "
+                        "event timestamped 00:03, and only records inside a bucket are compared. "
+                        "Measured 16 December 2026 at the live scale - about 160 records over 3 "
+                        "days - that compares 13.8% of all possible pairs, and the saving grows "
+                        "with the set (4.5% at 600 records, 2.2% at 1,200). COMPARISON: only "
+                        "records from DIFFERENT feeds are compared, and a pair must agree on "
+                        "every field of its rule. Earthquakes: origin time within 90 s, "
+                        "epicentres within 100 km, magnitudes within 0.5. Everything else: same "
+                        "kind, start within 24 h, within 150 km. MERGE: matching pairs are "
+                        "unioned, so where two feeds each match a third all three become one "
+                        "entry. The primary agency speaks for the merged event and the "
+                        "aggregator is listed as corroboration, naming whom it was quoting.",
+             "limits": "A fixed space-time window CANNOT tell a duplicate from an aftershock - "
+                       "both are close in space and time, which is why the nearest-neighbour "
+                       "method exists. Three things keep it tolerable and none removes the risk: "
+                       "only records from different feeds are compared, magnitudes must agree to "
+                       "within 0.5, and every row names what was merged. In a dense aftershock "
+                       "sequence this will occasionally put two real earthquakes in one row. The "
+                       "windows are wider than a catalogue-merge tool would use (60 s / 50 km) "
+                       "because these are LIVE feeds that republish a refined origin time "
+                       "minutes later and aggregators often carry a rounded epicentre. PMD "
+                       "warnings are deliberately NOT merged into the event groups: a warning "
+                       "says what is expected and an event record says what happened, so "
+                       "collapsing one into the other would claim the event occurred.",
+             "cites": ["Fellegi & Sunter (1969), J. Amer. Statist. Assoc. 64(328), 1183-1210 - "
+                       "the theory of record linkage; the conjunction used here is its agreement "
+                       "pattern with weights of 0 and 1",
+                       "Christen (2012), Data Matching, Springer - blocking, comparison and "
+                       "classification, and why blocking is what makes linkage affordable",
+                       "Vorobieva et al. (2022), Front. Earth Sci. 10, doi:10.3389/feart.2022.820277 "
+                       "- that a space-time window confuses duplicates with aftershocks",
+                       "OASIS Common Alerting Protocol v1.2, the <incidents> element - a standard "
+                       "whose stated purpose is collating multiple messages about one incident",
+                       "NCOP rule: the 90 s / 100 km / 0.5 windows, and refusing to merge a "
+                       "warning with an event"]},
+
+            {"what": "How long a hazard stays in the inbox",
+             "data": "The same merged events, with the most recent update any feed gave each one",
+             "refresh": "Each board build",
+             "formula": "The cut-off is PER HAZARD, because one window is wrong in both "
+                        "directions - a magnitude-5 earthquake is news for hours and a drought "
+                        "for months. Measured against GDACS's own regional list on 16 December "
+                        "2026, a single flat window was absurd either way: at 3 days it kept 1 "
+                        "of 41 alerts, at 90 days it kept cyclones that had ended seven weeks "
+                        "earlier. Each window is instead that hazard's documented operational "
+                        "life. Earthquake and wildfire 7 days (USGS issues aftershock forecasts "
+                        "at 1 day, 1 week, 1 month and 1 year, and the first week carries most "
+                        "of the aftershock probability and the active response; NASA FIRMS and "
+                        "EFFIS detect active fire daily). Cyclone 14 days (a tropical cyclone's "
+                        "lifetime is days to about a fortnight). Flood 30 days. Volcano and "
+                        "drought 90 days (eruptive episodes run weeks to months, which is why "
+                        "the Smithsonian reports them weekly; drought is defined on monthly "
+                        "timescales, and 3 months is the standard agricultural-drought SPI "
+                        "scale). An event is kept while the most recent thing any feed said "
+                        "about it is inside its own window; a record with no time at all is "
+                        "kept, because dropping it would hide it silently.",
+             "limits": "GDACS publishes no statement of how long its own alerts stay active - "
+                       "that was looked for and not found - so NONE of these windows is a GDACS "
+                       "rule, and none of them is fitted to Pakistani data. They are the "
+                       "hazard's physical and operational life, which is a different claim and a "
+                       "weaker one. The effect is visible: GDACS keeps long-running alerts "
+                       "listed for years, and one drought in the feed on 16 December 2026 had "
+                       "started in 2022. Recency is therefore the last UPDATE, not the start, so "
+                       "a long-running alert touched today is current and one touched in 2022 "
+                       "is not.",
+             "cites": ["USGS aftershock forecast horizons (1 day, 1 week, 1 month, 1 year)",
+                       "WMO Standardized Precipitation Index User Guide, WMO-No. 1090 - SPI at "
+                       "1, 3, 6 and 12 months; 3 months is the agricultural-drought scale",
+                       "Smithsonian Institution Global Volcanism Program weekly activity reports",
+                       "NASA FIRMS and the EU Copernicus EFFIS - daily active-fire detection",
+                       "NCOP rule: the per-hazard windows, and that GDACS states no duration "
+                       "of its own"]},
+        ],
+    },
+    {
         "group": "Does a second model agree?",
         "note": "Until December 2026 rain was cross-checked against four other models while cold, "
                 "heat and wind rested on ECMWF IFS alone - and wind had never been scored at all. "

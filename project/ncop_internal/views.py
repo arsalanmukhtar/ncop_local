@@ -41,6 +41,7 @@ from shapely.geometry import (
 )
 from shapely.geometry.polygon import orient
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from typing import Optional, Tuple, List, Dict, Any
@@ -2021,6 +2022,76 @@ EONET_BASE = "https://eonet.gsfc.nasa.gov/api/v3"
 USGS_BASE = "https://earthquake.usgs.gov/fdsnws/event/1"
 GEOGLOWS_BASE = "https://geoglows.ecmwf.int/api"
 
+# ---- GDACS: how the six hazard-event layers are really fetched -------------
+#
+# Measured live against the GDACS API on 16 December 2026. Three things about
+# it are not obvious, and each one of them had broken a layer:
+#
+#  1. "geteventlist/MAP" is dead. It answers 400 "Eventtype is required." no
+#     matter what it is sent, so all six GDACS layers were drawing nothing at
+#     all. "geteventlist/SEARCH" is the endpoint that still works.
+#  2. SEARCH ignores "eventtypes". Asked for "EQ,TC" it hands back the same
+#     all-hazard list as if it had been asked for nothing. The parameter it
+#     reads is "eventlist", and several types in it are joined by semicolons
+#     ("EQ;TC"), not by commas.
+#  3. The list carries one point per event. Everything the map actually draws
+#     -- a cyclone's green/orange/red wind bands and its track, an
+#     earthquake's shaking rings, a fire's perimeter, a flood's extent --
+#     arrives from a second call per event, properties.url.geometry. NCOP's
+#     layer definitions have always painted Poly_Green/Poly_Orange/Poly_Red
+#     and polygonlabel, which exist only in that second call, so without the
+#     fan-out below the fill and outline sublayers had nothing to colour.
+GDACS_EVENT_TYPES = ("EQ", "TC", "FL", "DR", "WF", "VO")
+
+# Every type gets its geometry expanded. Measured cost of one cold fan-out at
+# six workers: earthquakes 19 events / 20 s / 12.5 MB, cyclones 15 / 8 s /
+# 4.3 MB, droughts 7 / 13 s, fires 15 / 4 s, volcanoes 6 / 2 s. Floods
+# measured 103 s -- but twelve of those thirteen calls were quick and one
+# single call hung for 103 s by itself, which is what the per-call timeout is
+# for. The budget then caps the whole fan-out: an event whose geometry is
+# late loses its polygons, and no request waits on it.
+GDACS_GEOMETRY_WORKERS = 6
+GDACS_GEOMETRY_TIMEOUT = 20
+GDACS_GEOMETRY_BUDGET = 45
+
+# How far back to ask. GDACS filters on an event's START date, not on whether
+# its activity window overlaps the range, and it answers 204 No Content with
+# an empty body when nothing matches. A 20-day window returns nothing at all
+# for five of the six types today, because GDACS's list is "the most recent
+# few per hazard" and the newest cyclone on it started 45 days ago. 365 days
+# reproduces GDACS's own unfiltered current-events list exactly for all six
+# types -- 19/15/13/7/15/6 events, same oldest dates -- while still sending
+# explicit bounds instead of trusting an undocumented default, and while
+# staying inside the roughly one year GDACS itself calls reliable. Asking for
+# longer than a year switches the API to a different, 100-capped set that
+# reaches further back.
+#
+# Judging what is still *news* is a separate job and is not done here: the
+# Decision Board inbox applies its own per-hazard freshness cutoffs
+# (board_inbox.LIVE_DAYS). This layer's job is to show what GDACS is showing.
+GDACS_EVENTS_MAX_AGE_DAYS = 365
+GDACS_EVENTS_CACHE_TTL = 300                           # 5 minutes of "fresh"
+GDACS_EVENTS_STALE_TTL = GDACS_EVENTS_CACHE_TTL * 6    # 30 min of "better than blank"
+
+GDACS_UA = {
+    "Accept": "application/json",
+    "User-Agent": "NCOP/1.0 (+disaster monitoring)",
+}
+
+# Every event in the feed points its marker at GDACS's own image host, and that
+# host rejects the request: it answers 200 with a 244-byte "Request Rejected"
+# page from a web application firewall instead of an image, which the browser
+# reports as ERR_TOO_MANY_REDIRECTS. A browser user agent, a referer, a bare
+# request and curl were all refused alike on 16 December 2026, so the images can
+# be neither hotlinked nor proxied. NCOP draws the same markers itself and
+# serves them from its own static files - see the make_gdacs_icons command - and
+# the feed's URLs are rewritten onto them on the way past. Nothing downstream
+# changes: the map still reads the marker off the feature's own "icon".
+GDACS_ICON_URL = re.compile(
+    r"/gdacs_icons/maps/(Green|Orange|Red)/(EQ|TC|FL|DR|WF|VO)\.png", re.I
+)
+GDACS_ICON_KEYS = ("icon", "iconoverall")
+
 
 def _safe_get_json(url, params=None, timeout=15):
     try:
@@ -2030,6 +2101,118 @@ def _safe_get_json(url, params=None, timeout=15):
     except requests.RequestException as e:
         print("GDACS JSON error:", url, e)
     return None
+
+
+def _gdacs_get_json(path, params=None, timeout=20):
+    """Ask GDACS, keeping "nothing matched" apart from "the fetch failed".
+
+    Returns the parsed payload, or an empty dict when GDACS answers 204 No
+    Content with an empty body, which is how it reports a quiet window.
+    Raises on anything else, so that a passing upstream blip is never stored
+    as a genuinely quiet period.
+    """
+    resp = requests.get(
+        f"{GDACS_BASE}/{path.lstrip('/')}",
+        params=params,
+        timeout=timeout,
+        headers=GDACS_UA,
+    )
+    resp.raise_for_status()
+    if resp.status_code == 204 or not (resp.content or b"").strip():
+        return {}
+    return resp.json()
+
+
+def _local_gdacs_icon(url):
+    """The NCOP-served marker standing in for a GDACS one, as a rooted path.
+
+    Kept rooted rather than absolute so that one cached answer serves every
+    hostname NCOP is reached by; the view makes it absolute on the way out,
+    because the browser registers each marker under its own URL.
+    """
+    found = GDACS_ICON_URL.search(url or "")
+    if not found:
+        return f"{settings.STATIC_URL}img/gdacs/unknown.png"
+    return (f"{settings.STATIC_URL}img/gdacs/"
+            f"{found.group(1).capitalize()}/{found.group(2).upper()}.png")
+
+
+def _relocate_gdacs_icons(features):
+    """Point every marker at NCOP's copy. A feature carrying no marker is left
+    alone - giving it one it never had would put a pin on the map that GDACS
+    did not ask for."""
+    for feature in features:
+        props = (feature or {}).get("properties")
+        if not isinstance(props, dict):
+            continue
+        for key in GDACS_ICON_KEYS:
+            if props.get(key):
+                props[key] = _local_gdacs_icon(props[key])
+
+
+def _absolute_gdacs_icons(request, data):
+    """Expand the rooted marker paths against this request's own host."""
+    origin = request.build_absolute_uri("/").rstrip("/")
+    out = []
+    for feature in data.get("features") or []:
+        props = (feature or {}).get("properties")
+        if isinstance(props, dict) and any(
+            str(props.get(k) or "").startswith("/") for k in GDACS_ICON_KEYS
+        ):
+            moved = {k: origin + props[k] for k in GDACS_ICON_KEYS
+                     if str(props.get(k) or "").startswith("/")}
+            feature = {**feature, "properties": {**props, **moved}}
+        out.append(feature)
+    return {**data, "features": out}
+
+
+def _expand_gdacs_event_geometries(payload):
+    """Add each event's own polygons, track lines and rings to the list.
+
+    One extra call per event, run in parallel. An event whose geometry is
+    slow, broken or absent still keeps the point it had in the list, so one
+    bad upstream call costs that event's polygons and nothing more.
+    """
+    features = [f for f in ((payload or {}).get("features") or []) if isinstance(f, dict)]
+    links = []
+    for feature in features:
+        url = (feature.get("properties") or {}).get("url") or {}
+        link = url.get("geometry") if isinstance(url, dict) else None
+        if link:
+            links.append(link)
+    if not links:
+        return payload
+
+    def _one(link):
+        resp = requests.get(link, timeout=GDACS_GEOMETRY_TIMEOUT, headers=GDACS_UA)
+        resp.raise_for_status()
+        if resp.status_code == 204 or not (resp.content or b"").strip():
+            return []
+        return [f for f in ((resp.json() or {}).get("features") or []) if isinstance(f, dict)]
+
+    extra = []
+    dropped = 0
+    pool = ThreadPoolExecutor(max_workers=GDACS_GEOMETRY_WORKERS)
+    try:
+        pending = [pool.submit(_one, link) for link in links]
+        try:
+            for done in as_completed(pending, timeout=GDACS_GEOMETRY_BUDGET):
+                try:
+                    extra.extend(done.result())
+                except Exception:
+                    dropped += 1
+        except FuturesTimeout:
+            dropped += sum(1 for f in pending if not f.done())
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    merged = dict(payload or {})
+    merged["features"] = features + extra
+    _relocate_gdacs_icons(merged["features"])
+    merged["_geometry_events"] = len(links)
+    if dropped:
+        merged["_geometry_dropped"] = dropped
+    return merged
 
 
 def _safe_geoglows_json(path, params=None, timeout=20):
@@ -2307,16 +2490,70 @@ def _try_fetch_geojson(url, timeout=20):
     return None
 
 
-# ---- Existing list endpoint (unchanged behavior) ----
 class GdacsEventsGeojsonApi(View):
+    """GET /get-gdacs-events/<EQ|TC|FL|DR|WF|VO>/ -> one FeatureCollection.
+
+    GDACS's event points plus every event's own expanded geometry, merged so
+    that the browser makes a single request and the fill, outline, label and
+    icon sublayers all read from the same source. See the GDACS notes near
+    GDACS_EVENT_TYPES for what this API does and does not accept.
+    """
+
     def get(self, request, event_slug):
-        url = f"{GDACS_BASE}/events/geteventlist/MAP"
-        params = {"eventtypes": event_slug}
-        response_data = _safe_get_json(url, params) or {
-            "type": "FeatureCollection",
-            "features": [],
-        }
-        return JsonResponse(response_data)
+        slug = (event_slug or "").strip().upper()
+        if slug not in GDACS_EVENT_TYPES:
+            return JsonResponse(
+                {
+                    "type": "FeatureCollection",
+                    "features": [],
+                    "_error": f"unknown GDACS event type {event_slug!r}",
+                },
+                status=400,
+            )
+
+        # One copy of the answer, kept for the longer span, plus a small marker
+        # saying it is still fresh. Holding "fresh" and "fallback" as two full
+        # copies would cost twice the memory, and an expanded earthquake answer
+        # is 14 MB in a worker.
+        payload_key = f"gdacs:events:{slug}:v2"
+        fresh_key = f"{payload_key}:fresh"
+
+        cached = cache.get(payload_key)
+        if cached is not None and cache.get(fresh_key):
+            return JsonResponse(_absolute_gdacs_icons(request, cached))
+
+        try:
+            today = datetime.utcnow().date()
+            listing = _gdacs_get_json(
+                "events/geteventlist/SEARCH",
+                {
+                    "eventlist": slug,
+                    "fromdate": (today - timedelta(days=GDACS_EVENTS_MAX_AGE_DAYS)).isoformat(),
+                    "todate": today.isoformat(),
+                },
+            )
+            data = _expand_gdacs_event_geometries(listing)
+        except Exception:
+            # Never store a failure as "nothing is happening": serve the last
+            # good answer if there is one and let the next request try again,
+            # rather than blanking the layer for the length of the cache.
+            logger.warning("GDACS event list failed for %s", slug, exc_info=True)
+            if cached is not None:
+                return JsonResponse(
+                    {**_absolute_gdacs_icons(request, cached), "_stale": True}
+                )
+            return JsonResponse(
+                {"type": "FeatureCollection", "features": [], "_stale": True}
+            )
+
+        if not isinstance(data, dict) or not isinstance(data.get("features"), list):
+            # A quiet window: GDACS answered, it just had nothing to report.
+            data = {"type": "FeatureCollection", "features": []}
+        data.setdefault("type", "FeatureCollection")
+
+        cache.set(payload_key, data, GDACS_EVENTS_STALE_TTL)
+        cache.set(fresh_key, True, GDACS_EVENTS_CACHE_TTL)
+        return JsonResponse(_absolute_gdacs_icons(request, data))
 
 
 def _safe_json_dumps(value):

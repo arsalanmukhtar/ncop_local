@@ -194,10 +194,30 @@ class ReportJavaScriptTests(SimpleTestCase):
         """A doubled list that outlives the panel is a leak, and motion nobody asked for is a
         problem for anyone who has set 'reduce motion'."""
         board = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8").read()
-        self.assertRegex(board, r"auto:\s*\{\s*situation:\s*false,\s*outlook:\s*false\s*\}")
+        # Every tab that offers the control must start with it off, the inbox included.
+        self.assertRegex(
+            board,
+            r"auto:\s*\{\s*situation:\s*false,\s*outlook:\s*false,\s*inbox:\s*false\s*\}")
         self.assertIn("this.#stopScroll();", board)
         self.assertRegex(board, r"#teardown\(\) \{[\s\S]{0,260}?this\.#stopScroll\(\);")
         self.assertIn("this.#syncScroll();", board)       # re-attached after every redraw
+
+    def test_the_inbox_can_run_its_alerts_past_the_room(self):
+        """The same control as the other two tabs, on the list that is actually long - 60
+        alerts, where the other tabs have a week or a ranking."""
+        board = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8").read()
+        self.assertRegex(board, r'AUTOSCROLL_TARGET = \{[^}]*inbox:\s*"\.db-ibs\.ev"')
+        self.assertIn('this.#autoToggle("inbox"', board)
+        # the list it scrolls has to be the one the selector names, and has to become a panel
+        self.assertRegex(board, r'class="db-ibs ev\$\{this\.#ui\.auto\.inbox \? " db-scroll" : ""\}"')
+
+    def test_the_inbox_list_lays_its_copies_out_like_itself(self):
+        """.db-ibs is its own grid with its own gap. Dropping the two marquee divs in without
+        repeating that would make each copy a single grid item and collapse every gap in it -
+        the mistake already made once on the ranked list."""
+        css = io.open(os.path.join(os.path.dirname(_JS), "..", "styles", "dashboard",
+                                   "_decision-board.css"), encoding="utf-8").read()
+        self.assertRegex(css, r"\.db-ibs > \.db-mq,\s*\n\s*\.decision-board \.db-ibs > \.db-mq > \.db-mq-half \{[^}]*grid")
 
     def test_the_running_script_loops_without_a_seam(self):
         """The marquee only reads as continuous if the lap distance is the MEASURED height of the

@@ -626,6 +626,76 @@ const TOUR_STEPS = [
   },
   {
     target: "#decisionBoardToggle",
+    title: "Working the board, 1 — the dock, and where to put it",
+    content:
+      "Click this button to open the board. It arrives as a dock in the corner of the map rather than a full-width panel, so you can read the list and watch the districts recolour at the same time. Drag it anywhere by the grip in its title bar, resize it from the edges, and press ⫲ to put it back. ↻ rebuilds it from scratch; × closes it without losing your filters. The title bar always says how long ago it was built, how many districts and how many sources went into it, and if any source needs attention it says so there and names it under Sources & method. The first build after a server restart can take about a minute, so until then you see the checklist it is working through rather than a spinner.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 2 — choose how far ahead to look",
+    content:
+      "The first row of buttons sets the window: Today, Next 3 days, Next 7, Next 10 or Next 15. Everything else on the board — the ranking, the map colours, the day columns and the report — follows that choice. The fortnight is real: ECMWF publishes out to 360 hours and NCOP reads all of it. But no hazard is allowed to speak further than it has been measured to be trustworthy, and those limits were measured, not chosen: cold and heat may set a level out to day 14, rain, wind and landslides to day 9, and snow, thunderstorms, avalanche and air quality to day 6. Past day 10 — where the WMO's medium range ends — nothing below Advisory ranks a district at all, because the exact level that far out is a coin flip even where the broad signal is not. So the far end of the window shows you fewer, bigger things, which is what it can honestly show.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 3 — order and narrow the list",
+    content:
+      "Next to the window are the two orderings. “Worst level first” is the plain reading: the highest level, everywhere, top of the list. “Priority” scales that by who is in the way — by poverty, by the share of young children and older people, and by how far a district is from a city, a hospital or a road — so the same storm ranks higher where people are poorer and further from help. Then filter: pick a province, type a district name, or click the hazard chips to show only the hazards you care about. The chips marked “background” — food security, drought — are off by default because they change over months, not days; they are still listed inside every district card. A chip marked “preparing” is a source the board is still fetching, and it switches itself on when the data arrives.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 4 — what a level actually means",
+    content:
+      "This is the single most important thing to know before you act on the board. A district's level is not a band of its average. It is the worst band that covers at least a tenth of the district's area — so a district whose mean rainfall is unremarkable still reads Warning if a tenth of it is forecast to be hit hard, which is exactly the case an average hides. Every card says it in those words: the average, and then how much of the district is above the threshold. The five colours — grey Normal, yellow Watch, orange Advisory, red Warning, purple Severe — mean the same thing everywhere in NCOP and never change with the day or night theme, so a screenshot taken from one machine reads correctly on another. The ladder itself is NCOP's proposal and NDMA has not yet approved it; the board says so rather than presenting it as settled.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 5 — colour the map from it",
+    content:
+      "The “Colour districts by” control decides what the map itself shows. “Worst in window” paints each district with the worst level it reaches anywhere in the days you chose. “Risk (MHVRA)” paints the standing risk class instead — hazard and exposure, vulnerability, lack of coping capacity — which does not move with the weather and tells you where a given storm will hurt most. Or pick a single named day to watch the pattern travel across the country as you step through the window. The map and the list are always the same selection, so a district you click on the map opens its card, and a card you open highlights its district.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 6 — the nine tabs",
+    content:
+      "Situation is the ranked list you start on. The days tab lays the same districts out as a grid of one column per day, so you can see a hazard arrive, peak and clear. Provinces rolls it up — who is worst placed, how many people, and when — for a briefing that starts at provincial level. Outlook, Inbox, District, Accuracy follow, and the last two, Sources and Literature, are the audit trail. The reference tabs do not depend on what you have selected and stay usable while you work, and the background lanes stay out of the ranking in every one of them — that is what makes them background rather than hidden.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 7 — Outlook, the week in words",
+    content:
+      "Outlook is the board written as a bulletin rather than a table: seven days from today, in PMD's own cadence, saying what is expected, where, what it will do and what to do about it. It is deliberately impact-first — the effect on people and infrastructure before the millimetres — because that is what the warning research says people act on. It is generated from exactly the same numbers as the Situation list, so it can never disagree with it; read it when you have to tell someone what is coming without putting a map in front of them.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 8 — Inbox, what has already happened",
+    content:
+      "Everything else on the board is a forecast. The Inbox is the opposite: alerts and events that have already been issued or observed. It reads four feeds that overlap on purpose — the World Natural Disasters aggregator, GDACS and USGS read directly for the primary record, and PMD's own warnings — and then lists each real-world incident once, naming every source that reported it, because three agencies agreeing is a stronger signal than one feed's bookkeeping. PMD warnings are kept in their own group and never merged into the events: a warning says what is expected, an event says what happened, and collapsing the two would claim the event occurred. How long a row stays current depends on the hazard — seven days for an earthquake or a wildfire, fourteen for a cyclone, thirty for a flood — because an earthquake is over in seconds and the flood it caused is not.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 9 — one district, and how much to trust it",
+    content:
+      "The District tab is one district in full: its week day by day, every number behind every level, its charts, its risk profile and its exposure in plain counts — people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements. The Accuracy tab is the board checking itself: how often it has actually been right, measured against what happened, lane by lane. It does not flatter itself. Cold comes out strong; rain carries a false-alarm rate around one in two, which is the honest number for a rain warning at district scale and the reason a rain Warning is a reason to prepare rather than a certainty. Lanes nobody has checked yet are listed as unchecked rather than quietly assumed good.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Working the board, 10 — write the report, and leave it running",
+    content:
+      "The Reports group in the title bar writes NDMA's own three documents from whatever is on screen: an Advisory in NDMA letter format covering every hazard the board carries, a Weekly weather report of the meteorological parameters alone, and an Alert report — one hazard, one region, in the DEW one-pager format, so pick a hazard first or that button stays disabled. Choose PDF, Word or Web page: Word and Web page are fully editable after download, PDF opens the print dialogue. Each one carries the live map image, the tables and the sources. Finally, for an operations room: the Situation, Outlook and Inbox tabs each have an auto-scroll tick box that puts the list on a slow continuous cycle for a wall display. It is off by default, because a list that moves while you are trying to click an alert is a hindrance — you turn it on when nobody is at the mouse.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
     title: "Decision Board — every number, and where it came from",
     content:
       "While the board loads it shows the checklist it is working through — grid and exposure, ECMWF, the cross-check models, the Watches, PMD warnings — ticking off one source at a time, so you can see which one is slow and which came back stale. Once open, the Data & literature tab lists all 29 datasets and calculations behind the board with the 65 published references behind them: what is measured, from which dataset, by what rule, where that rule was published, and what the number cannot tell you. Rules NCOP set itself are labelled as such rather than dressed up with a citation, and the 0–4 ladder is an NCOP proposal that NDMA has not yet approved.",

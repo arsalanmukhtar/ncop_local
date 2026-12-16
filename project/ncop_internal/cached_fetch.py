@@ -90,6 +90,13 @@ class CachedJsonClient:
         resp = self.session().get(f"{self.base_url()}/{path.lstrip('/')}", params=params,
                                   timeout=self.timeout_seconds)
         resp.raise_for_status()
+        if resp.status_code == 204 or not (resp.content or b"").strip():
+            # A feed that reports "nothing matched" with an empty body, as GDACS
+            # does for a quiet window, has not failed. Parsing that as JSON would
+            # raise, which get() would read as an outage and answer with the
+            # backoff - so one genuinely quiet period would look like a dead
+            # feed for the next five minutes. Hand back an empty answer instead.
+            return {}
         return resp.json()
 
     def _read_disk(self, key):

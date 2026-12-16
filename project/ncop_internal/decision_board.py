@@ -63,7 +63,7 @@ RETRY_PREPARING_S = 60          # a board built while a source was still being p
 PMD_EVERY_S = 1800
 GCOP = getattr(settings, "GCOP_BASE_URL", "http://172.18.7.21:8000")
 AREA_SHARE = 0.10            # a level counts for a district when it covers >= 10% of the district (as elsewhere in NCOP)
-PAK_BOX = (60.5, 23.3, 78.0, 37.2)      # lon/lat window for the inbox (Pakistan and its borders)
+PAK_BOX = (60.5, 23.3, 78.0, 37.2)      # lon/lat window for Pakistan and its borders (board_inbox marks these "at home")
 
 HAZARDS = {
     "rain": "Heavy rain", "snow": "Snow", "heat": "Heat", "cold": "Cold", "wind": "Strong wind",
@@ -1132,33 +1132,17 @@ def _pmd(entries, status, inbox):
                       "title": f"PMD {element.lower()} warnings in force", "where": f"{n} district(s), worst {['', 'blue', 'yellow', 'orange', 'red'][level]}"})
 
 
-# ------------------------------------------------------------------ inbox: global feeds near Pakistan
-def _near(lon, lat):
-    w, s, e, n = PAK_BOX
-    return lon is not None and lat is not None and w - 2 <= lon <= e + 2 and s - 2 <= lat <= n + 2
+# ------------------------------------------------------------------ inbox: global feeds
+# Four feeds overlap on purpose (World Natural Disasters already merges GDACS and USGS, which
+# are now also read directly), so they are merged into one row per real incident carrying the
+# list of sources that reported it. The record linkage, its thresholds and their published
+# basis live in board_inbox.py; this stays a one-line call so the board's own flow is unchanged.
+_INBOX_META = {"v": None}
 
 
 def _global_inbox(inbox, status):
-    """World Natural Disasters only: it already merges the global feeds (USGS, EMSC, GDACS, NASA EONET/FIRMS, NOAA,
-    WMO Alert Hub, ReliefWeb ...) and is not an official warning system, so it never sets a district level and USGS etc.
-    are not called separately. In-process call: shares its 5-minute cache with the map layer."""
-    from django.test import RequestFactory
-    rf = RequestFactory()
-    try:
-        from .wnd_hazards import WndHazardEventsView
-        resp = WndHazardEventsView.as_view()(rf.get("/get-wnd-hazards/"))
-        fc = json.loads(resp.content) if resp.status_code == 200 else {}
-        sev = {"minor": 1, "moderate": 2, "severe": 3, "extreme": 4}
-        for f in fc.get("features") or []:
-            p, g = f.get("properties") or {}, (f.get("geometry") or {}).get("coordinates") or [None, None]
-            if (p.get("country") or "").lower() == "pakistan" or _near(g[0], g[1]):
-                inbox.append({"t": p.get("time"), "src": "World Natural Disasters" + (f" (from {p['source']})" if p.get("source") else ""),
-                              "lvl": sev.get(str(p.get("severity")).lower(), 1),
-                              "title": p.get("title") or p.get("type_name") or "Event", "where": p.get("region") or p.get("country") or "",
-                              "url": p.get("url")})
-        status.append({"id": "wnd", "label": "World Natural Disasters (inbox only)", "state": "ok" if fc else "unavailable", "as_of": None, "detail": None})
-    except Exception as e:
-        status.append({"id": "wnd", "label": "World Natural Disasters (inbox only)", "state": "unavailable", "as_of": None, "detail": str(e)[:120]})
+    from . import board_inbox
+    _INBOX_META["v"] = board_inbox.build(inbox, status)
 
 
 # ------------------------------------------------------------------ the board
@@ -2476,6 +2460,7 @@ def build():
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
            "horizon": _horizon, "provinces": provinces,
            "method": board_method.catalogue(), "accuracy": board_accuracy.report(), "models": _model_agreement(),
+           "inbox_meta": _INBOX_META["v"],
            "series_days": series_days,
            "series_meta": [_series_meta(k, key, lab, hz) for k, key, lab, hz in SERIES],
            "inbox": inbox[:60], "districts": districts,

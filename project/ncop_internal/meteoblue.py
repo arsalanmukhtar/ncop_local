@@ -68,16 +68,82 @@ _LEDGER = _DIR / "ledger.json"
 UA = {"User-Agent": "NCOP-meteoblue-client/1.0"}
 
 # ---------------------------------------------------------------- cost and limits
-CREDITS_PER_CALL = 200           # stated in the API reference, for map and tile calls
-# Daily budget for everything NCOP fetches from Meteoblue. 20 000 credits = 100 calls.
-# Deliberately conservative: the account's real cap is not published by the API, and the
-# cost of guessing high is every Meteoblue layer going blank for the rest of the day.
-DAILY_CREDITS = int(os.environ.get("NCOP_METEOBLUE_DAILY_CREDITS", "20000"))
+CREDITS_PER_CALL = 200           # "Each API request consumes 200 credits" - Maps API spec
+
+# ...but the Maps API spec only covers the maps host, and the warnings host is billed at a
+# different rate entirely. From the account's own usage statistics for 1-16 December 2026:
+#
+#     feed       calls    credits      credits/call
+#     warnings  13,918   55,672,000       4,000
+#     maps       5,723      946,800         165
+#
+# 55,672,000 / 13,918 is exactly 4,000, so warnings are a flat twenty times a map tile.
+# The maps average of 165 is the documented 200 diluted by the free Time API calls, which
+# are counted as calls but cost nothing.
+#
+# This matters because the warnings host sends NO MB-Credits-Accounted header (measured),
+# so NCOP fell back to 200 and under-counted its single most expensive feed twentyfold -
+# while that feed was 98.3% of everything the account spent. A budget that mis-prices the
+# dominant feed by 20x is not a budget.
+CREDITS_BY_KIND = {"map": 200, "tiles": 200, "warn": 4000, "time": 0}
+
+
+def _call_cost(kind):
+    return CREDITS_BY_KIND.get(kind, CREDITS_PER_CALL)
+
+# Daily budget for everything NCOP fetches from Meteoblue.
+#
+# Meteoblue publishes no cap to copy: its Maps API spec says only that daily limits "may
+# be applied" as "Account-level limits" and "API key-level limits, which can be
+# configured by the user", and that "Usage statistics are available". So the ceiling is in
+# the account, and this is sized from it.
+#
+# The account, read 16 December 2026 (Gold):
+#   - 2,311,127,360 credits remaining, expiring 2027-08-01, which is 228 days out.
+#     Spent evenly that is 10,136,523 credits a day.
+#   - The account is already running at 3,538,675 credits a day across all its consumers,
+#     98.3% of it the warnings feed. NCOP is not the only thing holding this key, so it
+#     takes a share of what is left rather than the whole allowance.
+#
+# 2,000,000 a day leaves the account comfortably inside its own expiry: NCOP plus the
+# existing burn is 5.54M a day, 1.26 billion by August, against 2.31 billion available -
+# about 45% still unspent. It buys 10,000 map tiles, or 500 warning tiles, or any mix.
+#
+# What it has to cover, measured in NCOP on the same day: 21 Meteoblue layers and 169 time
+# frames, with every frame of a layer loading the moment that layer is switched on, so a
+# layer costs frames x tiles-in-view at once. Pakistan needs 4 tiles a frame at zoom 5, 16
+# at zoom 6, 49 at zoom 7. One eleven-frame hourly layer at zoom 6 is 176 map tiles, and
+# one look at all four warning bands at zoom 6 is 64 warning tiles - 256,000 credits,
+# because a warning tile costs twenty map tiles.
+#
+# The previous value, 20,000, was 100 calls: less than one layer. Every Meteoblue layer in
+# NCOP answered 503 within seconds of the first one being switched on.
+#
+# Lower NCOP_METEOBLUE_DAILY_CREDITS below whatever key-level daily limit is set in the
+# Meteoblue dashboard, so NCOP is what refuses and the account is never cut off. If
+# Meteoblue does refuse anyway, the 429 cooldown below is the backstop.
+DAILY_CREDITS = int(os.environ.get("NCOP_METEOBLUE_DAILY_CREDITS", "2000000"))
 # Of that, the share the Decision Board's own district sampling may spend, so interactive
 # map use can never be starved by a background job.
 BOARD_CREDIT_SHARE = float(os.environ.get("NCOP_METEOBLUE_BOARD_SHARE", "0.5"))
-# Well under the documented 500/min: NCOP is one of several consumers of this account.
-MAX_CALLS_PER_MIN = int(os.environ.get("NCOP_METEOBLUE_CALLS_PER_MIN", "60"))
+# Meteoblue documents "a rate limit of 500 calls per minute". NCOP takes 400 of them and
+# leaves 100 for the other systems on this key.
+#
+# This is a burst limit, not an average one, and the burst is the whole problem: an hourly
+# layer has twelve frames, every frame is its own tile source, and all twelve load the
+# moment the layer is switched on - the slider afterwards only changes opacity. One hourly
+# layer over Pakistan at provincial zoom is therefore 12 x 16 = 192 tiles asked for inside
+# about two seconds.
+#
+# At the old 60 a minute that layer could never finish: measured on 16 December 2026, 599
+# of 828 tile requests were turned away by this gate alone and not one by the budget. A
+# turned-away tile is not merely delayed - Mapbox does not retry a 503 - so the layer kept
+# a permanent hole until the operator panned. The account's own statistics put every
+# consumer together at about 1,285 calls a DAY, so 400 a minute is nowhere near the
+# account's sustained load; it only has to survive the moment a layer opens.
+#
+# Total spend is still guarded by DAILY_CREDITS, which is the limit that should bind.
+MAX_CALLS_PER_MIN = int(os.environ.get("NCOP_METEOBLUE_CALLS_PER_MIN", "400"))
 COOLDOWN_S = int(os.environ.get("NCOP_METEOBLUE_COOLDOWN_S", "900"))   # after a 429
 TIMEOUT_S = 30
 CACHE_CAP_BYTES = int(os.environ.get("NCOP_METEOBLUE_CACHE_BYTES", str(2 * 1024 ** 3)))
@@ -102,9 +168,23 @@ CONTENT_TYPE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"
 
 # A proxied path must look like a tile or time request and nothing else.
 _SAFE_PATH = re.compile(r"^[A-Za-z0-9 _.,:/~%&()#+-]+$")
+# Warning tiles, and only those, may also carry angle brackets: Meteoblue names two of
+# its bands "<24h" and ">48h". The browser sends them percent-encoded and Django decodes
+# them before a view sees them, so without this NCOP rejected its own warning layers.
+# The licence is deliberately narrow - a bracket has no business in a map layer spec,
+# where it would be a script tag - and the band itself must still be one of the names
+# below, so this widens what is allowed by exactly four characters in one place.
+_SAFE_WARN_PATH = re.compile(r"^[A-Za-z0-9 _.,:/~%&()#+<>-]+$")
 _MAP_PATH = re.compile(r"^(vector|raster)/([A-Za-z0-9_-]+)/(.+)/(\d{1,2})/(\d{1,7})/(\d{1,7})$")
 _TILES_PATH = re.compile(r"^(satellite_global|precipitation_global)/(\d{8})/(\d{8}_\d{4})/"
                          r"(\d)/(\d{1,2})/(\d{1,2})\.(png|jpg|jpeg)$")
+# Meteoblue's four warning lead-time bands, spelled as its API spells them. Naming them
+# is both tighter than a general character class and the only way to be sure the two
+# with angle brackets survive: they are the ones NCOP had been rejecting.
+WARN_BANDS = ("all", "<24h", "24-48h", ">48h", "meteoalarm")
+_WARN_PATH = re.compile(
+    r"^(?:" + "|".join(re.escape(b) for b in WARN_BANDS) + r")/\d{1,2}/\d{1,7}/\d{1,7}\.pbf$"
+)
 
 
 def _key():
@@ -176,7 +256,10 @@ def spend_report():
                 "board_credits": d.get("board_credits") or 0,
                 "from_cache": d.get("served_from_cache") or 0,
                 "warn_calls": d.get("warn_calls") or 0,
+                "warn_credits": d.get("warn_credits") or 0,
+                "credits_by_kind": dict(CREDITS_BY_KIND),
                 "refused": d.get("refused") or 0,
+                "refused_by": dict(d.get("refused_by") or {}),
                 "budget": DAILY_CREDITS, "left": left,
                 "calls_left": left // CREDITS_PER_CALL,
                 "credits_per_call": CREDITS_PER_CALL,
@@ -194,39 +277,67 @@ class Refused(Exception):
         self.retry_after = retry_after
 
 
-def _may_call(board=False):
-    """Decide whether one upstream call is allowed, and reserve it. Raises Refused."""
+def _note_refusal(d, reason):
+    """Count a call NCOP would not make, and why.
+
+    Until this existed the ledger reported "refused: 0" while every Meteoblue layer on
+    the map was being turned away, because only a 429 from Meteoblue was counted and a
+    budget that had simply run out was not. An operator looking at the spend report saw
+    an all-clear and a blank map, which is the one combination that explains nothing.
+
+    Counted in memory only: a refusal is cheap and there can be hundreds of them in a
+    few seconds, so writing the ledger for each one would cost more than the refusal
+    saves. The next real call persists the tally.
+    """
+    d["refused"] = int(d.get("refused") or 0) + 1
+    by = d.setdefault("refused_by", {})
+    by[reason] = int(by.get(reason) or 0) + 1
+
+
+def _may_call(board=False, kind="map"):
+    """Decide whether one upstream call is allowed, and reserve it. Raises Refused.
+
+    Priced per feed: a warnings tile costs twenty map tiles, so reserving a flat 200 for
+    everything let the expensive feed walk straight through the gate.
+    """
+    cost = _call_cost(kind)
     now = time.time()
     d = _ledger()
     if (d.get("cooldown_until") or 0) > now:
+        _note_refusal(d, "cooling-down")
         raise Refused("Meteoblue returned 429; NCOP is waiting before asking again",
                       int(d["cooldown_until"] - now))
     spent = int(d.get("credits") or 0)
     cap = DAILY_CREDITS * (BOARD_CREDIT_SHARE if board else 1.0)
     counted = int(d.get("board_credits") or 0) if board else spent
-    if counted + CREDITS_PER_CALL > cap:
+    if counted + cost > cap:
+        _note_refusal(d, "board-budget-spent" if board else "budget-spent")
         raise Refused("today's Meteoblue credit budget is spent"
                       + (" for background jobs" if board else ""), 3600)
     # Rate window: keep well clear of the documented 500 calls a minute.
     minute = [t for t in (d.get("minute") or []) if now - t < 60]
     if len(minute) >= MAX_CALLS_PER_MIN:
+        _note_refusal(d, "rate-limited-locally")
         raise Refused("Meteoblue call rate limit reached in NCOP; try again shortly", 60)
     minute.append(now)
     d["minute"] = minute
     return True
 
 
-def _charge(resp, board):
-    """Count what Meteoblue says the call cost, not what we assumed it would."""
+def _charge(resp, board, kind="map"):
+    """Count what Meteoblue says the call cost, and when it says nothing, what the
+    account's own statements say it costs. The warnings host sends no header."""
     try:
-        credits = int(resp.headers.get("MB-Credits-Accounted") or CREDITS_PER_CALL)
+        credits = int(resp.headers.get("MB-Credits-Accounted") or _call_cost(kind))
     except (TypeError, ValueError):
-        credits = CREDITS_PER_CALL
+        credits = _call_cost(kind)
     d = _ledger()
     d["credits"] = int(d.get("credits") or 0) + credits
     d["calls"] = int(d.get("calls") or 0) + 1
     if board:
         d["board_credits"] = int(d.get("board_credits") or 0) + credits
+    if kind == "warn":
+        d["warn_credits"] = int(d.get("warn_credits") or 0) + credits
     _save_ledger()
     return credits
 
@@ -486,7 +597,8 @@ def _maybe_prune():
 
 
 def _validate(kind, path):
-    if not _SAFE_PATH.match(path or ""):
+    charset = _SAFE_WARN_PATH if kind == "warn" else _SAFE_PATH
+    if not charset.match(path or ""):
         raise ValueError("path contains characters a tile request never has")
     if ".." in path:
         raise ValueError("path traversal")
@@ -507,8 +619,9 @@ def _validate(kind, path):
             raise ValueError("not a /v1/time/{res}/{domain} path")
         return None
     if kind == "warn":
-        if not re.match(r"^[A-Za-z0-9_./-]+/\d{1,2}/\d{1,7}/\d{1,7}\.pbf$", path):
-            raise ValueError("not a warnings tile path")
+        if not _WARN_PATH.match(path):
+            raise ValueError("not a /warnings/tiles/{band}/{z}/{x}/{y}.pbf path, "
+                             f"band one of {', '.join(WARN_BANDS)}")
         return None
     raise ValueError("unknown endpoint")
 
@@ -549,7 +662,7 @@ def tile_bytes(kind, path, allow_fetch=True, board=False, extra=None):
         params.update(extra)
     if costs:
         with _lk:
-            _may_call(board=board)
+            _may_call(board=board, kind=kind)
     url = f"{host}/{prefix}/{path}"
     try:
         r = requests.get(url, params=params, headers={**UA, "Accept": "image/webp,image/png,*/*"},
@@ -566,7 +679,7 @@ def tile_bytes(kind, path, allow_fetch=True, board=False, extra=None):
         raise Refused(f"Meteoblue refused the key or the plan (HTTP {r.status_code})", COOLDOWN_S)
     if costs and r.status_code == 200:
         with _lk:
-            _charge(r, board)
+            _charge(r, board, kind=kind)
     if r.status_code != 200:
         raise Refused(f"Meteoblue answered HTTP {r.status_code}")
     body = r.content
