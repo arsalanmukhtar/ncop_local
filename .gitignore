@@ -342,3 +342,25 @@ project/_fire3_out.txt
 # with `manage.py build_flood_extent_exposure`. Same narrow scoping as the other media caches.
 project/media/flood_extents/
 project/media/capacity/
+
+# Board alert inbox: a 10-minute TTL cache of the GDACS and USGS event feeds, written by
+# CachedJsonClient on every board build (board_inbox.py). Stale within minutes and refilled
+# by the next build, so it is a cache and never an input - and these two files are nothing
+# but somebody else's API responses, which are not ours to version. Same narrow scoping as
+# every other media cache above - NOT project/media/ as a whole.
+project/media/board_inbox/
+
+# GCOP integration guides. Reference material written for the GCOP project and handed over
+# here to read while fixing the matching NCOP feeds (GDACS, Meteoblue, the PMD/NWFC scrape,
+# the highways layer). They describe another system's code, nothing in this repo imports or
+# generates from them, and what actually mattered from each is already written into the
+# module docstrings and the docs page. Kept on disk to consult, deliberately out of the repo.
+#
+# Named one by one rather than as GCOP_*.md on purpose: three GCOP guides in this folder ARE
+# tracked (GIS Export, PMD API, PMD Weather Report). A wildcard would read as though those
+# were ignored too - they are not, because .gitignore has no say over a tracked file - and it
+# would silently swallow the next guide that arrives, whether or not it belongs in the repo.
+Functionality_documentation/GCOP_GDACS_Events_Integration_Guide.md
+Functionality_documentation/GCOP_Meteoblue_Full_Integration_Guide.md
+Functionality_documentation/GCOP_Highways_Motorways_Layer_Integration_Guide.md
+Functionality_documentation/GCOP_PMD_NWFC_Scraping_Reference.md
