@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [73.4534, 30.8138]}, "properties": {"name": "Okara", "province": "Punjab", "temperature": 37.1, "apparent_temperature": 43.0, "humidity": 45, "precipitation": 0.0, "wind_speed": 7.8, "weather_code": 1, "temp_max": 37.4, "temp_min": 29.6, "alert_level": "Elevated", "updated": "2026-08-20T12:15"}}

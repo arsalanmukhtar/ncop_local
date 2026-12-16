@@ -18,9 +18,14 @@
 //          legend) · one tab per parameter with hourly history.
 
 import Chart from "chart.js/auto";
+import { themedColor } from "./theme-studio.js";
 import { createStatsPanel, statsPanelLegend } from "./stats-panel.js";
 
-const THEME = { text: "#e2e8f0", grid: "rgba(148,163,184,0.18)", line: "#2dd4bf", band: "rgba(45,212,191,0.16)" };
+// text / grid follow a Theme Studio theme; NCOP Day / Night keep these exact values
+const THEME = {
+  get text() { return themedColor("--popup-text-muted", "#e2e8f0"); },
+  get grid() { return themedColor("--popup-divider", "rgba(148,163,184,0.18)"); },
+  line: "#2dd4bf", band: "rgba(45,212,191,0.16)" };
 
 // key: our id · airnet: AirNet series key · feed: WAQI feed iaqi key ·
 // unitA: AirNet unit (concentration) · unitF: feed unit (pollutants are

@@ -8,6 +8,7 @@
 // itself is shared with the other stats panels (stats-panel.js).
 
 import Chart from "chart.js/auto";
+import { themedColor } from "./theme-studio.js";
 import { createStatsPanel, statsPanelLegend } from "./stats-panel.js";
 import {
   ATTRIBUTION_FLOODHUB, ATTRIBUTION_GLOFAS, FLOODHUB_LEGEND, GLOFAS_LEGEND,
@@ -18,7 +19,11 @@ const STATUS_LABEL = { normal: "Normal", warning: "Warning", danger: "Severe", e
 const STATUS_VARIANT = { normal: "aqi-good", warning: "aqi-moderate", danger: "aqi-unhealthy", extreme: "aqi-hazardous" };
 const SEVERITY_VARIANT = { NO_FLOODING: "aqi-good", ABOVE_NORMAL: "aqi-moderate", SEVERE: "aqi-unhealthy", EXTREME: "aqi-hazardous" };
 const TREND_ARROW = { RISE: "▲ Rising", FALL: "▼ Falling", NO_CHANGE: "▬ Steady" };
-const THEME = { text: "#e2e8f0", grid: "rgba(148,163,184,0.18)", flow: "#38bdf8", past: "#94a3b8" };
+// text / grid follow a Theme Studio theme; NCOP Day / Night keep these exact values
+const THEME = {
+  get text() { return themedColor("--popup-text-muted", "#e2e8f0"); },
+  get grid() { return themedColor("--popup-divider", "rgba(148,163,184,0.18)"); },
+  flow: "#38bdf8", past: "#94a3b8" };
 
 const _cache = new Map(); // url -> payload
 const panel = createStatsPanel({

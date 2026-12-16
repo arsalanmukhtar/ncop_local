@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [70.9019, 31.8313]}, "properties": {"name": "Dera Ismail Khan", "province": "KPK", "temperature": 36.8, "apparent_temperature": 43.6, "humidity": 51, "precipitation": 0.0, "wind_speed": 6.7, "weather_code": 0, "temp_max": 38.4, "temp_min": 29.3, "alert_level": "Elevated", "updated": "2026-08-20T12:15"}}

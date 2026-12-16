@@ -444,6 +444,8 @@ export default class SplitCompareControl {
         if (src.scheme)  cfg.scheme  = src.scheme;
         if (src.minzoom != null) cfg.minzoom = src.minzoom;
         if (src.maxzoom != null) cfg.maxzoom = src.maxzoom;
+        const bounds = src.serialize?.().bounds;   // keep the data extent on the clone
+        if (bounds) cfg.bounds = bounds;
         return cfg;
       }
       if (src.type === "geojson") {

@@ -386,7 +386,9 @@ def outlook(observed, now=None):
                        "peak": peak["aqi"], "peak_date": targets[rows.index(peak)], "best": best["aqi"], "best_date": targets[rows.index(best)],
                        "trend": _trend([x["aqi"] for x in valid]) if len(valid) >= 3 else "insufficient data"})
         # Modelled sub-indices (raw CAMS) for the last complete day and for tomorrow.
-        row = {"city": c["city"]}
+        # lon/lat are carried so a consumer can place the city without having to match it by
+        # name against another block - the Decision Board needs a district, not a city name.
+        row = {"city": c["city"], "lon": c["lon"], "lat": c["lat"]}
         for name, d in (("last", dates[-1]), ("next", targets[1])):
             if d in md:
                 subs = ae.daily_subindices(md[d])

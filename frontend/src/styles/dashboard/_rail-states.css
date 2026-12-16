@@ -1,0 +1,72 @@
+/* =============================================================================
+   Right-rail active / inactive states (rail-active-state.js sets .rail-on)
+   -----------------------------------------------------------------------------
+   One look for "this tool is on", whatever module owns the button:
+     - tinted fill + accent border + accent icon, in the current theme's accent
+     - a 3 px indicator bar on the button's left edge (shape cue, not colour only)
+   Inactive buttons stay quiet so the active one stands out.
+   `:is(.rail-on, #_)` lifts specificity to id level (the #_ never matches) so
+   this single rule beats the many per-module active/hover rules without
+   touching them.
+   ============================================================================= */
+
+.map-right-rail {
+    /* accent used for the "on" state: theme accent in dark modes, deep accent text in light modes */
+    --rail-on: var(--ndma-blue, #46b2ff);
+    --rail-on-icon: color-mix(in srgb, var(--rail-on) 72%, #ffffff);
+}
+[data-theme="night"] .map-right-rail {
+    --rail-on: var(--text-accent-blue, #0d4a7a);
+    --rail-on-icon: var(--rail-on);
+}
+
+.map-right-rail > .rail-btn { position: relative; }
+
+/* ---------- ON ---------- */
+.map-right-rail > .rail-btn:is(.rail-on, #_) {
+    background: color-mix(in srgb, var(--rail-on) 20%, transparent) !important;
+    border-color: color-mix(in srgb, var(--rail-on) 62%, transparent) !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rail-on) 22%, transparent),
+                0 0 8px color-mix(in srgb, var(--rail-on) 28%, transparent) !important;
+    animation: none !important;                 /* e.g. the tour button's attention blink stops once its panel is open */
+}
+.map-right-rail > .rail-btn:is(.rail-on, #_) :is(svg, i, .nav-text) {
+    color: var(--rail-on-icon) !important;
+    animation: none !important;
+}
+.map-right-rail > .rail-btn:is(.rail-on, #_) svg { stroke-width: 2.3 !important; }
+.map-right-rail > .rail-btn:is(.rail-on, #_)::before {
+    content: "";
+    position: absolute;
+    left: -4px;
+    top: 22%;
+    bottom: 22%;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--rail-on);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--rail-on) 60%, transparent);
+    pointer-events: none;
+}
+.map-right-rail > .rail-btn:is(.rail-on, #_):hover {
+    background: color-mix(in srgb, var(--rail-on) 30%, transparent) !important;
+}
+
+/* ---------- OFF (hover / press / keyboard focus) ---------- */
+.map-right-rail > .rail-btn:not(.rail-on):is(:hover, #_) :is(svg, i, .nav-text) {
+    color: var(--text-primary) !important;      /* icon brightens on hover so it reads as clickable */
+}
+.map-right-rail > .rail-btn:active { transform: scale(0.94); }
+.map-right-rail > .rail-btn:focus-visible {
+    outline: 2px solid var(--rail-on) !important;
+    outline-offset: 1px;
+}
+
+/* Inside a Theme Studio theme, resting icons take the theme's text tone
+   (NCOP Day / Night keep their original icon colours). */
+html[data-ncop-theme] .map-right-rail > .rail-btn :is(svg, i, .nav-text) {
+    color: var(--text-secondary) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .map-right-rail > .rail-btn:active { transform: none; }
+}

@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [73.135, 31.4504]}, "properties": {"name": "Faisalabad", "province": "Punjab", "temperature": 36.5, "apparent_temperature": 43.8, "humidity": 52, "precipitation": 0.1, "wind_speed": 6.2, "weather_code": 96, "temp_max": 36.4, "temp_min": 28.2, "alert_level": "Elevated", "updated": "2026-08-20T12:15"}}

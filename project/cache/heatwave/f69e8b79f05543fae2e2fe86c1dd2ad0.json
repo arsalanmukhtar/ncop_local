@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [69.0125, 25.5269]}, "properties": {"name": "Mirpur Khas", "province": "Sindh", "temperature": 33.8, "apparent_temperature": 38.3, "humidity": 54, "precipitation": 0.0, "wind_speed": 19.4, "weather_code": 0, "temp_max": 35.4, "temp_min": 26.2, "alert_level": "Normal", "updated": "2026-08-20T12:15"}}

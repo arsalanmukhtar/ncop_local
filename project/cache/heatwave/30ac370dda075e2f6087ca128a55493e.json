@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [68.7592, 27.5295]}, "properties": {"name": "Khairpur", "province": "Sindh", "temperature": 39.2, "apparent_temperature": 43.4, "humidity": 35, "precipitation": 0.0, "wind_speed": 12.7, "weather_code": 0, "temp_max": 40.9, "temp_min": 28.2, "alert_level": "Elevated", "updated": "2026-08-20T12:15"}}

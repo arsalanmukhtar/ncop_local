@@ -18,7 +18,8 @@
 import {
   getPmdWarnings,
   getPmdMonsoon,
-  getPmdGlofObs,
+  getPmdGlofStations,
+  getPmdGlofParameter,
   getPmdLightning,
   getPmdCityForecast,
   getPmdGlacierLakes,
@@ -86,7 +87,10 @@ function toFC(raw) {
 const DISPATCH = {
   "pmd_warnings-source":         { fetch: getPmdWarnings },
   "pmd_monsoon-source":          { fetch: getPmdMonsoon },
-  "pmd_glof_obs-source":         { fetch: getPmdGlofObs },
+  // Live from PMD's Parameters API, not the GCOP relay: the relay returns every
+  // reading null while 147 of its 185 stations still show a stale "WARNING".
+  "pmd_glof_obs-source":         { fetch: getPmdGlofStations },
+  "pmd_glof_params-source":      { fetch: () => getPmdGlofParameter("Water Level") },
   "pmd_lightning-source":        { fetch: () => getPmdLightning(1) },
   "pmd_city_forecast-source":    { fetch: getPmdCityForecast },
   "pmd_glacier_lakes-source":    { fetch: getPmdGlacierLakes },

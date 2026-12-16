@@ -1,0 +1,87 @@
+{
+ "avalanche": {
+  "name": "Avalanche",
+  "color": "#64748b",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"m2 20 7-14 4 7 3-4 6 11Z\" /><circle cx=\"7\" cy=\"17\" r=\"1\" /><circle cx=\"12\" cy=\"18\" r=\"1.2\" /><circle cx=\"17\" cy=\"17\" r=\"1\" /></svg>"
+ },
+ "coldwave": {
+  "name": "Cold Wave",
+  "color": "#7dd3fc",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 2v20M4.9 6.5l14.2 11M19.1 6.5 4.9 17.5\" /><path d=\"m9 4 3 2 3-2M9 20l3-2 3 2\" /></svg>"
+ },
+ "drought": {
+  "name": "Drought",
+  "color": "#fbbf24",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"12\" cy=\"10\" r=\"4\" /><path d=\"M12 2v2M12 16v2M4 10H2M22 10h-2M5.6 3.6 4.2 2.2M18.4 3.6l1.4-1.4\" /><path d=\"M3 20h18\" /></svg>"
+ },
+ "earthquake": {
+  "name": "Earthquake",
+  "color": "#f43f5e",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 12h3l2.5-7 3.5 14 3-11 2.5 4H22\" /></svg>"
+ },
+ "extreme-weather": {
+  "name": "Extreme Weather",
+  "color": "#94a3b8",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M7 15a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 7.5a3.75 3.75 0 0 1 .5 7.5\" /><path d=\"M8 19h2M14 19h2M11 22h2\" /></svg>"
+ },
+ "flood": {
+  "name": "Flood",
+  "color": "#38bdf8",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 14c2 0 2-1.5 4-1.5S8 14 10 14s2-1.5 4-1.5S16 14 18 14s2-1.5 4-1.5\" /><path d=\"M2 19c2 0 2-1.5 4-1.5s2 1.5 4 1.5 2-1.5 4-1.5 2 1.5 4 1.5 2-1.5 4-1.5\" /><path d=\"M6 9V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v4\" /></svg>"
+ },
+ "heatwave": {
+  "name": "Heatwave",
+  "color": "#f59e0b",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 3v9\" /><circle cx=\"12\" cy=\"16\" r=\"4\" /><path d=\"M12 12a4 4 0 0 1 0 8\" /><path d=\"M18 5h3M18 9h3M18 13h3\" /></svg>"
+ },
+ "heavy-rain": {
+  "name": "Heavy Rain",
+  "color": "#60a5fa",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M7 14a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 6.5a3.75 3.75 0 0 1 .5 7.5\" /><path d=\"M8 17v3M12 17v4M16 17v3\" /></svg>"
+ },
+ "hurricane": {
+  "name": "Hurricane / Cyclone / Typhoon",
+  "color": "#e879f9",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 12a4 4 0 1 0 0-.01\" /><path d=\"M20 8c-2.5-3-7-4-11-2S3 12 3 12\" /><path d=\"M4 16c2.5 3 7 4 11 2s6-6 6-6\" /></svg>"
+ },
+ "landslide": {
+  "name": "Landslide",
+  "color": "#a3a3a3",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"m2 20 8-13 5 6 3-3 4 10Z\" /><circle cx=\"8\" cy=\"17\" r=\"1.2\" /><circle cx=\"14\" cy=\"18\" r=\"1\" /></svg>"
+ },
+ "other": {
+  "name": "Other Hazard",
+  "color": "#facc15",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 3 2 20h20L12 3Z\" /><path d=\"M12 10v4M12 17h.01\" /></svg>"
+ },
+ "storm": {
+  "name": "Severe Storm",
+  "color": "#a78bfa",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M7 16a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 8.5a3.75 3.75 0 0 1 .5 7.5\" /><path d=\"m12 13-2.5 4.5H13L11 22\" /></svg>"
+ },
+ "storm-surge": {
+  "name": "Storm Surge",
+  "color": "#818cf8",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 18c2 0 2-1.5 4-1.5s2 1.5 4 1.5 2-1.5 4-1.5 2 1.5 4 1.5 2-1.5 4-1.5\" /><path d=\"M4 13c0-4 3.5-7 8-7s8 3 8 7\" /><path d=\"M12 6V2\" /></svg>"
+ },
+ "tornado": {
+  "name": "Tornado",
+  "color": "#c084fc",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M3 5h18\" /><path d=\"M5 9h14\" /><path d=\"M8 13h8\" /><path d=\"M10 17h4\" /><path d=\"M11.5 21h1\" /></svg>"
+ },
+ "tsunami": {
+  "name": "Tsunami",
+  "color": "#22d3ee",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M2 20c2 0 2-1.5 4-1.5s2 1.5 4 1.5 2-1.5 4-1.5 2 1.5 4 1.5 2-1.5 4-1.5\" /><path d=\"M3 15c0-6 4-10 9-10 4.5 0 8 3 8 7 0 2.5-1.8 4-3.7 4-1.6 0-2.8-1-2.8-2.4\" /></svg>"
+ },
+ "volcano": {
+  "name": "Volcanic Activity",
+  "color": "#fb7185",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"m3 20 6-11 3 4 2-3 7 10Z\" /><path d=\"M12 5V2\" /><path d=\"m16 6 2-2\" /><path d=\"m8 6-2-2\" /></svg>"
+ },
+ "wildfire": {
+  "name": "Wildfire",
+  "color": "#f97316",
+  "svg": "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M12 22c4 0 6.5-2.7 6.5-6 0-4.5-4.5-6-4.5-10 0 0-3 1.5-3 5 0 1.6.8 2.5.8 2.5S10 12 8.5 10C7 12 5.5 13.6 5.5 16c0 3.3 2.5 6 6.5 6Z\" /></svg>"
+ }
+}

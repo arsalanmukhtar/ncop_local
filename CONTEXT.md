@@ -10,6 +10,16 @@
 
 It is a **sibling application to a larger platform called GCOP** (Global Common Operating Picture) — this is the single most important architectural fact to internalize (see [§6](#6-external-integrations)).
 
+> **Currency of this document.** §1–§4 and §6–§13 were written 2026-08-05 and describe a backend that was
+> a thin proxy/aggregator with no domain-module layer. **That shape has since changed fundamentally.**
+> Between August and December 2026 the backend grew roughly **104 domain modules and 47 test modules**
+> (1,558 tests), and the frontend grew from ~31 to **79** modules. The counts and tables below were
+> re-measured on **2026-12-15** against `dev-arsalan` @ `adbb00e`, and
+> **[§5.6](#56-the-domain-module-layer-added-since-august-2026) is the current map of that module layer** —
+> read it before concluding that any logic lives in `views.py`. Where this file and the rendered `/docs/`
+> page disagree about a FEATURE, `/docs/` is the maintained source; this file is the maintained source
+> for codebase STRUCTURE.
+
 ---
 
 ## 2. Tech Stack At a Glance
@@ -45,8 +55,8 @@ ncop_local/
 │   ├── templates/auth/                       # auth page templates (login/signup/reset) — OUTSIDE project/templates
 │   └── src/
 │       ├── entries/                          # 5 Vite build entries (1:1 with Django templates)
-│       ├── modules/                          # ~31 feature modules, imported by entries
-│       ├── styles/                           # dashboard.css aggregator + partials, auth CSS
+│       ├── modules/                          # 79 feature modules, imported by entries (was ~31 in Aug 2026)
+│       ├── styles/                           # dashboard.css aggregator + 24 dashboard partials, auth CSS
 │       └── assets/                           # images (legends, thumbnails, icons) + story_jasons/ (story configs)
 ├── project/                                  # Django project root
 │   ├── manage.py                             # hardcodes DJANGO_SETTINGS_MODULE=ncop_project.settings.dev
@@ -57,14 +67,19 @@ ncop_local/
 │   │   ├── wsgi_staging.py                   # hardcodes settings.staging
 │   │   └── asgi.py
 │   ├── ncop_internal/                        # THE app — everything lives here
-│   │   ├── views.py                          # 8,378 lines, ~179 functions/classes — see §5.3
-│   │   ├── urls.py                           # 120 lines, ~45 routes — see §5.4
-│   │   ├── models.py                         # 3 lines — empty stub, no models
+│   │   ├── views.py                          # 10,393 lines — see §5.3 (NO LONGER where most logic lives: see §5.6)
+│   │   ├── urls.py                           # 121 route patterns — see §5.4
+│   │   ├── <104 domain modules>.py           # decision_board, district_reports, board_*, flood_* … — see §5.6
+│   │   ├── tests_*.py                        # 47 test modules, 1,558 tests: python manage.py test ncop_internal
+│   │   ├── management/commands/              # 20 build/warm/backtest commands — see §5.7
+│   │   ├── models.py                         # 3 lines — empty stub, no models (still true)
 │   │   ├── admin.py                          # 3 lines — empty stub
 │   │   └── migrations/                       # only __init__.py, no real migrations
-│   ├── templates/                            # dashboard.html, documentation.html, index.html
+│   ├── templates/                            # dashboard.html, documentation.html (88 sections), index.html
 │   ├── static/{src,dist}/                    # collectstatic output + docs images
-│   └── cache/heatwave/                       # ad-hoc disk cache (not Django's CACHES framework)
+│   └── cache/                                # ad-hoc disk caches (NOT Django's CACHES framework): heatwave/,
+│                                              #   chroma_db/ (assistant RAG vectors), district reports, boundary
+│                                              #   tiles, GEFS runs, model runs, exposure
 ├── misc/                                     # deployment handbooks, thesis, reports, GDAL wheel, etc.
 ├── GCOP_PMD_API_Integration.md               # root-level integration notes (see §6)
 ├── GCOP_PMD_Weather_Report_Feature.md
@@ -145,13 +160,19 @@ Notable base.py behavior:
 
 ### 5.2 No real ORM layer
 
+> **Still true of the database; no longer true of the architecture.** The "live-proxy/aggregator"
+> description below is accurate for *persistence* — there are still no models and no migrations — but
+> the app is no longer a thin proxy. Computation now lives in the module layer of
+> [§5.6](#56-the-domain-module-layer-added-since-august-2026), with results cached on disk under
+> `project/cache/` and invalidated by module-level `VERSION` constants rather than stored in Postgres.
+
 `ncop_internal/models.py` and `admin.py` are 3-line stubs; `migrations/` has only `__init__.py`. **No domain data is stored in Postgres.** A commented-out import block (`views.py:54-59`) references a richer legacy model set (`DistrictBoundary`, `MajorDamsLevel`, `Incident`, `NcopHazardAlert`, etc.) — evidence of a prior, more DB-centric design that was stripped out in favor of the current live-proxy/aggregator architecture. Persistence that does exist:
 - `django.contrib.auth`'s built-in `auth_user` table (session-based login, no custom `User` model).
 - Flat JSON files for "stories" (`STORY_JSON_DIR`, `_load_json`/`_save_json` in views.py).
 - Ad-hoc filesystem caches: `project/cache/heatwave/` (disk TTL cache with a 1024-file janitor cap) and a PMD-prediction PNG cache under `MEDIA_ROOT/pmd_predictions/`.
 - In-process `threading.Lock`/`Semaphore` singletons scattered per feature (heatwave, GDELT, wind/ocean particles, PMD Monitor session, GDAL raster conversion) used as ad-hoc concurrency guards instead of Django's cache framework.
 
-### 5.3 `views.py` map (8,378 lines — read by line range, never in full)
+### 5.3 `views.py` map (10,393 lines — read by line range, never in full)
 
 | Lines | Area | Key symbols |
 |---|---|---|
@@ -167,7 +188,7 @@ Notable base.py behavior:
 
 **Import-time side effect to know**: `GEE_INITIALIZED = initialize_earth_engine()` (views.py:2528) runs a real network/auth call **when the module is first imported** — i.e. on first WSGI worker load, not lazily per-request. If GEE auth is broken, this fails silently (caught, sets a flag) but every GEE view request will then 500 individually.
 
-### 5.4 URL routes (`ncop_internal/urls.py`, ~45 patterns)
+### 5.4 URL routes (`ncop_internal/urls.py`, 121 patterns)
 
 Grouped by domain — full table available by reading the file directly; high-value groups:
 - **Auth**: `login/`, `signup/`, `logout/`, `password-reset/`, `password-reset-confirm/<uidb64>/<token>/`
@@ -182,6 +203,56 @@ Grouped by domain — full table available by reading the file directly; high-va
 ### 5.5 Authentication
 
 Session-based, Django's built-in `django.contrib.auth`, no custom `User` model. Signup does manual validation + `create_user`; password reset uses Django's `default_token_generator` + `urlsafe_base64_encode`, emails via `send_mail` (console backend in dev/staging). Auth templates live **outside** `project/templates/`, at `frontend/templates/auth/` (reachable because `TEMPLATES[0]["DIRS"]` includes the repo-root `frontend/templates`). Only `WindOceanParticleDataApi` enforces login — everything else, including all hazard/GEE endpoints, is open/unauthenticated.
+
+### 5.6 The domain-module layer (added since August 2026)
+
+This is the part of the codebase that did not exist when §1–§4 were written, and it is now where
+almost all real computation happens. `views.py` is increasingly only the HTTP edge: a view imports a
+module, calls one function, and returns its dict. **Look here first.**
+
+Shared conventions across the whole layer:
+- **Pure-data modules carry no I/O.** `board_method`, `controls_catalog`, `hazard_season` are
+  catalogues built once at import; tests assert their quoted thresholds still match the constants.
+- **Disk cache, versioned by constant.** Long computations cache under `project/cache/…`, keyed by a
+  module-level `VERSION`. Bump the constant to invalidate. **`district_reports.VERSION` must NOT be
+  bumped for boundary changes — district boundaries are static and must never be refetched.**
+- **A background build thread + a status code.** The heavy report builders answer `200` with the
+  document, `202` while a thread is building it, `503` after a failure. A one-shot script that needs
+  the document in the foreground calls `dr._building.add(key); dr._build(key)`.
+- **Hazard levels are a 0–4 ladder** — `Normal, Watch, Advisory, Warning, Severe` — and a district
+  takes the worst band covering at least `AREA_SHARE = 0.10` of its **area**, never a band of its mean.
+
+| Family | Modules | What it owns |
+|---|---|---|
+| **Decision Board** (the ranked 0–4 board) | `decision_board` (the document builder and ladder), `board_outlook`, `board_provinces`, `board_susceptibility`, `board_coastal`, `board_air_pollutants`, `board_glacier_lakes`, `board_pmd_layers`, `board_precip_type`, `situation`, `tehsil_profile`, `hazard_season` | 18 hazards onto one ladder, per-hazard forecast horizons, province roll-up, susceptibility lanes, the plain-language outlook, 578-tehsil drill-down (static exposure only) |
+| **Board: second models & accuracy** | `board_models` (GFS board-wide), `board_temp_models` (PMD WRF, GEFS), `board_snow_models`, `model_consensus`, `board_method` (the citation catalogue), `board_accuracy`, `accuracy_assessment` | Multi-model agreement as a *confidence* term that never sets a level; the published-method catalogue the Literature tab renders; measured skill per lane |
+| **District reports & exposure** | `district_reports` (the ECMWF/Hawanama district engine every lane reads), `flood_exposure`, `flood_extent_exposure`, `response_capacity`, `mhvra`, `osm_roads`, `osm_road_points`, `boundary_tiles` | Per-district forecast frames on NCOP's own raster; people/buildings/roads exposed; MHVRA risk profile; the 3-tier boundary fallback |
+| **Flood** (largest family) | `flood_model` + `flood_model_views`, `flood_ahp`, `flood_suscept`, `flood_riverine`, `flood_hydraulic`, `flood_inertial`, `flood_routing`, `flood_ca`, `flood_discharge`, `flood_connectivity`, `flood_sar`, `flood_eo`, `flood_atlas`, `flood_history`, `flood_glofas`, `flood_forecast`, `flood_ews`, `flood_ffd_site`, `flood_ops`, `flood_store`, `flood_validation`, `flood_report_export` | Susceptibility, hydraulics, river routing, satellite observation, the Global Flood Database history, GloFAS, FFD site scraping, validation and export |
+| **Landslide / avalanche / debris** | `landslide_model` + `landslide_model_views`, `landslide_ahp`, `landslide_calibration`, `landslide_trigger`, `landslide_lhasa2_scan`, `lhasa2_districts`, `landslide_regional_comparison`, `landslide_report_export`, `avalanche_model`, `debris_flow_model` | AHP susceptibility (the default), NASA LHASA-2, rainfall triggers, calibrated local model (Hunza only) |
+| **Fire / fog / air / drought / food** | `fire_danger`, `fire_weather`, `hazard_fog`, `aqi_engine`, `aqi_watch`, `aqi_forecast_backtest`, `drought_districts`, `foodsec_eo`, `foodsec_ews`, `foodsec_sources`, `foodsec_watch` | FWI and a per-cell monthly-percentile fire level, observation-first fog, AQI-first air quality, drought and food-security early-warning lanes |
+| **Ensemble / forecast clients** | `gefs_client`, `gefs_districts`, `gefs_calibration`, `gefs_verify`, `gefs_cfs`, `gefs_views`, `meteoblue`, `meteoblue_board`, `hawanama_client` + `hawanama_views`, `iwmi_flood_client` + `iwmi_flood_views`, `wnd_hazards`, `cached_fetch` | NOAA GEFS, Meteoblue (server-side key), Hawanama PM2.5, IWMI flood, World Natural Disasters; `cached_fetch` is the shared per-key TTL proxy core every new integration should reuse |
+| **PMD feeds** | `pmd_live`, `pmd_nwfc`, `pmd_params`, `rain_obs`, `dew_proxy` | SYNOP via Ogimet, METAR, flood AWS, the PMD Parameters API (which replaced the dead GCOP GLOF relay), NWFC fallback, DEW proxy |
+| **Assistant (RAG)** | `chat_engine`, `chatbot`, `assistant_tools`, `controls_catalog`, `layer_catalog_parser`, `ews_layers`, `translate` | Chroma + bundled MiniLM embeddings (no torch); `assistant_tools` wraps existing view classes' own `.get()` so the assistant can never disagree with a real map click. **After changing `/docs/`, `controls_catalog.py` or `map-layers.js`, re-run `manage.py ingest_chat_knowledge`** |
+
+**Testing.** `python manage.py test ncop_internal` runs **1,558 tests** across 47 modules and is the
+gate for any change here. Many are *measurement* tests — they assert that a number quoted in a
+docstring, a catalogue or the documentation page still matches the constant in code — so changing a
+threshold without changing its prose fails the suite on purpose.
+
+### 5.7 Management commands (`ncop_internal/management/commands/`, 20)
+
+Run manually, never on server start. Three kinds:
+- **`build_*`** — one-off dataset builds cached to disk: `build_mhvra` (monthly), `build_district_population`
+  (WorldPop, census-anchored), `build_flood_extent_exposure`, `build_flood_history`, `build_osm_roads`,
+  `build_osm_road_points`, `build_response_capacity`.
+- **`warm_*`** — cache pre-warmers: `warm_gefs`, `warm_boundary_tiles`, `warm_hawanama_cache`,
+  `warm_iwmi_flood_cache`, `warm_flood_exposure_cache`.
+- **backtests / ingest** — `gefs_backtest`, `gefs_calibrate`, `gefs_extension_backtest`,
+  `aqi_forecast_backtest`, `flood_watch_data`, `foodsec_eo`, `ews_layer_thumbs`, `ingest_chat_knowledge`.
+
+**Gotcha**: data jobs must not import the NLLB translation model (it will try to download weights).
+For ad-hoc scripts prefer `manage.py shell -c "exec(open(...).read())"`. Console output from
+`manage.py shell` dies on non-ASCII under Windows cp1252 — set `PYTHONIOENCODING=utf-8`.
 
 ---
 
@@ -311,7 +382,7 @@ The four auth entries share an identical pattern: import shared `auth-base.css` 
 
 `DashboardManager` class, `init()` does, in order: (1) create the `mapboxgl.Map` (style `streets-v12`, center `[74.3, 31.5]`, zoom 6, `hash: true`); (2) instantiate `ThemeToggler` (day/night via `data-theme` attribute); (3) create `SourceLayerControl` + `LayerAttributePopup`; (4) register `map.on("load"/"error", ...)`; (5) run GCOP integrations (FFD/PMD/Monitor) to hydrate seed sources; (6) instantiate UI controls in order — `MapControls` → `ProjectionPanel` → `NavigationPanel` (builds story-modal shell) → `UserControl` → `GeocoderControl` → `BasemapPanel` → `LayerOrderControl` → `LayerStyleConfig` → `LayerInfoPanel` → `WeatherReportControl` → `SplitCompareControl` → `CropExplorerControl` → `NCOPTourControl` → `SidebarMenu`; (7) init PMD-warnings/crop sidebar pre-filters; (8) mount story manager once `#story-root` exists; (9) on load, hide the skeleton and enable default layers (provincial → national boundary). A separate post-load routine builds a "unified right-rail" that merges control-button groups into one container with strict mutual exclusion (only one rail/floating panel visible at a time: gee-chat, geoglows-forecast, story-modal).
 
-### 8.4 Modules by functional area (`frontend/src/modules/`, ~31 files)
+### 8.4 Modules by functional area (`frontend/src/modules/`, 79 files)
 
 | Area | Files |
 |---|---|
@@ -323,11 +394,30 @@ The four auth entries share an identical pattern: import shared `auth-base.css` 
 | Navigation/sidebar | `sidebar-menu.js` |
 | Story mode | `story-provincial-forecast.js` |
 | Domain filters | `crop-explorer-control.js`, `crop-filter-controller.js`, `split-compare-control.js` |
-| Misc | `set-assets.js` |
+| Misc | `set-assets.js`, `font-stack.js`, `rail-active-state.js`, `map-source-spec.js` |
+
+**Added since August 2026** (48 further modules — the board, the hazard models, the story products and
+the newer feeds):
+
+| Area | Files |
+|---|---|
+| Decision Board | `decision-board.js` (the dock: tabs, map colouring, charts), `board-reports.js` (the three NDMA products — Advisory, Weekly weather report, Alert report), `decision-board-brief.js` (**orphaned** — the Brief export group it served was removed 15 Dec 2026; nothing imports it) |
+| District / weather reports | `district-hazard-report.js`, `gefs-district-report.js`, `gefs-outlook-export.js`, `ecmwf-plain.js`, `ecmwf-report-export.js`, `weather-report-control.js` |
+| Hazard models on the map | `flood-model-control.js`, `landslide-model-control.js`, `road-layers.js`, `boundary-tiles.js`, `terrain-3d.js` |
+| EWS / Earth Engine layers | `ews-data-layers.js` (sidebar EE layers, spread into `map-layers.js` at runtime with `...withThumbs(...)` — a static parser never sees them), `gefs-layers.js`, `hawanama-layers.js`, `hawanama-popups.js`, `hawanama-stats-modal.js`, `iwmi-flood-layers.js`, `iwmi-flood-popups.js`, `iwmi-stats-modal.js`, `waqi-stats-modal.js`, `wnd-hazards.js` |
+| FFD / PMD / GLOF | `ffd-flood-limits.js`, `ffd-history-forecast.js`, `ffd-stats-modal.js`, `pmd-glof-popup.js` |
+| Story mode (see §8.6) | `story-cinematic-engine.js`, `story-dynamic-weather.js`, `story-air-quality-watch.js`, `story-air-quality-report.js`, `story-flood-watch.js`, `story-flood-report.js`, `story-food-security-watch.js`, `story-food-security-report.js`, `story-report-export.js`, `story-mode.js` |
+| Assistant & theming | `ncop-assistant.js`, `theme-studio.js` |
+| Export / misc | `gis-export-control.js`, `popup-control.js`, `stats-panel.js`, `nwfc-html-markers.js` |
 
 ### 8.5 Styles
 
-`dashboard.css` aggregates (in cascade order): Tailwind → `_variables.css` (CSS custom properties: `--ndma-green/blue/red` + glassmorphic tones) → `_theme-night.css` (`[data-theme="night"]` re-declares the same variable names for dark mode) → `_base`, `_controls`, `_sidebar`, `_map-panels`, `_layer-panels`, `_temporal`, `_ncop-content`, `_story-gee`, `_rainviewer-misc`, `_popup`, `_weather-report`, `_split-compare`. Auth pages use separate standalone stylesheets, independent of the dashboard bundle.
+`dashboard.css` aggregates (in cascade order): Tailwind → `_variables.css` (CSS custom properties: `--ndma-green/blue/red` + glassmorphic tones) → `_theme-night.css` (`[data-theme="night"]` re-declares the same variable names) — **note the trap: NCOP's
+"day" theme is the DARK one and "night" is the LIGHT one**, so a colour that reads well on day can wash
+out on night. Always use the tokens (`--primary-bg`, `--secondary-bg`, `--tertiary-bg`,
+`--text-primary/secondary/muted`, `--border-dark/light/red/green/blue`, `--error-bg/--success-bg/--info-bg`)
+and never a fixed hex; **hazard and ladder colours are the single exception and are deliberately never
+themed**, written inline from the server document → `_base`, `_controls`, `_sidebar`, `_map-panels`, `_layer-panels`, `_temporal`, `_ncop-content`, `_story-gee`, `_rainviewer-misc`, `_popup`, `_weather-report`, `_split-compare`. Auth pages use separate standalone stylesheets, independent of the dashboard bundle.
 
 ### 8.6 Story mode
 
@@ -418,7 +508,11 @@ Names and purpose only (see the relevant `.env*` file for actual values — neve
 [`graphifyy`](https://pypi.org/project/graphifyy/) is installed (pinned in `requirements.txt`) and was used to generate a tree-sitter-based structural graph of the entire codebase — **local-only, no LLM calls, deterministic** (community *labeling* — auto-naming clusters — was intentionally skipped to avoid an unplanned LLM/API dependency; clusters are named `Community 0..117`).
 
 **Generated artifacts** (in `graphify-out/`, not committed to `.gitignore` by default — see note below):
-- `graph.json` — full graph (1,957 nodes, 4,037 edges → 3,842 after clustering-dedup, 118 communities)
+- `graph.json` — full graph. **Regenerated 2026-12-15 from commit `adbb00e`: 10,548 nodes, 22,228 edges,
+  480 communities** across 319 files (the August figures were 1,957 nodes / 4,037 edges / 118 communities —
+  the growth is the module layer of [§5.6](#56-the-domain-module-layer-added-since-august-2026)). Above
+  5,000 nodes `graph.html` renders an aggregated community view (480 community nodes, 1,177 cross-community
+  edges); pass `--obsidian` for full node-level detail
 - `graph.html` — interactive force-directed visualization, open directly in a browser
 - `GRAPH_REPORT.md` — auto-generated summary with god-nodes and surprising cross-file connections
 
@@ -452,15 +546,39 @@ graphify explain "<NodeName>"  # plain-language explanation of a node + neighbor
 
 To get LLM-labeled (human-named) communities instead of `Community N` placeholders, run `graphify label . --backend=<backend>` with an appropriate API key set (e.g. `GEMINI_API_KEY`) — not done here to keep this generation fully local/deterministic and avoid an unplanned external dependency.
 
-**Note on repo hygiene**: `graphify-out/` (~5.4MB: 2.4MB `graph.json`, 1.9MB `graph.html`, plus a `cache/` working directory) is currently **not gitignored**. Given it's fully regenerable from source in ~2-3 minutes and will drift stale after every commit, consider adding `graphify-out/cache/` (pure working cache, no value committed) to `.gitignore` at minimum; whether to commit `graph.html`/`graph.json`/`GRAPH_REPORT.md` themselves is a judgment call — commit them if you want teammates to browse the graph without running the tool, otherwise gitignore the whole directory and regenerate on demand.
+**Repo hygiene — settled 15 December 2026.** `graphify-out/` is **no longer committed, with one
+deliberate exception.**
+
+| File | Tracked? | Why |
+|---|---|---|
+| `GRAPH_REPORT.md` | **yes** | It is a real build **input** on stage and production, not a convenience. `project/cache/` is gitignored, so the assistant's Chroma vectors are not deployed and `manage.py ingest_chat_knowledge` must run on every environment — and that command reads this file. Deployment is a manual `git pull` with no CI, so nothing would regenerate it on the server. 0.13 MB of markdown, which diffs and merges normally. |
+| `graph.json` | no | 13.7 MB, and rewrote **~378,000 lines** on its last regeneration. Committed, the history grows by that much every rebuild, and the file can never merge — two people regenerating it is always a conflict. |
+| `graph.html` | no | 0.44 MB interactive visualisation, for a human with a browser. No code opens it. |
+| `manifest.json`, `.graphify_analysis.json`, `.graphify_labels.json*`, `cache/`, `converted/` | no | Tool bookkeeping and the raw extraction cache. |
+
+This follows the ordinary rule for generated files — commit the source and the generator's inputs,
+treat output as a build product — while honouring the one thing that makes this repo different:
+there is no CI, so a file a *deployment step* consumes has to arrive through git. Only
+`GRAPH_REPORT.md` meets that bar; everything else regenerates locally in 2–3 minutes with
+`graphify update .` (`graphifyy` is pinned in `requirements.txt`).
+
+**On a stage or production box**, the next `git pull` deletes `graph.json` and `graph.html` from
+the working tree. Nothing reads them, so nothing breaks; run `graphify update .` there only if
+someone actually wants to browse the graph on that machine.
 
 ---
 
 ## 13. Quick Orientation Checklist (for an AI agent starting fresh)
 
 1. Read this file first, in full — it's the shortest path to not re-deriving the above.
-2. If asked about a specific view/endpoint: check [§5.4](#54-url-routes-ncop_internalurlspy-45-patterns) for the URL, then jump straight to the relevant line range in [§5.3](#53-viewspy-map-8378-lines--read-by-line-range-never-in-full) — do not read `views.py` top to bottom.
-3. If asked about a specific frontend feature: check [§8.4](#84-modules-by-functional-area-frontendsrcmodules-31-files) to find the owning module before opening files.
-4. If something that "should be live data" isn't showing: check whether it's a GCOP-direct-fetch feature ([§6.1](#61-the-gcop-relationship-read-this-first)) that requires NDMA-network connectivity — this is the most common false alarm.
-5. If a dev-environment connection error occurs, check [§10](#10-known-gotchas--inconsistencies) items 1–2 first — they're the two issues already hit and resolved in this project's history.
-6. For "where does X live architecturally" questions on unfamiliar symbols, prefer `graphify query "<question>"` or `graphify explain "<Symbol>"` over grepping blind — the graph is already built (see [§12](#12-code-graph-graphifyy)).
+2. **If asked about a hazard, the Decision Board, a forecast number or a report: start at
+   [§5.6](#56-the-domain-module-layer-added-since-august-2026), not at `views.py`.** Since August 2026
+   that is where the computation lives; `views.py` is mostly the HTTP edge now.
+3. If asked about a specific view/endpoint: check [§5.4](#54-url-routes-ncop_internalurlspy-121-patterns) for the URL, then jump straight to the relevant line range in [§5.3](#53-viewspy-map-10393-lines--read-by-line-range-never-in-full) — do not read `views.py` top to bottom.
+4. If asked about a specific frontend feature: check [§8.4](#84-modules-by-functional-area-frontendsrcmodules-79-files) to find the owning module before opening files.
+5. Before changing anything in `ncop_internal`, know that `python manage.py test ncop_internal`
+   (1,558 tests) is the gate, and that many tests assert prose and constants agree — change both in
+   the same commit.
+6. If something that "should be live data" isn't showing: check whether it's a GCOP-direct-fetch feature ([§6.1](#61-the-gcop-relationship-read-this-first)) that requires NDMA-network connectivity — this is the most common false alarm.
+7. If a dev-environment connection error occurs, check [§10](#10-known-gotchas--inconsistencies) items 1–2 first — they're the two issues already hit and resolved in this project's history.
+8. For "where does X live architecturally" questions on unfamiliar symbols, prefer `graphify query "<question>"` or `graphify explain "<Symbol>"` over grepping blind — the graph is already built (see [§12](#12-code-graph-graphifyy)).

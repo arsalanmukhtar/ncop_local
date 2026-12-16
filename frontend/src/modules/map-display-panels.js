@@ -8,6 +8,9 @@ import outdoorsLogo from "@assets/images/basemap_images/outdoors.webp";
 import satelliteLogo from "@assets/images/basemap_images/satellite.webp";
 import lightLogo from "@assets/images/basemap_images/light.webp";
 import darkLogo from "@assets/images/basemap_images/dark.webp";
+import digitalTerrainLogo from "@assets/images/basemap_images/digital_terrain.webp";
+import moonlightLogo from "@assets/images/basemap_images/moonlight.webp";
+import neonGlowLogo from "@assets/images/basemap_images/neon_glow.webp";
 
 /**
  * Module-level basemap registry. Exported so `dashboard.js` can resolve the
@@ -28,6 +31,13 @@ export const BASEMAP_STYLES = [
     { id: "stadia/alidade_smooth", name: "Alidade Smooth", image: lightLogo, url: "https://tiles.stadiamaps.com/styles/alidade_smooth.json" },
     { id: "stadia/alidade_smooth_dark", name: "Alidade Smooth Dark", image: darkLogo, url: "https://tiles.stadiamaps.com/styles/alidade_smooth_dark.json" },
     { id: "outdoors-v12", name: "Outdoors", image: outdoorsLogo },
+    // Public Mapbox Studio styles (account "junaidazizkhan", also used by GCOP), loaded with
+    // NCOP's own Mapbox token. Owned by that account: if it unpublishes or deletes a style, the
+    // switcher's existing load-failure fallback returns the map to Streets.
+    { id: "studio/digital-terrain", name: "Digital Terrain", image: digitalTerrainLogo, url: "mapbox://styles/junaidazizkhan/cmw1nlsuo00kl01s8g0441q5l" },
+    { id: "studio/moonlight", name: "MoonLight", image: moonlightLogo, url: "mapbox://styles/junaidazizkhan/cmw1n3cf900ev01r165yp0hak" },
+    // Sets the globe projection with fog; a projection the user picked in NCOP still takes precedence.
+    { id: "studio/neon-glow", name: "Neon Glow", image: neonGlowLogo, url: "mapbox://styles/junaidazizkhan/cmw1mv79h00ic01qzh4pk6o6z" },
     { id: "satellite-v9", name: "Satellite", image: satelliteLogo },
     { id: "navigation-day-v1", name: "Day", image: lightLogo },
     { id: "navigation-night-v1", name: "Night", image: darkLogo },
@@ -143,92 +153,133 @@ export class BasemapPanel {
 
         this.#mapControls.toggleMapLabels(this.#labelsEnabled);
     }    #handleBasemapSelection(event) {
-        const basemapItem = event.target.closest(".basemap-item");        if (basemapItem) {
-            const newStyle = basemapItem.dataset.style;
-            const basemapPanel = document.getElementById("basemapPanel");
+        const basemapItem = event.target.closest(".basemap-item");
+        if (!basemapItem) return;
 
-            // Find the style configuration to check for custom URL
-            const styleConfig = this.#basemapStyles.find(style => style.id === newStyle);
-            
-            // Fallback function to handle errors
-            const fallbackToStreets = (reason) => {
-                console.warn(`${reason}, falling back to streets-v12`);
-                
-                // Remove active class from all items
-                document.querySelectorAll(".basemap-item").forEach((item) => {
-                    item.classList.remove("active");
-                });
-                  // Set streets as active
-                document.querySelector('.basemap-item[data-style="streets-v12"]')?.classList.add("active");
-                
-                // Set Mapbox streets style
-                try {
-                    this.#map.setStyle('mapbox://styles/mapbox/streets-v12');
-                    this.#currentStyle = 'streets-v12';
-                } catch (fallbackError) {
-                    console.error('Critical error: Cannot load fallback basemap', fallbackError);
-                }
-            };
-            
+        const newStyle = basemapItem.dataset.style;
+        const basemapPanel = document.getElementById("basemapPanel");
+        const styleConfig = this.#basemapStyles.find((style) => style.id === newStyle);
+        // Stadia / CARTO styles carry their own URL; Mapbox styles are addressed by id.
+        const styleUrl = styleConfig && styleConfig.url ? styleConfig.url : `mapbox://styles/mapbox/${newStyle}`;
+
+        const setActive = (id) => {
+            document.querySelectorAll(".basemap-item").forEach((item) => item.classList.remove("active"));
+            document.querySelector(`.basemap-item[data-style="${id}"]`)?.classList.add("active");
+        };
+
+        const fallbackToStreets = (reason) => {
+            console.warn(`${reason}, falling back to streets-v12`);
+            setActive("streets-v12");
             try {
-                let styleUrl;
-                
-                if (styleConfig && styleConfig.url) {
-                    // Use custom URL for Stadia Maps styles
-                    styleUrl = styleConfig.url;
-                } else {
-                    // Use standard Mapbox style
-                    styleUrl = `mapbox://styles/mapbox/${newStyle}`;
+                this.#map.setStyle("mapbox://styles/mapbox/streets-v12", { diff: false });
+                this.#currentStyle = "streets-v12";
+            } catch (fallbackError) {
+                console.error("Critical error: Cannot load fallback basemap", fallbackError);
+            }
+        };
+
+        // A basemap is only PERMANENTLY unavailable when Mapbox says so: the style does not exist
+        // (404) or the token was refused (401/403). Everything else - a dropped connection, an
+        // HTTP/2 socket closed under us, a slow tile server - is transient, and the right answer is
+        // to ask again rather than throw away what the operator chose. ERR_CONNECTION_CLOSED on
+        // api.mapbox.com happens often enough on this network that treating it as fatal silently
+        // reverted Night to Streets, and the Aurora theme fought the map every time it did.
+        const isPermanent = (e) => {
+            const msg = String(e?.error?.message || e?.message || "");
+            const status = e?.error?.status ?? e?.status;
+            return status === 404 || status === 401 || status === 403
+                || /(404|401|403)|Not Found|Unauthorized|Forbidden/.test(msg);
+        };
+
+        const MAX_TRIES = 3, RETRY_MS = 900, LOAD_TIMEOUT_MS = 15000;
+        let settled = false, tries = 0, timer = null;
+
+        const cleanup = () => {
+            clearTimeout(timer);                 // every exit path clears it: an error used to leave
+            timer = null;                        // the 15s timer armed, so it fired a SECOND
+            this.#map.off("error", onError);     // fallback a quarter-minute later and stomped on
+            this.#map.off("styledata", onStyleData);   // whatever the operator had picked since.
+            this.#map.off("style.load", onLoaded);
+            this.#map.off("idle", onLoaded);
+        };
+
+        const succeed = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            setActive(newStyle);
+            this.#currentStyle = newStyle;
+            if (!this.#labelsEnabled) {
+                this.#mapControls.toggleMapLabels(false);
+            }
+        };
+
+        // Success is whichever of three signals arrives FIRST, because no single one is reliable
+        // here. `styledata` fires while isStyleLoaded() is still false - NCOP is re-adding its own
+        // sources and layers at that moment - and then may not fire again, so waiting for
+        // isStyleLoaded() inside it can wait for ever. `style.load` is the event that actually
+        // means "the new style is in", and `idle` is the backstop for the case where neither has
+        // been seen but the map has gone quiet. Settling early costs nothing; never settling cost
+        // the operator their basemap.
+        const onLoaded = () => succeed();
+        const onStyleData = () => { if (this.#map.isStyleLoaded()) succeed(); };
+
+        const onError = (e) => {
+            if (settled) return;
+            // Tile and source errors carry a sourceId. They are about a layer on top of the
+            // basemap, not the basemap itself, and must never change which basemap is shown -
+            // the old handler took the first error of ANY kind as proof the style had failed.
+            if (e?.sourceId) return;
+            console.error("Basemap loading error:", e);
+            if (!isPermanent(e) && tries < MAX_TRIES) {
+                clearTimeout(timer);
+                console.warn(`[NCOP] basemap '${newStyle}' attempt ${tries} of ${MAX_TRIES} failed (looks transient); retrying`);
+                timer = setTimeout(attempt, RETRY_MS);
+                return;
+            }
+            settled = true;
+            cleanup();
+            fallbackToStreets(`Failed to load basemap style: ${newStyle}`);
+        };
+
+        const attempt = () => {
+            if (settled) return;
+            tries += 1;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                if (settled) return;
+                // Never fail a style that is in fact loaded. If the map is sitting there with the
+                // new style on screen, a missed event is OUR bug, not a failed download.
+                if (this.#map.isStyleLoaded()) return succeed();
+                if (tries < MAX_TRIES) {
+                    console.warn(`[NCOP] basemap '${newStyle}' attempt ${tries} of ${MAX_TRIES} timed out; retrying`);
+                    attempt();
+                    return;
                 }
-                  // Set up error handling - only for actual errors
-                const errorHandler = (e) => {
-                    console.error('Basemap loading error:', e);
-                    fallbackToStreets(`Failed to load basemap style: ${newStyle}`);
-                    this.#map.off('error', errorHandler);
-                    this.#map.off('styledata', successHandler);
-                };
-                
-                const successHandler = () => {
-                    clearTimeout(loadingTimeout);
-                    this.#map.off('error', errorHandler);
-                    // console.log(`✅ Successfully loaded basemap: ${newStyle}`);
-                    
-                    if (!this.#labelsEnabled) {
-                        this.#mapControls.toggleMapLabels(false);
-                    }
-                };
-                
-                // Add error listener
-                this.#map.once('error', errorHandler);
-                
-                // Set timeout for loading (increased to 15 seconds)
-                const loadingTimeout = setTimeout(() => {
-                    console.warn(`Timeout loading basemap: ${newStyle}`);
-                    fallbackToStreets(`Timeout loading basemap style: ${newStyle}`);
-                    this.#map.off('error', errorHandler);
-                    this.#map.off('styledata', successHandler);
-                }, 15000); // 15 second timeout
-                
-                // Update UI optimistically
-                document.querySelectorAll(".basemap-item").forEach((item) => {
-                    item.classList.remove("active");
-                });
-                basemapItem.classList.add("active");
-                  // Set up success handler
-                this.#map.once('styledata', successHandler);
-                
-                // Set the style
-                this.#map.setStyle(styleUrl);
-
-                // Update current style immediately (optimistic)
-                this.#currentStyle = newStyle;
-
+                settled = true;
+                cleanup();
+                fallbackToStreets(`Timeout loading basemap style: ${newStyle}`);
+            }, LOAD_TIMEOUT_MS);
+            try {
+                // diff: false - these are whole-basemap switches between styles with different
+                // sprites, which Mapbox cannot diff anyway ("Unimplemented: setSprite.. Rebuilding
+                // the style from scratch"). Saying so up front skips the attempt and the warning.
+                this.#map.setStyle(styleUrl, { diff: false });
             } catch (error) {
+                settled = true;
+                cleanup();
                 fallbackToStreets(`Synchronous error setting basemap style: ${newStyle}`);
             }
+        };
 
-            basemapPanel.classList.remove("visible");
-        }
+        setActive(newStyle);                     // optimistic: the panel follows the click at once
+        this.#map.on("error", onError);          // on(), not once() - a retry needs it to survive
+        this.#map.on("styledata", onStyleData);
+        this.#map.on("style.load", onLoaded);
+        this.#map.on("idle", onLoaded);
+        attempt();
+
+        basemapPanel.classList.remove("visible");
     }
 
     #handleOutsideClick(event) {

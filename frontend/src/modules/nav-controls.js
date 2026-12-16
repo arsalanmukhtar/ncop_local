@@ -1,5 +1,11 @@
 // UserControl.js
 
+// The operator panel reports the boundary layers too, and those are NOT catalogue
+// toggles: NCOP adds them at map load and keeps them on. BOUNDARY_SOURCES is their
+// registry and boundaryHost() says which of the three tiers is actually serving the
+// tiles, which is the one thing about them an operator needs to know.
+import { BOUNDARY_SOURCES, boundaryHost } from "./boundary-tiles.js";
+
 /**
  * Handles the top-right user control button and panel visibility.
  */
@@ -33,20 +39,241 @@ export class UserControl {
         const userPanel = document.getElementById("userPanel");
 
         if (userToggle && userPanel) {
-            userToggle.addEventListener("click", function () {
+            userToggle.addEventListener("click", () => {
                 userPanel.classList.toggle("user-panel-visible");
             });
 
-            document.addEventListener("click", function (event) {
+            // The panel is also opened and closed by things other than its own button -
+            // the guided tour, and the rail manager that shuts every other panel when one
+            // opens. So the live rows follow the CLASS, not the click: whoever opens it,
+            // the panel is filled, and whoever closes it, the listeners come off.
+            new MutationObserver(() => {
+                userPanel.classList.contains("user-panel-visible") ? this.watch() : this.unwatch();
+            }).observe(userPanel, { attributes: true, attributeFilter: ["class"] });
+
+            document.addEventListener("click", (event) => {
                 if (
                     !userPanel.contains(event.target) &&
                     !userToggle.contains(event.target)
                 ) {
                     userPanel.classList.remove("user-panel-visible");
+                    this.unwatch();
                 }
             });
         }
     }
+
+    // ----------------------------------------------------------------- live rows
+    // The panel reads state the app already keeps and recomputes NOTHING: the active
+    // layers come from sourceLayerControl's own registry (the same ground truth the GIS
+    // export uses, rather than the sidebar's checkboxes, which can disagree with the map),
+    // the temporal layer from the temporal module's own state, and "switched on" from the
+    // rail-on class that rail-active-state.js already mirrors onto every rail button. So
+    // this cannot drift from what the map is doing, and it costs nothing to be wrong about.
+    //
+    // It is wired only WHILE THE PANEL IS OPEN. A closed panel listening to every map
+    // move would recompute the layer list on each frame of a pan for nobody to read.
+    watch() {
+        this.refresh();
+        if (this.#onMove) return;                 // already wired: the observer can fire twice for one open
+        this.#onMove = () => this.refresh();
+        const map = window.ncop_map;
+        map?.on?.("moveend", this.#onMove);
+        map?.on?.("zoomend", this.#onMove);
+        map?.on?.("styledata", this.#onMove);
+        // Layers and tool states change without the map moving.
+        this.#poll = window.setInterval(() => this.refresh(), 4000);
+    }
+
+    unwatch() {
+        const map = window.ncop_map;
+        if (this.#onMove) {
+            map?.off?.("moveend", this.#onMove);
+            map?.off?.("zoomend", this.#onMove);
+            map?.off?.("styledata", this.#onMove);
+            this.#onMove = null;
+        }
+        window.clearInterval(this.#poll);
+        this.#poll = 0;
+    }
+
+    refresh() {
+        const panel = document.getElementById("userPanel");
+        if (!panel || !panel.classList.contains("user-panel-visible")) return;
+        const put = (key, text) => {
+            const el = panel.querySelector(`[data-ud="${key}"]`);
+            if (el && el.textContent !== text) el.textContent = text;
+        };
+
+        put("theme", currentThemeName());
+        put("basemap", currentBasemapName());
+        put("projection", currentProjectionName());
+
+        const layers = activeLayerSummary();
+        put("layer-count", String(layers.length));
+        const list = panel.querySelector('[data-ud="layers"]');
+        if (list) {
+            list.innerHTML = layers.length
+                ? layers.map((l) => `<li class="up-l${l.kind ? ` up-${l.kind}` : ""}"${l.title ? ` title="${escapeHtml(l.title)}"` : ""}><b>${
+                    escapeHtml(l.label)}</b>${l.when ? `<small>${escapeHtml(l.when)}</small>` : ""}</li>`).join("")
+                : '<li class="up-empty">No layers on the map. Open the menu on the left to add one.</li>';
+            // Only fade the last row when the list actually scrolls (see _user-panel.css).
+            list.classList.toggle("up-scrolls", list.scrollHeight > list.clientHeight + 1);
+        }
+
+        put("view", mapViewLine());
+
+        const chips = panel.querySelector('[data-ud="whatson"]');
+        if (chips) {
+            const on = toolsSwitchedOn();
+            chips.innerHTML = on.length
+                ? on.map((t) => `<span class="up-chip">${escapeHtml(t)}</span>`).join("")
+                : '<span class="up-empty">Nothing open besides this panel.</span>';
+        }
+    }
+
+    #onMove = null;
+    #poll = 0;
+}
+
+// --------------------------------------------------------------------------
+// Readers for the operator panel. Each one is defensive: the panel is a
+// convenience and must never be the thing that throws on a half-built map.
+// --------------------------------------------------------------------------
+function escapeHtml(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (c) => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function titleCase(v) {
+    return String(v || "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Theme Studio writes html[data-ncop-theme]; NCOP's own two write [data-theme].
+// Remember that NCOP's "day" theme is the DARK one and "night" is the light one,
+// so the names are read from the attribute and never inferred from the palette.
+function currentThemeName() {
+    const root = document.documentElement;
+    const key = root.getAttribute("data-ncop-theme");
+    if (key) {
+        const hit = (window.__ncopTheme?.presets || []).find((p) => p.id === `preset:${key}`);
+        return hit?.name || (key === "custom" ? "Custom theme" : titleCase(key));
+    }
+    const base = root.getAttribute("data-theme") || document.body.getAttribute("data-theme");
+    return base === "night" ? "NCOP Night" : "NCOP Day";
+}
+
+function currentBasemapName() {
+    try {
+        const style = window.ncop_map?.getStyle?.();
+        if (style?.name) return style.name;
+        const active = document.querySelector("#basemapPanel .basemap-option.active, #basemapPanel .active[data-style]");
+        return active?.textContent?.trim() || "\u2014";
+    } catch (_) { return "\u2014"; }
+}
+
+function currentProjectionName() {
+    try {
+        const p = window.ncop_map?.getProjection?.();
+        return titleCase(typeof p === "string" ? p : p?.name || "mercator");
+    } catch (_) { return "\u2014"; }
+}
+
+// Ground truth for toggled layers is sourceLayerControl.activeLayers, and for the
+// one temporal layer it is the temporal module's own state - the same two sources
+// the GIS export reads, for the same reason: the sidebar's checkbox DOM can say a
+// layer is on after the map has dropped it.
+function activeLayerSummary() {
+    const out = [];
+    const seen = new Set();
+    const add = (label, extra = {}) => {
+        const key = String(label).toLowerCase();
+        if (!label || seen.has(key)) return;        // a boundary that is ALSO a catalogue toggle is one layer, not two
+        seen.add(key);
+        out.push({ label, when: "", kind: "", title: "", ...extra });
+    };
+
+    // 1. The boundaries NCOP always draws. They are not in the catalogue registry, so a
+    //    panel that only read that registry reported "no layers" over a map with the
+    //    national and provincial outlines plainly on it. Read from the STYLE instead:
+    //    which sources are present and whether anything using them is visible. That is
+    //    true however a layer got there, and it survives the tier fallback, which swaps
+    //    the tile URL and leaves the source and layer names alone.
+    try {
+        const map = window.ncop_map;
+        const style = map?.getStyle?.();
+        const host = boundaryHost?.();
+        if (style?.layers) {
+            const live = new Set();
+            for (const lyr of style.layers) {
+                const name = BOUNDARY_SOURCES[lyr.source];
+                if (!name) continue;
+                if ((lyr.layout?.visibility || "visible") === "none") continue;
+                live.add(name);
+            }
+            for (const name of live) {
+                add(titleCase(name), {
+                    kind: "boundary",
+                    when: host && !host.isPrimary ? "fallback" : "",
+                    title: host
+                        ? `Served by ${host.label}${host.isPrimary ? "" : " \u2014 the primary GeoServer is not answering. Same geometry, layer names and feature properties; no boundary has been redrawn."}`
+                        : "",
+                });
+            }
+        }
+    } catch (_) { /* a style still loading is not an error worth showing here */ }
+
+    // 2. Catalogue layers the operator switched on.
+    try {
+        const slc = window.sourceLayerControl;
+        const map = window.ncop_map;
+        if (slc?.activeLayers) {
+            for (const [key, info] of slc.activeLayers) {
+                const ids = (info?.layerIds || []).filter((id) => { try { return !!map?.getLayer(id); } catch (_) { return false; } });
+                if (!ids.length) continue;
+                add(info?.config?.label || info?.config?.title || titleCase(key), { kind: "catalogue" });
+            }
+        }
+    } catch (_) { /* a half-built map is not an error worth showing here */ }
+    try {
+        const t = typeof window.getCurrentTemporalState === "function" ? window.getCurrentTemporalState() : null;
+        if (t?.layerKey) {
+            const found = window.sourceLayerControl?.findLayerConfig?.(t.layerKey);
+            add(found?.config?.label || found?.config?.title || titleCase(t.layerKey), {
+                kind: "temporal",
+                when: t.currentEntry?.date || t.currentEntry?.label || "animated",
+                title: "A temporal layer: the time slider is driving it.",
+            });
+        }
+    } catch (_) { /* ditto */ }
+    return out;
+}
+
+function mapViewLine() {
+    try {
+        const map = window.ncop_map;
+        const c = map?.getCenter?.();
+        if (!c) return "\u2014";
+        const ns = c.lat >= 0 ? "N" : "S", ew = c.lng >= 0 ? "E" : "W";
+        const tilt = Math.round(map.getPitch?.() || 0);
+        const turn = Math.round(map.getBearing?.() || 0);
+        return `${Math.abs(c.lat).toFixed(2)}\u00b0${ns}, ${Math.abs(c.lng).toFixed(2)}\u00b0${ew} \u00b7 zoom ${
+            (map.getZoom?.() || 0).toFixed(1)}${tilt ? ` \u00b7 tilt ${tilt}\u00b0` : ""}${turn ? ` \u00b7 bearing ${turn}\u00b0` : ""}`;
+    } catch (_) { return "\u2014"; }
+}
+
+// rail-active-state.js already mirrors every "this tool is on" signal - however each
+// module spells it - onto the button as `rail-on`. Reading that is why this list can
+// never fall behind a new rail button: a tool that marks itself active shows up here
+// by itself, labelled with its own tooltip.
+function toolsSwitchedOn() {
+    const seen = new Set();
+    document.querySelectorAll(".map-right-rail .rail-btn.rail-on").forEach((btn) => {
+        if (btn.id === "userToggle") return;                 // this panel is not news
+        const label = (btn.getAttribute("title") || btn.getAttribute("aria-label") || "").trim();
+        if (label && !seen.has(label)) seen.add(label);
+    });
+    return [...seen];
 }
 
 // ===========================================================================
@@ -307,9 +534,19 @@ const TOUR_STEPS = [
     targetValue: "Flood Monitoring",
   },
   {
-    title: "PMD Glaciers & GLOF",
+    title: "PMD Glaciers & GLOF — now live",
     content:
-      "Pakistan Meteorological Department glacier and Glacial Lake Outburst Flood (GLOF) products: Glacier Lake Inventory, GLOF Observations, and glacier-related monitoring layers — each with dynamic legends explaining what the colours and swatches mean.",
+      "Pakistan Meteorological Department glacier-lake monitoring. GLOF Stations (live) reads PMD’s Parameters API directly: on 4 December 2026, 178 of 251 stations had reported within 48 hours and 67 of 101 water-level gauges were current. Until now this layer read a relay that returned every reading empty while 147 of its 185 stations still showed an out-of-date “WARNING” — so the lakes were in practice unwatched. Colour is PMD’s own alert state (Normal, Warning, Pre-alarm, Alarm, Error, Inactive) and a white ring marks the stations that actually carry a lake gauge rather than weather-only sites. Three guards stop false alarms: only water level, discharge and the on-site alarm button can raise a level (PMD bands battery voltage too, and a flat battery is not a flood); a reading the sensor cannot physically produce becomes Error; and 48 hours of silence is Inactive whatever PMD last stamped on the station. Silent stations stay on the map in grey so you can see which sensors are down. The static Glacier Lake Inventory (2018–21) complements this — it tells you which lakes sit above a gauge.",
+    position: "right",
+    action: "openSidebarSubcategory",
+    actionValue: "PMD Glaciers & GLOF",
+    targetResolver: "subcategoryHeaderByTitle",
+    targetValue: "PMD Glaciers & GLOF",
+  },
+  {
+    title: "Station Readings by Parameter — new",
+    content:
+      "PMD publishes 42 parameters from this network — stage, discharge, rain, snow depth, air and water temperature, wind, humidity, solar radiation and station health. This layer shows one of them at a time across every station that reports it, water level by default, coloured by PMD’s alert state for that one parameter. Click any station and the popup gives its readings with the age of each, PMD’s own threshold band where it publishes one, and a 7-day trend chart of the reading that matters, drawn from the station’s raw series. A gauge reports a surge that has already started, so it buys the hours the water needs to travel downstream — it is not a forecast, and it speaks for its own valley only.",
     position: "right",
     action: "openSidebarSubcategory",
     actionValue: "PMD Glaciers & GLOF",
@@ -594,6 +831,252 @@ const TOUR_STEPS = [
     position: "left",
   },
   {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — who needs attention first",
+    content:
+      "The Decision Board answers one question: which districts need attention over the next 7 days. It reads 18 sources on the server and puts every one of them on a single 0–4 ladder — Normal, Watch, Advisory, Warning, Severe — so a rainfall forecast, an air-quality reading and a food-security alert can be compared on the same scale. Each district card names the hazard, the level, what was actually measured or forecast, how confident NCOP is, who and what is exposed, and where the number came from. Rain and snow from ECMWF are cross-checked against PMD’s own WRF model, Canada’s GDPS and NOAA’s GEFS: where they agree confidence goes up, where they disagree it goes down, and no other model can raise a district on its own. Switch the map to colour districts by level for any day of the window, or by risk class, and export the whole briefing as PDF, Word or CSV.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — risk, exposure and infrastructure",
+    content:
+      "Every district also carries a risk profile built the way INFORM and NDMA’s own MHVRA build one: hazard and exposure (river floods, earthquakes, landslides, drought, heat), vulnerability (poverty, young children and older people, how rural it is) and lack of coping capacity (travel time to a city, health facilities, schools, roads). The priority order is scaled by the last two, so the same storm ranks higher where people are poorer and further from help. Open a card’s Risk profile to see the exposure in plain numbers — people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements in the affected area. Background lanes such as food security and drought are listed but kept out of the ranking until you ask for them.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — what the weather will actually do",
+    content:
+      "Beyond levels, the board works out the knock-on effects: which road is blocked by snow and between which two places, where landslides reach a highway, which barrage is nearing the Flood Forecasting Division's own published limit, how much of the day's rain will run off instead of soaking in, and how much lying snow has risen above the freezing level. None of it costs an extra data fetch — it is composed from forecasts and Watches the board already holds. It is equally explicit about what it will not say: no glacial-lake outburst is ever forecast while the GLOF sensors are offline, and snowmelt is read from the forecast's 2 m temperature rather than the 850 hPa level, which lies below the ground over the Karakoram and once showed a false thaw there.",
+    position: "left",
+  },
+  {
+    target: "#decisionBoardModal .db-title",
+
+    title: "The board itself \u2014 opened, and reading live",
+    content:
+      "This is the board, open on your map. It is a dock rather than a full-width window, so the list and the districts it is colouring are both in front of you. Its title line is a status line: how long ago this build finished, how many districts it covers, how many sources went into it, and \u2014 when something is wrong \u2014 a chip saying how many need attention, which the Sources tab then names one by one. Every number anywhere on the board comes from that one build, so nothing on it can disagree with anything else on it.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-grip",
+
+    title: "The grip \u2014 put the board where it suits you",
+    content:
+      "Drag the board anywhere by these three bars. It stays where you leave it for the rest of the session, so you can park it off the districts you are watching, or push it to a second screen. Nothing about the board depends on its position.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-resize",
+
+    title: "The corner \u2014 how much of it you want to see",
+    content:
+      "Drag this corner to resize. The lists, the day grid and the charts all reflow to whatever size you give them, and below a certain width the board folds its controls into fewer rows rather than cutting anything off. If you lose it off the edge of the screen, the \u2af2 button in the title bar puts it back to its original size and place.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-refreshing.on",
+
+    title: "The refresh line \u2014 what it is fetching, right now",
+    content:
+      "While the board is pulling data this line says which of its sources it is on and names the one in hand. It appears only while something is being fetched, so an empty space here means everything is in. The first build after a server restart reads every source and can take about a minute; what you see until then is the checklist it is working through, not a frozen board. A source that came back stale or unavailable is not hidden \u2014 it says so, and the Sources tab says why.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-export",
+
+    title: "Reports \u2014 NDMA\u2019s own three documents",
+    content:
+      "These write a finished document from exactly what is on screen. <b>Advisory</b> is NDMA letter format covering every hazard the board carries. <b>Weekly</b> is the weekly weather report \u2014 the meteorological parameters alone. <b>Alert</b> is the DEW one-pager about a single hazard in a single region, so it stays disabled until you have picked a hazard. The dropdown chooses the format: PDF opens the print dialogue and is final; Word gives a .doc you can edit with the maps inside the file; Web page gives one self-contained .html you can edit in any editor and print. Each carries the live map image, the tables, the exposure figures and the sources.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-act="refresh"]',
+    title: "The three title-bar buttons",
+    content:
+      "<b>\u21bb</b> rebuilds the board now, rather than waiting for its own refresh \u2014 worth doing when a new model run is due or a warning has just been issued. <b>\u2af2</b> resets the board\u2019s size and position without touching your filters. <b>\u00d7</b> closes it, and closing it keeps every choice you have made: reopen it and your window, hazards, province and tab are exactly as you left them.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-seg="win"]',
+    title: "The window \u2014 how far ahead to look",
+    content:
+      "Today, the next 3, 7, 10 or 15 days. Everything else follows this one choice: the ranking, the map colours, the day columns, the charts and the report. The fortnight is real \u2014 ECMWF publishes out to 360 hours and NCOP reads all of it \u2014 but no hazard may speak further than it has been measured to be trustworthy, and those limits were measured rather than chosen: cold and heat to day 14, rain, wind and landslides to day 9, snow, thunderstorms, snow slides and air quality to day 6. Past day 10, where the WMO\u2019s medium range ends, nothing below Advisory ranks a district at all, because the exact level that far out is a coin flip even where the broad signal is not. So the far end of the window shows fewer, bigger things \u2014 which is what it can honestly show.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-seg="method"]',
+    title: "The ordering \u2014 worst first, or by priority",
+    content:
+      "<b>Worst level first</b> is the plain reading: the highest level anywhere, at the top. <b>Priority</b> scales that by who is in the way \u2014 poverty, the share of young children and older people, and how far a district is from a city, a hospital or a road \u2014 so the same storm ranks higher where people are poorer and further from help. The levels do not change between the two; only the order does. Priority is the one to brief from when you have to decide where to send something.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-ui="province"]',
+    title: "Province \u2014 narrow it to your own patch",
+    content:
+      "Limits the whole board to one province: the list, the day grid, the Outlook wording and the report. The Provinces tab is the opposite view \u2014 all of them at once, rolled up \u2014 so use this when you are briefing for one and that when you are comparing them.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-ui="q"]',
+    title: "Find district \u2014 go straight to one",
+    content:
+      "Type any part of a district\u2019s name to filter the list to it. It searches as you type and works alongside the province filter and the hazard chips, so you can ask a narrow question \u2014 what does the rain do in Chitral over the next ten days \u2014 without scrolling 162 districts.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: '#decisionBoardModal [data-db-act="chips"]',
+    title: "Hazards \u2014 nothing is ranked until you choose",
+    content:
+      "This button opens and closes the hazard row, and says how many you have ticked. It matters more than it looks: the board deliberately ranks nothing and colours nothing until you pick at least one hazard, because a national list of everything at once is not a decision. Pick what this shift is actually watching. The tour has ticked them all for you so the panels ahead have something in them \u2014 it will untick them again when the tour moves on, unless you had already made a choice of your own, which is never overwritten.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: "#decisionBoardModal .db-hzrow",
+
+    title: "The eighteen hazard chips",
+    content:
+      "Rain, snow, heat, cold, wind, thunderstorms, landslides, snow slides, air pollution, fog, fire danger, river floods, glacial-lake floods, PMD warnings, rough seas, seawater in the delta, and two slow ones \u2014 food insecurity and drought. <b>Hover any chip</b> and its tooltip gives the entire rule behind it: the dataset, the thresholds for each of the five levels, which other models are read against it, and what it cannot tell you. That is where to look when you want to know why a district is orange rather than red. The two marked <b>background</b> are off by default because they change over months, not days \u2014 they stay out of the ranking but are always listed inside a district\u2019s card. A chip marked <b>preparing</b> is a source still being fetched and switches itself on when the data lands. <b>select all forecast hazards</b> takes every ready one at once; <b>clear</b> empties the selection.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: "#decisionBoardModal .db-switch",
+
+    title: "On map \u2014 paint the districts",
+    content:
+      "Colours every district on the map by its level, using the same five colours as the list: grey Normal, yellow Watch, orange Advisory, red Warning, purple Severe. Those colours mean the same thing everywhere in NCOP and never change with the day or night theme, so a screenshot taken on one machine reads correctly on another. Turn it off and the board becomes a list over an untouched map. Clicking a district on the map opens its card, and opening a card highlights its district \u2014 the map and the board are always the same selection.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-playrow",
+    title: "The day player \u2014 watch the week arrive",
+    content:
+      "Rather than picking the days one at a time, press <b>\u25b6 Play days</b> and the map steps through every day of your window and starts again, so you can watch a system move across the country. Drag the slider to scrub to any day; the arrows step one day at a time; <b>\u23f9</b> stops and puts the map back to the worst of the whole window. The coloured scale under the slider is the week before you play it \u2014 one tick per day, in the worst level anywhere that day \u2014 and each tick is clickable. Pausing, scrubbing or choosing a day from the dropdown all take the wheel from the player rather than fighting it. Two things it deliberately will not do: it appears only for hazards whose level actually <i>moves</i> from day to day, so a selection of nothing but PMD warnings or river swaths gets no player instead of the same map five times over; and it never offers a day past where the hazards you picked may still set a level \u2014 play a snow selection and the slider stops at day 6, because that is as far as snow is trusted. Every frame is the board document already in your browser, so playing costs no data and can show nothing the board would not stand behind.",
+    position: "left",
+    action: "openBoardHazards",
+  },
+  {
+    target: '#decisionBoardModal [data-db-ui="mapday"]',
+    title: "What the map colours show",
+    content:
+      "<b>Worst in window</b> paints each district with the worst level it reaches on any day you have asked for. <b>Risk (MHVRA)</b> paints the standing risk class instead \u2014 hazard and exposure, vulnerability, lack of coping capacity \u2014 which does not move with the weather and shows where a given storm would hurt most. Or pick a single named day and step through the window to watch a system travel across the country. The list of days follows your window, so widening the window offers more of them.",
+    position: "left",
+    action: "openDecisionBoard",
+  },
+  {
+    target: "#decisionBoardModal .db-tabs",
+
+    title: "Nine tabs \u2014 the whole board in one row",
+    content:
+      "Situation is the ranked list. The days tab is the same districts as a grid, one column per day. Provinces rolls them up. Outlook is the week in words. Inbox is what has already happened. District is one district in full. Sources, Accuracy and Literature are the audit trail. The number on a tab is how much is in it. The last three do not depend on what you have selected and stay usable while you work \u2014 which is deliberate, because the question \u201cwhere did this come from\u201d arrives in the middle of doing something else.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "situation",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="situation"]',
+    title: "Situation \u2014 the ranked list, and what a level means",
+    content:
+      "Every row is a district and a hazard: the level, what was actually measured or forecast, how confident NCOP is, how many people and what infrastructure are exposed, and where the number came from. Read one card and you have the whole chain. The crucial thing to understand before acting: <b>a level is not a band of the district\u2019s average</b>. It is the worst band covering at least a tenth of the district\u2019s AREA \u2014 so a district with unremarkable mean rainfall still reads Warning when a tenth of it is forecast to be hit hard, which is exactly the case an average hides. Each card says it in those words: the average, then how much of the district is above the threshold.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "situation",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="week"]',
+    title: "The day grid \u2014 when it arrives and when it clears",
+    content:
+      "The same districts laid out as one column per day of your window, so you can watch a hazard build, peak and pass instead of reading a single worst-case figure. This is the view to use when the question is <i>when</i> rather than <i>where</i> \u2014 when to move something, when a road closes, when it is safe again. Days past a hazard\u2019s own trustworthy horizon are shown as such rather than filled in.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "week",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="provinces"]',
+    title: "Provinces \u2014 the national picture, rolled up",
+    content:
+      "The same districts grouped by province: which province is worst placed, how many people are affected, and when it starts. For a briefing that opens at provincial level and only then drops into districts. The background lanes stay out of this ranking too, so a province is not pushed up the list by a drought that has been there for months.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "provinces",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="outlook"]',
+    title: "Outlook \u2014 the week as a bulletin",
+    content:
+      "The board written out in plain language: seven days from today, in PMD\u2019s own cadence, saying what is expected, where, what it will do, and what to do about it. It is deliberately impact-first \u2014 the effect on people and infrastructure before the millimetres \u2014 because that is what the warning research says people act on. It is generated from the same numbers as the list, so it cannot disagree with it. There is a copy button for pasting the week straight into a message, and an auto-scroll tick box for leaving it up on a wall.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "outlook",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="inbox"]',
+    title: "Inbox \u2014 what has already happened",
+    content:
+      "Everything else on the board is a forecast; this is the opposite. It reads four feeds that overlap on purpose \u2014 the World Natural Disasters aggregator, GDACS and USGS read directly for the primary record, and PMD\u2019s own warnings \u2014 and lists each real-world incident <b>once</b>, naming every source that reported it, because three agencies agreeing is a stronger signal than one feed\u2019s bookkeeping. PMD warnings stay in their own group and are never merged into the events: a warning says what is expected, an event says what happened. How long a row counts as current depends on the hazard \u2014 seven days for an earthquake or a wildfire, fourteen for a cyclone, thirty for a flood \u2014 because an earthquake is over in seconds and the flood it caused is not. This tab has an auto-scroll tick box too.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "inbox",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="district"]',
+    title: "District \u2014 one place, in full",
+    content:
+      "One district on its own: its week day by day, every number behind every level, its charts, a meteogram from several forecast centres at once, its risk profile, and its exposure in plain counts \u2014 people in the 1-in-100-year floodplain, kilometres of road and of unpaved road, built-up land, schools, health facilities, bridges and settlements. Where tehsil figures exist they can be opened underneath. This is the tab to have in front of you when a deputy commissioner is on the phone.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "district",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="method"]',
+    title: "Sources \u2014 what came back, and what did not",
+    content:
+      "Every source the build touched, with its state: fresh, stale, preparing or unavailable, and when it last answered. This is what the \u201cneed attention\u201d chip in the title bar points at. It is also where the board admits its limits out loud \u2014 no glacial-lake outburst is ever forecast while the PMD sensors are silent, and a source that failed is named rather than quietly replaced by a zero. Check this tab before you trust a quiet board: quiet because nothing is forecast and quiet because a feed is down look identical in the list and completely different here.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "method",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="accuracy"]',
+    title: "Accuracy \u2014 how often it has actually been right",
+    content:
+      "The board checking itself against what happened, lane by lane, and it does not flatter itself. Cold comes out strong. Rain carries a false-alarm rate of roughly one in two, which is the honest figure for a rain warning at district scale and the reason a rain Warning is grounds to prepare rather than a certainty. Lanes nobody has verified yet are listed as unchecked rather than quietly assumed good. Read this before you tell anyone how much to trust a number from the other tabs.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "accuracy",
+  },
+  {
+    target: '#decisionBoardModal [data-db-tab="lit"]',
+    title: "Literature \u2014 every rule, and where it was published",
+    content:
+      "All 29 datasets and calculations behind the board with the 65 published references behind them: what is measured, from which dataset, by what rule, where that rule was published, and what the number cannot tell you. Rules NCOP set itself are labelled as NCOP\u2019s own rather than dressed up with a citation, and the 0\u20134 ladder is stated as an NCOP proposal that NDMA has not yet approved. That is the whole point of the tab: a board nobody can audit is a board nobody should act on.",
+    position: "left",
+    action: "openBoardTab",
+    actionValue: "lit",
+  },
+  {
+    target: "#decisionBoardToggle",
+    title: "Decision Board — every number, and where it came from",
+    content:
+      "While the board loads it shows the checklist it is working through — grid and exposure, ECMWF, the cross-check models, the Watches, PMD warnings — ticking off one source at a time, so you can see which one is slow and which came back stale. Once open, the Data & literature tab lists all 29 datasets and calculations behind the board with the 65 published references behind them: what is measured, from which dataset, by what rule, where that rule was published, and what the number cannot tell you. Rules NCOP set itself are labelled as such rather than dressed up with a citation, and the 0–4 ladder is an NCOP proposal that NDMA has not yet approved.",
+    position: "left",
+  },
+  {
     target: "#zoomIn",
     title: "Zoom In",
     content:
@@ -633,10 +1116,18 @@ const TOUR_STEPS = [
     position: "bottom",
   },
   {
+    target: "#sidebarPanel.sidebar-panel",
+    title: "Meteoblue layers — metered, so NCOP spends carefully",
+    content:
+      "The Meteoblue layers (Meteoblue Forecast, the CAMS air-quality grids, the radar and satellite frames, and Meteorological Risks) are paid data: Meteoblue charges 200 credits for every single map tile, against a small daily allowance. They no longer load straight from Meteoblue — every one now goes through NCOP’s own proxy, which keeps the API key on the server and caches each tile against the model run it came from. So panning back over ground you have already looked at costs nothing, and once the day’s budget is spent NCOP stops asking rather than being rate-limited. If a Meteoblue layer ever shows no tiles, the Decision Board’s “Meteoblue credit budget” source row tells you exactly how much is left and why. The same data now feeds the board itself: Meteoblue is a fourth cross-check model on rain, it checks whether snow will fall as snow, it argues against a thunderstorm organising when there is no wind shear, and PMD’s own bulletins arrive here as CAP documents — a second, independent route to PMD that costs no credits at all.",
+    position: "right",
+    action: "openSidebar",
+  },
+  {
     target: "#ncopTourToggle",
     title: "That's the full tour",
     content:
-      "You now know every category, every rail button, and every new feature — including Split Compare View, Weather Report, dynamic legends, PMD Warnings hazard filter, NWFC HTML weather markers, the Geology + Seismology + expanded Hydrological Layers, the Agriculture Monitoring accordion (IPC/CH Food Security + PBS Crop Production choropleths with 121-crop filter and the 6-tab Crop Explorer modal), the PMD Forecast subcategory with nine authenticated WRFPRS/GDFS forecast rasters (precipitation, temperature, cloud cover, humidity, and 24h extreme highs/lows), each with its own colour ramp, unit-aware legend, and live current-timestep display in the slider, the NCOP Assistant — the animated bot that can answer questions, navigate you anywhere, and describe what's live on your map, the Story panel's five cinematic briefings with English ⇄ Urdu narration (including the new Food Security & Agriculture Watch), the NOAA GEFS 35-day outlook with its district table, confidence badges and outlook report, IWMI flood forecasting, Hawanama air quality, and the Landslide tab of the early-warning panel. Click this graduation-cap icon any time to restart the tour.",
+      "You now know every category, every rail button, and every new feature — including the Decision Board (18 sources on one 0–4 ladder, multi-model agreement, district risk profiles and exportable briefings), the Meteoblue layers now served through NCOP’s own budgeted, caching proxy and feeding the board as a fourth rain model, a snow-phase and wind-shear check and a second route to PMD’s own CAP bulletins, the rebuilt PMD station and city-forecast layers (PMD’s own SYNOP reports off the WMO network plus airport METARs, and a 50-city forecast in 12-hour steps from the latest ECMWF run, corrected to each city’s height), Split Compare View, Weather Report, dynamic legends, PMD Warnings hazard filter, NWFC HTML weather markers, the Geology + Seismology + expanded Hydrological Layers, the Agriculture Monitoring accordion (IPC/CH Food Security + PBS Crop Production choropleths with 121-crop filter and the 6-tab Crop Explorer modal), the PMD Forecast subcategory with nine authenticated WRFPRS/GDFS forecast rasters (precipitation, temperature, cloud cover, humidity, and 24h extreme highs/lows), each with its own colour ramp, unit-aware legend, and live current-timestep display in the slider, the NCOP Assistant — the animated bot that can answer questions, navigate you anywhere, and describe what's live on your map, the Story panel's five cinematic briefings with English ⇄ Urdu narration (including the new Food Security & Agriculture Watch), the NOAA GEFS 35-day outlook with its district table, confidence badges and outlook report, IWMI flood forecasting, Hawanama air quality, and the Landslide tab of the early-warning panel. Click this graduation-cap icon any time to restart the tour.",
     position: "left",
   },
 ];
@@ -822,13 +1313,12 @@ function ensureTourStyles() {
       right: calc(100% + 12px);
       width: 280px;
       display: none;
-      color: #e2e8f0;
-      border-radius: 16px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background:
-        linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(17, 24, 39, 0.97)),
-        radial-gradient(circle at top left, rgba(14, 165, 233, 0.2), transparent 36%);
-      box-shadow: 0 20px 44px rgba(2, 6, 23, 0.34);
+      color: var(--popup-text, #e2e8f0);
+      border-radius: var(--ncop-ts-radius, 16px);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.22));
+      background: var(--popup-bg, linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(17, 24, 39, 0.97)));
+      background-image: radial-gradient(circle at top left, color-mix(in srgb, var(--ndma-blue) 20%, transparent), transparent 36%);
+      box-shadow: var(--popup-shadow, 0 20px 44px rgba(2, 6, 23, 0.34));
       backdrop-filter: blur(12px);
       overflow: hidden;
     }
@@ -844,14 +1334,14 @@ function ensureTourStyles() {
     .ncop-tour-panel-title {
       font-size: 16px;
       font-weight: 800;
-      color: #f8fafc;
+      color: var(--popup-text, #f8fafc);
       margin-bottom: 4px;
     }
 
     .ncop-tour-panel-subtitle {
       font-size: 12px;
       line-height: 1.45;
-      color: #cbd5e1;
+      color: var(--popup-text-muted, #cbd5e1);
       margin-bottom: 12px;
     }
 
@@ -873,14 +1363,14 @@ function ensureTourStyles() {
     }
 
     .ncop-tour-start {
-      color: #fff;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: var(--white, #fff);
+      background: linear-gradient(135deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
     }
 
     .ncop-tour-close-panel {
-      color: #e2e8f0;
-      background: rgba(30, 41, 59, 0.88);
-      border: 1px solid rgba(148, 163, 184, 0.18);
+      color: var(--popup-text, #e2e8f0);
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 10%, transparent);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.18));
     }
 
     .ncop-tour-start:hover,
@@ -908,11 +1398,11 @@ function ensureTourStyles() {
     .gcop-tour-highlight {
       position: fixed;
       border-radius: 16px;
-      border: 2px solid rgba(56, 189, 248, 0.95);
+      border: 2px solid var(--ndma-blue);
       box-shadow:
         0 0 0 9999px rgba(2, 6, 23, 0.14),
-        0 0 0 8px rgba(56, 189, 248, 0.14),
-        0 10px 30px rgba(14, 165, 233, 0.22);
+        0 0 0 8px color-mix(in srgb, var(--ndma-blue) 16%, transparent),
+        0 10px 30px color-mix(in srgb, var(--ndma-blue) 24%, transparent);
       transition:
         top ${TOUR_CONFIG.animationDuration}ms ease,
         left ${TOUR_CONFIG.animationDuration}ms ease,
@@ -938,13 +1428,22 @@ function ensureTourStyles() {
         transform ${TOUR_CONFIG.animationDuration}ms ease,
         top ${TOUR_CONFIG.animationDuration}ms ease,
         left ${TOUR_CONFIG.animationDuration}ms ease;
-      color: #e2e8f0;
-      border-radius: 18px;
-      border: 1px solid rgba(148, 163, 184, 0.22);
+      /* Themed, not slate-hardcoded: the tour used to be the one surface that stayed
+         dark navy under every NCOP theme, including the two light ones, where it read
+         as a foreign window dropped on the map. Popup tokens are the right family -
+         this floats over the map exactly as a popup does - and every theme defines
+         them, so the step card follows NCOP Day, NCOP Night and all twelve Theme
+         Studio themes with no per-theme rule. */
+      color: var(--popup-text, #e2e8f0);
+      border-radius: var(--ncop-ts-radius, 18px);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.22));
       background:
-        linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(17, 24, 39, 0.98)),
-        radial-gradient(circle at top left, rgba(14, 165, 233, 0.18), transparent 38%);
-      box-shadow: 0 24px 60px rgba(2, 6, 23, 0.42);
+        var(--popup-bg, linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(17, 24, 39, 0.98)));
+      background-image:
+        radial-gradient(circle at top left, color-mix(in srgb, var(--ndma-blue) 18%, transparent), transparent 38%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: var(--popup-shadow, 0 24px 60px rgba(2, 6, 23, 0.42));
       overflow: hidden;
     }
 
@@ -965,7 +1464,7 @@ function ensureTourStyles() {
       margin: 0;
       font-size: 18px;
       line-height: 1.2;
-      color: #f8fafc;
+      color: var(--popup-text, #f8fafc);
     }
 
     .gcop-tour-close {
@@ -973,8 +1472,8 @@ function ensureTourStyles() {
       height: 32px;
       border: none;
       border-radius: 999px;
-      background: rgba(30, 41, 59, 0.9);
-      color: #e2e8f0;
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 12%, transparent);
+      color: var(--popup-text, #e2e8f0);
       cursor: pointer;
       font-size: 20px;
       line-height: 1;
@@ -985,7 +1484,7 @@ function ensureTourStyles() {
       padding: 0 16px 14px;
       font-size: 13px;
       line-height: 1.6;
-      color: #cbd5e1;
+      color: var(--popup-text-muted, #cbd5e1);
     }
 
     .gcop-tour-tooltip-content p {
@@ -1000,7 +1499,7 @@ function ensureTourStyles() {
       margin-bottom: 12px;
       font-size: 11px;
       font-weight: 700;
-      color: #94a3b8;
+      color: var(--popup-text-muted, #94a3b8);
     }
 
     .gcop-tour-progress-bar {
@@ -1009,13 +1508,13 @@ function ensureTourStyles() {
       margin-top: 6px;
       border-radius: 999px;
       overflow: hidden;
-      background: rgba(51, 65, 85, 0.9);
+      background: color-mix(in srgb, var(--popup-text, #fff) 14%, transparent);
     }
 
     .gcop-tour-progress-fill {
       height: 100%;
       border-radius: inherit;
-      background: linear-gradient(90deg, #38bdf8, #2563eb);
+      background: linear-gradient(90deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
       transition: width ${TOUR_CONFIG.animationDuration}ms ease;
     }
 
@@ -1032,14 +1531,14 @@ function ensureTourStyles() {
       cursor: pointer;
       font-size: 12px;
       font-weight: 700;
-      color: #fff;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      color: var(--white, #fff);
+      background: linear-gradient(135deg, var(--ndma-blue), var(--ncop-ts-accent2, #2563eb));
     }
 
     .gcop-tour-btn.gcop-tour-prev {
-      color: #e2e8f0;
-      background: rgba(30, 41, 59, 0.92);
-      border: 1px solid rgba(148, 163, 184, 0.18);
+      color: var(--popup-text, #e2e8f0);
+      background: color-mix(in srgb, var(--popup-text, #e2e8f0) 10%, transparent);
+      border: 1px solid var(--border-light, rgba(148, 163, 184, 0.18));
     }
 
     .gcop-tour-arrow {
@@ -1055,8 +1554,8 @@ function ensureTourStyles() {
         transform ${TOUR_CONFIG.animationDuration}ms ease;
       border-left: ${TOUR_CONFIG.arrowSize}px solid transparent;
       border-right: ${TOUR_CONFIG.arrowSize}px solid transparent;
-      border-bottom: ${TOUR_CONFIG.arrowSize * 1.5}px solid #38bdf8;
-      filter: drop-shadow(0 6px 10px rgba(14, 165, 233, 0.3));
+      border-bottom: ${TOUR_CONFIG.arrowSize * 1.5}px solid var(--ndma-blue);
+      filter: drop-shadow(0 6px 10px color-mix(in srgb, var(--ndma-blue) 32%, transparent));
       pointer-events: none;
     }
 
@@ -1142,6 +1641,74 @@ function closeGeocoderPanel() {
   if (panel?.classList.contains("visible")) {
     document.getElementById("geocoderToggle")?.click();
   }
+}
+
+// --------------------------------------------------------------- Decision Board
+// The tour explains the board ON the board, so these open it and put it into the
+// state a step is about to describe. The dock element is always in the DOM and is
+// hidden with display:none, so "is it open" is read off that and never off a class.
+const BOARD_SEL = "#decisionBoardModal";
+
+function getBoardEl() {
+  return document.querySelector(BOARD_SEL);
+}
+
+function isBoardOpen() {
+  const el = getBoardEl();
+  return !!el && el.style.display !== "none";
+}
+
+function openDecisionBoardPanel() {
+  if (!isBoardOpen()) document.getElementById("decisionBoardToggle")?.click();
+}
+
+function closeDecisionBoardPanel() {
+  if (isBoardOpen()) getBoardEl()?.querySelector('[data-db-act="close"]')?.click();
+}
+
+// The board rebuilds its whole body on every state change and its first build after
+// a server restart reads fourteen sources, so a step must not be pointed at a control
+// that is not there yet. Wait for the tab strip - the first thing that exists once the
+// document has arrived - and give up rather than hang: showStep() skips a step whose
+// target is missing, which is the right outcome for a board still loading.
+function waitForBoardReady(timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      if (!isBoardOpen()) return resolve(false);
+      if (getBoardEl()?.querySelector(".db-tabs")) return resolve(true);
+      if (Date.now() - started > timeoutMs) return resolve(false);
+      window.setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
+function openBoardHazardRow() {
+  const btn = getBoardEl()?.querySelector('[data-db-act="chips"]');
+  if (btn && btn.getAttribute("aria-expanded") !== "true") btn.click();
+}
+
+// The ranked list, the day grid and the map colours are all driven by the hazards
+// ticked above them, so with none ticked every panel the tour is about to describe
+// reads "No hazard selected". Tick them only if the operator has not already chosen
+// - their selection is never overwritten - and report whether we were the one that did,
+// so the tour can put it back.
+function selectBoardHazards() {
+  const el = getBoardEl();
+  if (!el || el.querySelector(".db-hz.on")) return false;
+  const all = el.querySelector('[data-db-act="allhz"]:not([disabled])');
+  if (!all) return false;
+  all.click();
+  return true;
+}
+
+function clearBoardHazards() {
+  getBoardEl()?.querySelector('[data-db-act="clearhz"]')?.click();
+}
+
+function openBoardTab(key) {
+  getBoardEl()?.querySelector(`[data-db-tab="${key}"]`)?.click();
 }
 
 function getAccordionHeaderByTitle(title) {
@@ -1256,6 +1823,9 @@ class NCOPTour {
     this.isActive = false;
     this.completed = false;
     this.onStateChange = onStateChange;
+    // True only while the TOUR's own "select all hazards" click is standing in
+    // for an operator who had picked none; see selectBoardHazards().
+    this.boardHazardsPickedByTour = false;
     this.elements = {
       overlay: null,
       tooltip: null,
@@ -1399,6 +1969,38 @@ class NCOPTour {
         await this.waitForUISettle(180);
         break;
       }
+      // The board is a dock, not a panel: opening it is one click, and every board
+      // step carries one of these three actions so cleanupStepContext() can tell
+      // when the tour has left the board and should shut it again.
+      case "openDecisionBoard": {
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        await waitForBoardReady();
+        break;
+      }
+      case "openBoardHazards": {
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        if (await waitForBoardReady()) {
+          if (selectBoardHazards()) this.boardHazardsPickedByTour = true;
+          await this.waitForUISettle(160);
+          openBoardHazardRow();
+          await this.waitForUISettle(200);
+        }
+        break;
+      }
+      case "openBoardTab": {
+        const step = TOUR_STEPS[this.currentStep];
+        openDecisionBoardPanel();
+        await this.waitForUISettle(240);
+        if (await waitForBoardReady()) {
+          if (selectBoardHazards()) this.boardHazardsPickedByTour = true;
+          await this.waitForUISettle(160);
+          openBoardTab(step.actionValue);
+          await this.waitForUISettle(260);
+        }
+        break;
+      }
       case "openGeocoderPanel": {
         const panel = document.getElementById("geocoderPanel");
         if (!panel || !panel.classList.contains("visible")) {
@@ -1451,6 +2053,21 @@ class NCOPTour {
       !isSidebarSectionStep(nextStep)
     ) {
       closeSidebarPanel();
+    }
+
+    // Leaving the board walkthrough: put the dock away, and put back the hazard
+    // selection if the tour was the one that made it. An operator who had already
+    // ticked hazards keeps them - selectBoardHazards() never overwrote them, so
+    // boardHazardsPickedByTour is false in that case and nothing is cleared.
+    const boardActions = new Set(["openDecisionBoard", "openBoardHazards", "openBoardTab"]);
+    const isBoardStep = (step) => !!step?.action && boardActions.has(step.action);
+
+    if (isBoardStep(previousStep) && !isBoardStep(nextStep)) {
+      if (this.boardHazardsPickedByTour) {
+        clearBoardHazards();
+        this.boardHazardsPickedByTour = false;
+      }
+      closeDecisionBoardPanel();
     }
 
     if (
@@ -1669,6 +2286,11 @@ class NCOPTour {
     closeBasemapPanel();
     closeLayerOrderPanel();
     closeLayerInfoPanel();
+    if (this.boardHazardsPickedByTour) {
+      clearBoardHazards();
+      this.boardHazardsPickedByTour = false;
+    }
+    closeDecisionBoardPanel();
 
     this.elements.overlay?.classList.remove("active");
     this.elements.tooltip?.classList.remove("active");

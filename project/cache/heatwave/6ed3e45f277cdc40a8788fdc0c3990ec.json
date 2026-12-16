@@ -1,1 +1,0 @@
-{"type": "Feature", "geometry": {"type": "Point", "coordinates": [62.3254, 25.1216]}, "properties": {"name": "Gwadar", "province": "Balochistan", "temperature": 29.8, "apparent_temperature": 34.0, "humidity": 71, "precipitation": 0.0, "wind_speed": 20.8, "weather_code": 1, "temp_max": 29.8, "temp_min": 26.7, "alert_level": "Normal", "updated": "2026-08-20T12:15"}}

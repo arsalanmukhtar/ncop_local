@@ -18,7 +18,10 @@ import newsIcon from "@assets/images/misc_icons/newspaper1.webp";
 import { setAssets } from "../modules/set-assets.js";
 
 // Load supporting modules (DashboardManager lives in ../modules/dashboard.js)
+// Theme Studio first: restores the saved theme / mode before the dashboard builds (no flash).
+import "../modules/theme-studio.js";
 import "../modules/dashboard.js";
+import "../modules/rail-active-state.js"; // unified active / inactive look for the right-rail buttons
 
 // ---- Lucide shim (so existing `lucide.createIcons()` keeps working) ----
 window.lucide = {

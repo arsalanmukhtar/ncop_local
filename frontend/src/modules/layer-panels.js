@@ -79,11 +79,8 @@ export class LayerInfoPanel {
       if (!this.#isVisible) return;
 
       // Update after a short delay to let the DOM update
-      setTimeout(() => {
-        if (!window.isTemporalAnimating) {
-          this.updateLayerList();
-        }
-      }, 150);
+      // updateLayerList() itself skips re-renders mid-animation when nothing changed.
+      setTimeout(() => this.updateLayerList(), 150);
     });
   }
 
@@ -97,7 +94,7 @@ export class LayerInfoPanel {
     // Create a new MutationObserver to watch for class changes on temporal items
     this.#temporalObserver = new MutationObserver((mutations) => {
       // Only process if panel is visible and not animating
-      if (!this.#isVisible || window.isTemporalAnimating) return;
+      if (!this.#isVisible) return;
 
       // Check if any mutation affected the 'selected' class on temporal items
       let shouldUpdate = false;
@@ -149,8 +146,7 @@ export class LayerInfoPanel {
 
     this.#sourceLayerControl.addLayerByKey = (...args) => {
       const result = originalAddLayer(...args);
-      // Only update if not a temporal layer animation
-      if (this.#isVisible && !window.isTemporalAnimating) {
+      if (this.#isVisible) {
         setTimeout(() => this.updateLayerList(), 100);
       }
       return result;
@@ -158,7 +154,7 @@ export class LayerInfoPanel {
 
     this.#sourceLayerControl.removeLayerByKey = (...args) => {
       const result = originalRemoveLayer(...args);
-      if (this.#isVisible && !window.isTemporalAnimating) {
+      if (this.#isVisible) {
         setTimeout(() => this.updateLayerList(), 100);
       }
       return result;
@@ -337,9 +333,6 @@ export class LayerInfoPanel {
   }
 
   updateLayerList() {
-    // Prevent rerender/scroll-to-top during temporal animation
-    if (window.isTemporalAnimating) return;
-
     const infoList = document.getElementById("layerInfoList");
     if (!infoList) return;
 
@@ -348,6 +341,12 @@ export class LayerInfoPanel {
 
     // --- 2) Active temporal layers based on sidebar selection ---
     const activeTemporalInfos = this.#getActiveTemporalConfigsFromDOM();
+
+    // While a slider plays, skip re-renders (they reset the scroll), but only when the set of
+    // active layers is unchanged: a stale animation flag must never leave the list empty.
+    const signature = [...activeLayerKeys, "|", ...activeTemporalInfos.map((t) => t.layerKey)].join(",");
+    if (window.isTemporalAnimating && signature === this._lastSignature) return;
+    this._lastSignature = signature;
 
     if (activeLayerKeys.length === 0 && activeTemporalInfos.length === 0) {
       infoList.innerHTML =
