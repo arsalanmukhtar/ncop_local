@@ -56,7 +56,9 @@ FFD_WATERLEVELS_URL = "http://172.18.7.21:8000/get-ffd-waterlevels/"
 # Exact ft^3 -> m^3 conversion factor (1 cusec = 1 ft^3/s).
 CUSECS_TO_M3S = 0.0283168466
 
-_TIMEOUT_S = 15
+# (connect, read). A flat 15 was 15 seconds of dead wait per call once 172.18.7.35 stopped
+# answering; the connect half is what a down host actually costs, so it is budgeted apart.
+_TIMEOUT_S = (3.05, 15)
 
 # ---------------------------------------------------------------------------
 # Official FFD flood-severity thresholds — a real, material design pivot
@@ -133,6 +135,59 @@ def _parse_ffd_timestamp(x):
         return None
 
 
+def _from_store(station_name, use):
+    """The same readings, from NCOP's own history store, when FFD's bulk feed cannot be reached.
+
+    This is not a different measurement. flood_store is filled from that very endpoint and,
+    while it is down, carried forward from FFD's live feed - which stamps every station at
+    06:00 PKT, so the stored "nearest 06:00" column is the same daily reading this function
+    would have taken from the series. What is lost is resolution and recency, not provenance:
+    the store is daily, so the newest value it can offer is that day's 06:00 one rather than
+    whatever intraday point the live series held.
+
+    Returns the same dict shape as the network path, with a `source` that names the store so
+    a caller can tell the two apart, or None if the store has nothing for this station.
+    """
+    import datetime
+
+    import numpy as np
+
+    from . import flood_store as fs
+
+    doc = fs.load()
+    if not doc:
+        return None
+    want = _normalize_station_name(station_name)
+    sid = next((s for s in fs.IDS
+                if _normalize_station_name(fs.STATIONS[s][0]) == want
+                or any(_normalize_station_name(k) == want for k in fs.STATIONS[s][2])
+                or any(_normalize_station_name(k) == want for k in fs.STATIONS[s][3])), None)
+    if sid is None:
+        return None
+    row = fs.IDS.index(sid)
+    col = doc["raw"]["in6" if use == "inflow" else "out6"][row]
+    finite = np.flatnonzero(np.isfinite(col))
+    if not len(finite):
+        return None
+    i = int(finite[-1])
+    day = fs.index_day(doc["start"] + i)
+    src = doc.get("src")
+    improvised = src is not None and i < src.shape[1] and int(src[row, i]) == fs.SRC_LIVE
+    cusecs = float(col[i])
+    logger.warning(
+        "flood_riverine: FFD bulk history unavailable for %r - answered from NCOP's history "
+        "store instead, %s 06:00 PKT%s", station_name, day.isoformat(),
+        " (itself carried forward from the live feed)" if improvised else "",
+    )
+    return {
+        "discharge_m3s": round(cusecs * CUSECS_TO_M3S, 2),
+        "discharge_cusecs": cusecs,
+        "station": fs.STATIONS[sid][0],
+        "reading_time": datetime.datetime.combine(day, datetime.time(6, 0), fs.PKT).isoformat(),
+        "source": "ffd_history_store_live" if improvised else "ffd_history_store",
+    }
+
+
 def fetch_barrage_discharge(station_name, days=3, use="outflow"):
     """Fetches the latest available REAL discharge reading (converted to
     m3/s) for a named FFD barrage/gauge station.
@@ -164,10 +219,10 @@ def fetch_barrage_discharge(station_name, days=3, use="outflow"):
         data = r.json()
     except Exception:
         logger.warning(
-            "flood_riverine: FFD bulk history fetch failed (station=%s) — degraded, "
-            "no riverine discharge available", station_name, exc_info=True,
+            "flood_riverine: FFD bulk history fetch failed (station=%s) - trying NCOP's own "
+            "history store before giving up", station_name, exc_info=True,
         )
-        return None
+        return _from_store(station_name, use)
 
     stations = data.get("stations") or {}
     wanted_norm = _normalize_station_name(station_name)

@@ -34,7 +34,22 @@ from .flood_store import DAY0, day_index, index_day, root
 logger = logging.getLogger(__name__)
 
 CATCHMENTS = ["Tarbela", "Kabul", "Mangla", "Chenab", "Ravi", "Sutlej"]
-WFS = "http://172.18.7.35:8080/geoserver/wfs"
+# Tried in order, first that answers wins. The same six catchment polygons live on both
+# GeoServers under different workspace names, measured 17 Dec 2026: .21's
+# hydrological_global:water_shed returns exactly the names .35's gcop:water_shed does -
+# Chenab, Kabul, Mangla, Ravi, Sutlej and Tarbela, each suffixed " Catchment" - so either
+# satisfies the CATCHMENTS check below without any remapping.
+#
+# .21 is FIRST, not second. 172.18.7.35 has been refusing connections since early December,
+# and with a 120-second connect timeout it was costing this background job two minutes of
+# dead wait on every single run before it even failed. A host that is down must be cheap.
+WFS_SOURCES = (
+    ("http://172.18.7.21:8080/geoserver/wfs", "hydrological_global:water_shed"),
+    ("http://172.18.7.35:8080/geoserver/wfs", "gcop:water_shed"),
+)
+WFS = WFS_SOURCES[0][0]               # kept as a name: other modules and tests read it
+# (connect, read). The connect budget is small on purpose - see above.
+WFS_TIMEOUT = (3.05, 90)
 LEADS = 7
 TRAIN_FROM = date(2016, 6, 1)
 SEASON = (6, 7, 8, 9, 10)            # training months; live updates run all year
@@ -82,12 +97,29 @@ def _ee():
 
 def _fc(ee):
     from shapely.geometry import mapping, shape
-    j = requests.get(WFS, params={"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeNames": "gcop:water_shed",
-                                  "outputFormat": "application/json", "srsName": "EPSG:4326"}, timeout=120).json()
-    got = {f["properties"]["name"].replace(" Catchment", ""): shape(f["geometry"]).buffer(0).simplify(0.03) for f in j["features"]}
-    miss = [c for c in CATCHMENTS if c not in got]
-    if miss:
-        raise ValueError(f"watershed layer lacks {miss}")
+    got, why = {}, []
+    for url, layer in WFS_SOURCES:
+        try:
+            j = requests.get(url, params={"service": "WFS", "version": "2.0.0", "request": "GetFeature",
+                                          "typeNames": layer, "outputFormat": "application/json",
+                                          "srsName": "EPSG:4326"}, timeout=WFS_TIMEOUT).json()
+            cand = {f["properties"]["name"].replace(" Catchment", ""): shape(f["geometry"]).buffer(0).simplify(0.03)
+                    for f in j["features"]}
+        except Exception as exc:
+            why.append(f"{layer} at {url}: {exc.__class__.__name__}")
+            continue
+        miss = [c for c in CATCHMENTS if c not in cand]
+        if miss:
+            # Reached it, but it is not the layer we need: say so and try the next one rather
+            # than failing the job on a host that simply carries a different cut of the data.
+            why.append(f"{layer} at {url} lacks {miss}")
+            continue
+        got = cand
+        if url != WFS_SOURCES[0][0]:
+            logger.warning("flood_eo: watersheds came from the fallback source %s (%s)", url, layer)
+        break
+    if not got:
+        raise ValueError("no watershed source answered - " + "; ".join(why))
     return ee.FeatureCollection([ee.Feature(ee.Geometry(json.loads(json.dumps(mapping(got[c]))), None, False), {"i": i})
                                  for i, c in enumerate(CATCHMENTS)])
 

@@ -1429,6 +1429,48 @@ echo "Total CSS files: $(ls -1 frontend/dist/assets/*.css | wc -l)"
 echo "Total assets: $(ls -1 frontend/dist/assets/ | wc -l)"
 ```
 
+
+#### The bundle is NOT in git — a pull alone changes nothing
+
+This is the single easiest way to deploy a frontend change and see no effect, with no error
+anywhere to tell you why.
+
+`frontend/.gitignore` ignores `dist`, and **zero files under `frontend/dist` are tracked**. So a
+`git pull` on production brings the *source* — `frontend/src/**` — and none of the built bundle
+that the browser actually runs. `dashboard.html` resolves its script through django-vite's
+`{% vite_asset 'src/entries/dashboard_main.js' %}`, which reads `frontend/dist/.vite/manifest.json`
+and emits whatever content-hashed filename it finds there. If that manifest is the one from the
+last build, the old bundle is served: no 404, no warning, a page that looks perfectly fine and is
+simply the previous version.
+
+Unlike the `media/` artefacts, nothing here needs `scp` — the source is in git and the bundle is
+fully reproducible from it. The only requirement is that **the build actually runs on the host
+after the pull**:
+
+```bash
+cd /home/cladmin/ncop_local/ncop_local_prod/frontend
+npm ci                      # package-lock.json IS tracked, so this is reproducible
+npx vite build              # writes dist/ and dist/.vite/manifest.json
+```
+
+Run it as `cladmin`, **not** under `sudo` — same reasoning as extracting the data archives: the
+Django worker has to be able to read what the build writes, and root-owned files in `dist/` will
+be served as 403s or not at all. Then restart the service.
+
+**Verify two things, not one:**
+
+```bash
+# 1. the manifest now points at a NEW hash
+python3 -c "import json;print(json.load(open('dist/.vite/manifest.json'))['src/entries/dashboard_main.js']['file'])"
+
+# 2. the served page asks for that SAME file
+curl -s https://<host>/dashboard/ | grep -o 'dashboard_main-[A-Za-z0-9_-]*\.js'
+```
+
+If those two disagree, the build is fine and the browser is holding a cached `index.html` — a
+hard reload fixes it. If the manifest hash did not change at all, the build did not run or it
+ran somewhere other than `ncop_local_prod/frontend`.
+
 #### Vite Configuration
 
 **Location**: `frontend/vite.config.js`

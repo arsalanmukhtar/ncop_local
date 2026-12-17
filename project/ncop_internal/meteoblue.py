@@ -192,13 +192,46 @@ def _key():
 
 
 def _atomic_write(path, data, binary=True):
+    """
+    Write beside the target, then swap it into place.
+
+    The temp name carries the process, the thread and a monotonic stamp. It used to be
+    a fixed "<name>.tmp", so two writers of the SAME path raced for one temp file - and
+    the credit ledger is written from every request path that spends, refuses or cools
+    down, under a threaded server. On Windows that surfaced as
+
+        PermissionError: [Errno 13] Permission denied: '...ledger.json.tmp'
+
+    because a rename cannot move a file another handle still holds open. POSIX let the
+    same race through quietly, so one writer could also clobber the other's ledger.
+
+    The swap is retried for a moment: on Windows an antivirus scan or the search indexer
+    can hold the destination open for a few milliseconds after it appears. That is a
+    transient condition, not a reason to drop the write.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    if binary:
-        tmp.write_bytes(data)
-    else:
-        tmp.write_text(data, encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(
+        "%s.%d.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident(), time.monotonic_ns())
+    )
+    try:
+        if binary:
+            tmp.write_bytes(data)
+        else:
+            tmp.write_text(data, encoding="utf-8")
+        last = None
+        for attempt in range(5):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.03 * (attempt + 1))
+        raise last
+    finally:
+        try:
+            tmp.unlink()        # a no-op once the rename has taken it away
+        except OSError:
+            pass
 
 
 def _read_json(path, default=None):

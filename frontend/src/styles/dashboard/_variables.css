@@ -10,6 +10,10 @@
     --ndma-green-gradient: linear-gradient(to right, rgba(28, 169, 30, 0.6), rgba(9, 106, 11, 0.9));
 
     --ndma-blue: #46b2ff;
+    /* Ink for text or an icon sitting ON --ndma-blue. The blue is bright (#46b2ff): white on
+       it is about 2:1 and unreadable, this is about 9:1. Fixed rather than themed on purpose -
+       its background is fixed too, so it must not follow the theme or the pair comes apart. */
+    --on-ndma-blue: #0b1220;
     --ndma-blue-opaque: rgba(70, 178, 255, 0.75);
     --ndma-blue-light: rgba(70, 178, 255, 0.35);
     --ndma-blue-glow: rgba(70, 178, 255, 0.25);
