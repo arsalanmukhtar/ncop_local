@@ -25,6 +25,7 @@
 
 import { exportBoardReport, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
 import { boundaryTileUrl } from "./boundary-tiles.js";
+import { createWeatherFx } from "./weather-effects.js";
 import { osmRoadSpec } from "./road-layers.js";
 
 const API = `${window.location.origin}/api/decision-board/`;
@@ -69,7 +70,10 @@ const SUS_GZONE_ID = "decision-board-sus-ground-zone-lyr";
 // straight by the browser for the viewport only. The board adds nothing to the payload for them
 // and never holds a polygon in memory. Ids are prefixed so they can coexist with the sidebar's.
 const SUS_RIV_PRE = "decision-board-sus-river-";
+// Where the published swath geometry actually stops in GWC. See #susRiver.
+const RIVER_MAX_ZOOM = 16;
 const SUS_LEGEND_ID = "decisionBoardSusLegend";
+const LEGEND_HOST_ID = "decisionBoardLegends";
 // The four hazards that have a susceptibility answer, and what each offers. Snow deliberately has
 // no zone: how much snow falls is a forecast field over the whole district, not a property of
 // particular ground, and drawing it as a zone would claim something the data does not say.
@@ -107,6 +111,44 @@ const SUS_EXPOSURE = [
   ["airports", "airports"], ["rail_stations", "railway stations"], ["seaports", "seaports"],
 ];
 const SRC_LAYER = "district_boundary";
+// Hazards that get a weather animation inside the district, and what it looks
+// like. Only the atmospheric ones: an animation over a landslide, flood or GLOF
+// district would imply something the data does not say. Decoration only - the
+// density follows the ladder level, never the millimetres on the card.
+const FX_KINDS = {
+  rain: "rain", storm: "storm", snow: "snow", wind: "wind",
+  fog: "fog", air: "air", cold: "cold",
+};
+// When a district is flagged for more than one of them at the same level, this decides
+// which single effect it gets. One effect per district, never three stacked: the point
+// is to read the district at a glance, not to render the weather.
+const FX_ORDER = ["storm", "snow", "rain", "wind", "fog", "air", "cold"];
+// PMD names its own warning elements, and those names are the only thing that says WHICH
+// hazard a PMD warning is about: "gale", "fog/visibility", "rainstorm", "dust storm", and
+// the ten others the sidebar's own filter lists. Without this the whole PMD lane animated as
+// nothing at all, because its hazard key is "pmd" and there is no such weather.
+//
+// Matched on substring, in this order, because the names overlap: "dust storm" must be read
+// as dust and not as a storm, and "snowstorm" as snow. Where two patterns could both match,
+// the earlier one wins, so the specific ones are listed above the general ones.
+//
+// Heatwave, flood and anything unrecognised return null deliberately: there is no honest
+// shimmer for heat and a river flood is not weather falling out of the sky. Those warnings
+// still rank, still colour the district and still appear on the card - they just do not move.
+const PMD_FX_PATTERNS = [
+  ["fog", "fog"], ["visibility", "fog"], ["haze", "fog"], ["mist", "fog"],
+  ["dust", "air"], ["sand", "air"], ["smog", "air"],
+  ["snow", "snow"], ["blizzard", "snow"],
+  ["cold", "cold"], ["frost", "cold"],
+  ["gale", "wind"], ["wind", "wind"],
+  ["thunder", "storm"], ["convect", "storm"], ["lightning", "storm"], ["hail", "storm"],
+  ["rain", "rain"], ["torrential", "rain"],
+];
+const PMD_FX = (el) => {
+  const t = String(el || "").toLowerCase();
+  for (const [pat, kind] of PMD_FX_PATTERNS) if (t.includes(pat)) return kind;
+  return null;
+};
 // Read at addSource time, so a host elected earlier in this session is used straight away
 // rather than after a round of failed tiles. See boundary-tiles.js.
 const DISTRICT_TILES = () => boundaryTileUrl("district_boundary");
@@ -213,6 +255,7 @@ function ago(iso) {
 
 export class DecisionBoardControl {
   #map;
+  #fx = null;                   // the weather animation over the districts; see weather-effects.js
   #el = null;
   #doc = null;
   // hazards starts EMPTY and nothing is ranked, counted or coloured on the map
@@ -221,7 +264,7 @@ export class DecisionBoardControl {
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
   #playTimer = null;                   // the day player's own interval; see #player()
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200,
+  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", fx: false, dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200, pmdEl: new Set(),
     // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
     // asked for - which is also what anyone who has set "reduce motion" needs.
     auto: { situation: false, outlook: false, inbox: false } };
@@ -261,6 +304,8 @@ export class DecisionBoardControl {
 
   constructor(map) {
     this.#map = map;
+    // A console probe for the susceptibility chain; see #susDiag.
+    if (typeof window !== "undefined") window.__ncopSusDiag = () => this.#susDiag();
     this.#render();
   }
 
@@ -463,7 +508,10 @@ export class DecisionBoardControl {
     const el = this.#el;
     if (!el) return;
     const w = el.getBoundingClientRect().width;
-    el.dataset.dbW = w < 372 ? "narrow" : w < 760 ? "mid" : "wide";
+    // Scaled with the type. These breakpoints are about whether the CONTENT fits, so when
+    // every font grew by 2px they had to grow with it, or a dock the reader never touched
+    // would silently change layout underneath them.
+    el.dataset.dbW = w < 436 ? "narrow" : w < 890 ? "mid" : "wide";
     el.dataset.dbFold = w < 480 ? "1" : "0";
     // Derived, not guessed from the theme's name: NCOP has fourteen themes and
     // the day/night flag does not track light/dark reliably (NCOP Day is dark).
@@ -557,6 +605,30 @@ export class DecisionBoardControl {
    *  background rather than hidden. */
   #hzOn(h) { return this.#ui.hazards.has(h); }
 
+  /** Is this ENTRY in play? #hzOn answers for a whole lane; PMD is thirteen different hazards
+   *  sharing one lane, so it also has to be asked which of them. An empty set means all of
+   *  them, which is what "PMD warning" meant before there was any way to narrow it. */
+  #eOn(e) {
+    if (!this.#hzOn(e.h)) return false;
+    if (e.h !== "pmd" || !this.#ui.pmdEl.size) return true;
+    return this.#ui.pmdEl.has(String(e.el || ""));
+  }
+
+  /** The PMD elements actually in force today, commonest first, with how many district-days
+   *  each covers. Read off the document rather than from a fixed list: PMD issues gales all
+   *  winter and heatwaves all summer, and a filter offering empty categories is noise. */
+  #pmdElements() {
+    const n = new Map();
+    for (const d of (this.#doc?.districts || [])) {
+      for (const e of d.hazards) {
+        if (e.h !== "pmd") continue;
+        const k = String(e.el || "");
+        if (k) n.set(k, (n.get(k) || 0) + 1);
+      }
+    }
+    return [...n.entries()].sort((a, b) => b[1] - a[1]);
+  }
+
   /** Nothing picked yet: there is no ranking to draw and nothing to colour. */
   #nothingPicked() { return this.#ui.hazards.size === 0; }
 
@@ -598,7 +670,7 @@ export class DecisionBoardControl {
     const maxPop = Math.max(1, ...doc.districts.map((d) => d.population || 0));
     const q = ui.q.trim().toLowerCase();
     const rows = doc.districts.map((d) => {
-      const hz = d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) <= ui.win);
+      const hz = d.hazards.filter((e) => this.#eOn(e) && (e.day ?? 0) <= ui.win);
       const best = new Map();                         // per hazard: highest level, then soonest
       for (const e of hz) {
         const b = best.get(e.h);
@@ -764,7 +836,7 @@ export class DecisionBoardControl {
     const noPick = doc && this.#nothingPicked() ? " disabled data-nopick" : "";
     return `<div class="db-head">
       <span class="db-grip" aria-hidden="true"><span></span><span></span><span></span></span>
-      <div class="db-title"><b>Decision Board</b><span>${doc ? `${esc(ago(doc.generated_at))} · ${doc.districts.length} districts · ${doc.sources.length} sources${bad ? ` · <span class="db-warnchip" title="See Sources & method">${bad} need attention</span>` : ""}` : "Which districts need attention, for what, how many people, how soon"}</span></div>
+      <div class="db-title"><b>Decision Board</b>${this.#dayBadge()}<span>${doc ? `${esc(ago(doc.generated_at))} · ${doc.districts.length} districts · ${doc.sources.length} sources${bad ? ` · <span class="db-warnchip" title="See Sources & method">${bad} need attention</span>` : ""}` : "Which districts need attention, for what, how many people, how soon"}</span></div>
       <div class="db-head-actions">
         <span class="db-refreshing" role="status" aria-live="polite"></span>
         ${doc ? `<span class="db-export" role="group" aria-label="Reports"><span>Reports</span>
@@ -799,7 +871,12 @@ export class DecisionBoardControl {
       return `<button type="button" class="db-hz ${on ? "on" : ""}${this.#lane(k) ? " lane" : ""}${r.ready ? "" : " waiting"}" data-db-hz="${k}"${r.ready || on ? "" : " disabled"} title="${esc(tip)}">${esc(l)}${this.#lane(k) ? " <small>background</small>" : r.ready ? "" : " <small>preparing</small>"}</button>`;
     }).join("");
     const nWaiting = Object.keys(doc.hazards).filter((k) => !this.#hzReady(k).ready).length;
-    const days = [["win", "Worst in window"], ["risk", "Risk (MHVRA)"], ...Array.from({ length: ui.win + 1 }, (_, k) => [String(k), k === 0 ? "Today" : k === 1 ? "Tomorrow" : this.#dayLabel(k)])];
+    // The dropdown and the slider must offer the SAME days or choosing one here moves the
+    // other to a day it does not have. Where a player exists its reach is the shorter of
+    // the window and what the picked hazards actually forecast, and days past that would
+    // colour the map off a flat repeat - so the list stops there too, and db-pnote says why.
+    const dayMax = this.#playable()?.reach ?? ui.win;
+    const days = [["win", "Worst in window"], ["risk", "Risk (MHVRA)"], ...Array.from({ length: dayMax + 1 }, (_, k) => [String(k), k === 0 ? "Today" : k === 1 ? "Tomorrow" : this.#dayLabel(k)])];
     const nFilter = ui.hazards.size;
     return `<div class="db-ctl-row">${seg("win", WINDOWS, ui.win)}${seg("method", [["worst", "Worst level first"], ["priority", "Priority"]], ui.method)}
         <select data-db-ui="province" aria-label="Province"><option value="">All provinces</option>${provs.map((p) => `<option ${ui.province === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
@@ -808,10 +885,11 @@ export class DecisionBoardControl {
           title="${nFilter ? "Choose which hazards drive the ranking and the map" : "No hazard selected: pick one or more to rank districts and colour the map"}"
           aria-expanded="${ui.chips}">Hazards ${nFilter ? `<span class="cnt">${nFilter}</span>` : `<em>none</em>`}</button>
         <label class="db-switch" title="Colour the districts on the map by their level"><input type="checkbox" data-db-ui="map" ${ui.mapOn ? "checked" : ""}> On map</label>
+        <label class="db-switch" title="${esc(ui.fx ? (this.#fx?.reason?.() || "Weather is showing inside the districts that have it flagged.") : "Show the weather moving inside the districts that have it flagged. Decoration: it shows which hazard, not how much - the figures on the card are the only amounts.")}"><input type="checkbox" data-db-ui="fx" ${ui.fx ? "checked" : ""} ${ui.mapOn ? "" : "disabled"}> Weather</label>
         <select data-db-ui="mapday" aria-label="Map shows" title="What the map colours show" ${ui.mapOn ? "" : "disabled"}>${days.map(([v, l]) => `<option value="${v}" ${ui.mapDay === v ? "selected" : ""}>Map: ${esc(l)}</option>`).join("")}</select></div>
       <div class="db-ctl-row db-hzrow${ui.chips ? " open" : ""}">${chips}
         <span class="db-hzacts">${nWaiting ? `<span class="db-hzwait" title="These turn on by themselves once their sources are in">${nWaiting} still preparing</span>` : ""}${nFilter ? `<button type="button" class="db-clr" data-db-act="clearhz">clear</button>` : ""}<button type="button" class="db-clr" data-db-act="allhz">select all forecast hazards</button></span></div>
-      ${this.#player()}`;
+      ${this.#pmdRow()}${this.#player()}`;
   }
 
   // ------------------------------------------------------------------ the day player
@@ -855,12 +933,38 @@ export class DecisionBoardControl {
     return Array.from({ length: reach + 1 }, (_, k) => {
       let worst = 0, n = 0;
       dists.forEach((d) => {
-        const lv = Math.max(0, ...d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) === k).map((e) => e.lvl));
+        const lv = Math.max(0, ...d.hazards.filter((e) => this.#eOn(e) && (e.day ?? 0) === k).map((e) => e.lvl));
         if (lv > worst) worst = lv;
         if (lv >= 3) n += 1;
       });
       return { k, worst, n };
     });
+  }
+
+  /** PMD's own hazard types, as a second row under the chips.
+   *
+   *  "PMD warning" is not one hazard. It is PMD's whole warning service on a single chip -
+   *  gales, fog, rainstorms, cold waves, dust storms and the rest - and with 544 warnings in
+   *  force on a winter day the 408 gales simply drown the other two. One chip could turn the
+   *  lane on or off and nothing in between, so an operator watching fog had no way to stop
+   *  looking at wind. The sidebar's own PMD layer has had this filter all along; the board
+   *  had not.
+   *
+   *  Nothing ticked means all of them, so the chip behaves exactly as it used to until the
+   *  row is touched. The counts are district-days, which is what the ranking counts too. */
+  #pmdRow() {
+    if (!this.#hzOn("pmd")) return "";
+    const els = this.#pmdElements();
+    if (!els.length) return "";
+    const picked = this.#ui.pmdEl;
+    const chips = els.map(([el, n]) => {
+      const on = picked.has(el);
+      return `<button type="button" class="db-hz db-pmdel${on ? " on" : ""}" data-db-act="pmdel" data-v="${esc(el)}"
+        aria-pressed="${on}" title="${esc(`PMD ${el} warnings: ${n} district-day${n === 1 ? "" : "s"} in force. Tick to show only the types you choose; with none ticked the lane shows all of them.`)}"
+        >${esc(el)} <small>${n}</small></button>`;
+    }).join("");
+    return `<div class="db-ctl-row db-pmdrow"><span class="db-lab">PMD types</span>${chips}${
+      picked.size ? `<button type="button" class="db-clr" data-db-act="pmdelclear">show all types</button>` : ""}</div>`;
   }
 
   #player() {
@@ -919,6 +1023,10 @@ export class DecisionBoardControl {
     row.querySelectorAll(".db-pseg").forEach((b) => b.classList.toggle("on", tracking && Number(b.dataset.v) === k));
     const sel = el.querySelector('[data-db-ui="mapday"]');
     if (sel && sel.value !== this.#ui.mapDay) sel.value = this.#ui.mapDay;
+    // Dragging the slider patches instead of redrawing, so the title-bar badge has to be
+    // brought along by hand or it sits on the day the drag started from.
+    const badge = el.querySelector(".db-daybadge .db-mapday");
+    if (badge) badge.innerHTML = this.#dayBadgeMap();
     const btn = row.querySelector(".db-play");
     if (btn) {
       const on = !!this.#playTimer;
@@ -998,6 +1106,45 @@ export class DecisionBoardControl {
     return `<div class="db-summary">${tiles}
       <div class="db-tile db-tile--txt"><b>${people(warnPeople)}</b><span>people in affected areas of hazards at Warning or worse (forecast hazards; largest per district)</span></div>
       ${doc.prev_day ? `<div class="db-tile db-tile--txt"><b>${raised}</b><span>districts raised since ${esc(doc.prev_day)}</span></div>` : ""}</div>`;
+  }
+
+
+  // "Sat 20 Dec" - the same shape as #dayLabel but carrying the month, for the one place
+  // where a date is read on its own rather than in a row of its neighbours.
+  #dayFull(k) {
+    const dt = new Date(`${this.#doc.today}T00:00:00`);
+    dt.setDate(dt.getDate() + k);
+    return dt.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+  }
+
+  // A single-look answer to "which day am I looking at?", in the title bar where it is
+  // visible whatever tab is open. The board answers to TWO clocks and conflating them is
+  // how a duty officer reads the wrong date off it: the WINDOW drives the ranking, the
+  // table and every card, while the MAP DAY drives only the colours on the map. So the
+  // badge names both, and says plainly when the map is showing a worst-of rather than a day.
+  #dayBadge() {
+    const doc = this.#doc, ui = this.#ui;
+    if (!doc) return "";
+    const span = ui.win === 0 ? this.#dayFull(0) : `${this.#dayLabel(0)} – ${this.#dayFull(ui.win)}`;
+    const tip = `The ranking, the table and the cards cover ${ui.win + 1} day${ui.win ? "s" : ""}: ${this.#dayFull(0)} to ${this.#dayFull(ui.win)}.`
+      + (this.#mapOneDay() == null ? "" : ` The map is coloured for ${this.#dayFull(this.#mapOneDay())} alone.`);
+    // .db-mapday is always present, empty when there is no single day: #paintPlayer patches
+    // it in place during a slider drag and cannot create an element that is not there.
+    return `<span class="db-daybadge" title="${esc(tip)}"><b>${esc(span)}</b><span class="db-mapday">${this.#dayBadgeMap()}</span></span>`;
+  }
+
+  // The map day, but only when it IS a day. "Worst in window" and "Risk" are not dates, and
+  // spelling them out here was both redundant - the dropdown directly below says the same
+  // thing - and long enough to push the badge past the width it has in a 720px dock.
+  #mapOneDay() {
+    const k = Number(this.#ui.mapDay);
+    return this.#ui.mapOn && Number.isFinite(k) ? k : null;
+  }
+
+  // One wording, used by the badge and by the live patch, so the two can never disagree.
+  #dayBadgeMap() {
+    const k = this.#mapOneDay();
+    return k == null ? "" : `<i>map</i>${esc(this.#dayFull(k))}`;
   }
 
   #dayLabel(k) {
@@ -1153,7 +1300,7 @@ export class DecisionBoardControl {
     const reach = Math.max(0, ...Object.keys(doc.hazards || {}).filter((k) => this.#hzOn(k))
       .map((k) => (per[k] == null ? (hz.default ?? 6) : per[k])));
     const body = top.map((r) => `<tr data-db-row="${esc(r.d.name)}"><td class="db-name"><b>${esc(r.d.name)}</b><small>${esc(r.d.province)}</small></td>${days.map((k) => {
-      const es = r.d.hazards.filter((e) => this.#hzOn(e.h) && (e.day ?? 0) === k);
+      const es = r.d.hazards.filter((e) => this.#eOn(e) && (e.day ?? 0) === k);
       const lv = Math.max(0, ...es.map((e) => e.lvl));
       const tip = es.filter((e) => e.lvl === lv).map((e) => `${doc.hazards[e.h]}: ${e.v}`).join("; ");
       return `<td class="db-cell" style="background:${lv ? doc.colors[lv] : "transparent"};color:${lv ? textOn(doc.colors[lv]) : "inherit"}"
@@ -2375,11 +2522,27 @@ export class DecisionBoardControl {
       if (t.disabled) return;
       const h = t.dataset.dbHz;
       this.#ui.hazards.has(h) ? this.#ui.hazards.delete(h) : this.#ui.hazards.add(h);
+      // Turning the PMD lane off drops any type narrowing with it. A hidden selection that
+      // survives would come back the next time the chip is ticked and quietly leave most of
+      // PMD out, with the row that explains it only visible once the chip is already on.
+      if (h === "pmd" && !this.#ui.hazards.has("pmd")) this.#ui.pmdEl.clear();
       this.#playClamp();
       return this.#draw();
     }
     if (t.dataset.dbAct === "mgplay") { this.#mgPlay = !this.#mgPlay; return this.#draw(); }
     if (t.dataset.dbAct === "chips") { this.#ui.chips = !this.#ui.chips; return this.#draw(); }
+    if (t.dataset.dbAct === "pmdel") {
+      const v = t.dataset.v || "";
+      if (this.#ui.pmdEl.has(v)) this.#ui.pmdEl.delete(v); else this.#ui.pmdEl.add(v);
+      this.#susPick = null;
+      this.#syncMap(); this.#fxSync();
+      return this.#draw();
+    }
+    if (t.dataset.dbAct === "pmdelclear") {
+      this.#ui.pmdEl.clear();
+      this.#syncMap(); this.#fxSync();
+      return this.#draw();
+    }
     if (t.dataset.dbAct === "sus") {
       const id = `${t.dataset.h}:${t.dataset.k}`;
       this.#susOn[id] = !this.#susOn[id];
@@ -2424,7 +2587,11 @@ export class DecisionBoardControl {
     if (k === "province") { this.#ui.province = e.target.value; this.#draw(); }
     if (k === "map") { this.#ui.mapOn = e.target.checked; this.#playClamp(); this.#draw(); if (!this.#ui.mapOn) this.#removeMapLayer(); }
     // Choosing a day by hand is taking the wheel: the player stops rather than fighting it.
-    if (k === "mapday") { this.#playPause(); this.#ui.mapDay = e.target.value; this.#susPick = null; this.#syncMap(); this.#draw(); }
+    if (k === "fx") { this.#ui.fx = e.target.checked; this.#fxSync(); return this.#draw(); }
+    // Through #setMapDay, never around it: that is the one place the map, the legend, the
+    // slider and this dropdown are brought back into step. Setting #ui.mapDay here directly
+    // left the player sitting on the old day, which is the whole point of having one door.
+    if (k === "mapday") { this.#playPause(); return this.#setMapDay(e.target.value); }
     if (k === "playspeed") {
       this.#ui.playMs = Number(e.target.value) || 1200;
       if (this.#playTimer) { clearInterval(this.#playTimer); this.#playTimer = setInterval(() => this.#playTick(), Math.max(300, this.#ui.playMs)); }
@@ -2582,7 +2749,7 @@ export class DecisionBoardControl {
       let lv = 0;
       for (const e of d.hazards) {
         const k = e.day ?? 0;
-        if (this.#hzOn(e.h) && (day == null ? k <= ui.win : k === day) && e.lvl > lv) lv = e.lvl;
+        if (this.#eOn(e) && (day == null ? k <= ui.win : k === day) && e.lvl > lv) lv = e.lvl;
       }
       out.set(d.name, lv);
     }
@@ -2661,6 +2828,28 @@ export class DecisionBoardControl {
       this.#states.set(name, v);
     }
     this.#legend(levels);
+    this.#fxSync();
+  }
+
+
+  /** One bottom-left column for every legend the board puts on the map.
+   *
+   *  They used to be two absolutely positioned siblings in opposite corners, and the
+   *  susceptibility one was pinned to top:12px - straight underneath the operator panel,
+   *  which is fixed at the same corner with a far higher z-index, so turning a susceptibility
+   *  layer on appeared to do nothing at all. A single stack cannot land under it, and cannot
+   *  land on the other legend either. */
+  #legendHost() {
+    const map = document.getElementById("map");
+    if (!map) return null;
+    let host = document.getElementById(LEGEND_HOST_ID);
+    if (!host) {
+      host = document.createElement("div");
+      host.id = LEGEND_HOST_ID;
+      host.className = "db-maplegend-stack";
+      map.appendChild(host);
+    }
+    return host;
   }
 
   #legend(levels) {
@@ -2670,7 +2859,7 @@ export class DecisionBoardControl {
       el = document.createElement("div");
       el.id = LEGEND_ID;
       el.className = "db-maplegend";
-      document.getElementById("map")?.appendChild(el);
+      this.#legendHost()?.appendChild(el);
     }
     const doc = this.#doc, ui = this.#ui;
     const n = [0, 0, 0, 0, 0, 0];
@@ -2801,8 +2990,16 @@ export class DecisionBoardControl {
     const title = esc(this.#doc.hazards[h] || h);
     const btns = this.#susToggles(h).map(({ k: kind, label }) => {
       const on = !!this.#susOn[`${h}:${kind}`];
-      return `<button type="button" class="db-f ${on ? "on" : ""}" data-db-act="sus" data-h="${h}" data-k="${kind}"
-          aria-pressed="${on}" title="${esc(SUS_TIPS[`${h}:${kind}`] || label)}">${esc(label)}</button>`;
+      // A toggle that can never draw anything has to say so ON ITSELF. Most districts are not
+      // on a mapped river - Malakand is one - and the swath toggle there switched on, reported
+      // itself pressed, and drew nothing, with the explanation several paragraphs further down
+      // the card. That reads as a broken layer. "none here" is the whole answer, in place.
+      const empty = h === "flood" && kind === "zone" && doc
+        && !(doc.rivers || []).some((r) => (r.severities || []).some((x) => (x.km2 || 0) > 0));
+      return `<button type="button" class="db-f ${on ? "on" : ""}${empty ? " db-f-empty" : ""}" data-db-act="sus" data-h="${h}" data-k="${kind}"
+          aria-pressed="${on}" title="${esc(empty
+            ? `No published river flood envelope reaches this district, so there is nothing to draw. The 20 swaths cover the seven main river stems only - ${label} is not available here.`
+            : (SUS_TIPS[`${h}:${kind}`] || label))}">${esc(label)}${empty ? ' <small>none here</small>' : ""}</button>`;
     }).join("");
     const head = `<div class="db-sushz"><span class="db-sushzname">${title}</span><div class="db-susacts">${btns}</div></div>`;
     if (!this.#susAnyOn(h)) return `${head}`;
@@ -3138,6 +3335,43 @@ export class DecisionBoardControl {
    * on in High, Medium, Low order so the nested swaths stay visible: the smallest, yellow one
    * (the land that floods even in a modest flood) ends up on top.
    */
+  /** window.__ncopSusDiag() - why the river swaths are or are not on the map.
+   *
+   *  Every stage of the chain in one object, because the chain is long and each link fails
+   *  silently: the hazard chip, the toggle, the fetched document, the layers, and where those
+   *  layers sit relative to the choropleth that can hide them. */
+  #susDiag() {
+    const map = this.#map, out = {
+      mapOn: !!this.#ui.mapOn, selected: this.#ui.sel || null,
+      floodChipOn: this.#hzOn("flood"), swathToggle: !!this.#susOn["flood:zone"],
+      active: this.#susActive(), styleLoaded: !!map?.isStyleLoaded?.(),
+    };
+    const key = this.#ui.sel ? this.#susKey(this.#ui.sel, 0, "flood") : null;
+    const doc = key ? this.#sus.get(key) : null;
+    out.docKey = key;
+    out.docState = this.#susState.get(key) || (doc ? "loaded" : "never fetched");
+    out.tilesUrl = doc?.tiles?.url || null;
+    out.swaths = (doc?.rivers || []).flatMap((r) => (r.severities || [])
+      .filter((x) => (x.km2 || 0) > 0).map((x) => `${r.river}/${x.severity}/${x.key} ${x.km2}km2`));
+    out.keysAdded = [...this.#susRivKeys];
+    if (map) {
+      const order = (map.getStyle().layers || []).map((l) => l.id);
+      out.zoom = Number(map.getZoom().toFixed(2));
+      out.fillAt = order.indexOf(FILL_ID);
+      out.layers = order.map((id, i) => [id, i]).filter(([id]) => id.startsWith(SUS_RIV_PRE))
+        .map(([id, i]) => `${id} @${i}${i < out.fillAt ? " UNDER the choropleth" : ""}`);
+      out.sourcesLoaded = this.#susRivKeys.map((k) => {
+        const s = map.getSource(SUS_RIV_PRE + k);
+        return `${k}: ${!s ? "missing" : (map.isSourceLoaded(SUS_RIV_PRE + k) ? "loaded" : "loading")}`;
+      });
+      out.featuresOnScreen = this.#susRivKeys.map((k) => {
+        try { return `${k}: ${map.querySourceFeatures(SUS_RIV_PRE + k, { sourceLayer: k }).length}`; }
+        catch (e) { return `${k}: ${e.message}`; }
+      });
+    }
+    return out;
+  }
+
   #susRiver(map, doc) {
     const want = [];
     if (doc?.tiles?.url) {
@@ -3166,7 +3400,12 @@ export class DecisionBoardControl {
     for (const w of want) {
       const src = SUS_RIV_PRE + w.key;
       if (!map.getSource(src)) {
-        map.addSource(src, { type: "vector", scheme: "tms", maxzoom: 22,
+        // maxzoom 16, not 22. GWC serves every zoom with a 200, but the swath geometry stops
+        // at 16: measured 17 Dec 2026 over the Lower Indus at Rajanpur, z16 returns 206 bytes
+        // and z17-z20 return 200 OK with ZERO bytes. Claiming 22 therefore made Mapbox fetch
+        // empty tiles past z16 and the swaths vanished exactly when an operator zoomed in to
+        // look at them. At 16 it overzooms the deepest real tile instead, and they stay drawn.
+        map.addSource(src, { type: "vector", scheme: "tms", maxzoom: RIVER_MAX_ZOOM,
           tiles: [doc.tiles.url.replace("{key}", w.key)] });
       }
       if (!map.getLayer(`${src}-fill`)) {
@@ -3175,7 +3414,14 @@ export class DecisionBoardControl {
         map.addLayer({ id: `${src}-line`, type: "line", source: src, "source-layer": w.key,
           paint: { "line-color": w.color, "line-width": 1.2 } }, under);
       }
-      for (const sfx of ["-fill", "-line"]) map.setLayoutProperty(`${src}${sfx}`, "visibility", "visible");
+      for (const sfx of ["-fill", "-line"]) {
+        const id = `${src}${sfx}`;
+        map.setLayoutProperty(id, "visibility", "visible");
+        // Re-assert the position on EVERY sync, not just at creation. The choropleth is added
+        // back whenever the map layer is rebuilt, and Mapbox appends, so a swath created before
+        // that rebuild ends up underneath an opaque fill and silently stops being visible.
+        if (under && map.getLayer(under)) { try { map.moveLayer(id, under); } catch { /* gone mid-sync */ } }
+      }
     }
   }
 
@@ -3236,7 +3482,7 @@ export class DecisionBoardControl {
       el = document.createElement("div");
       el.id = SUS_LEGEND_ID;
       el.className = "db-maplegend db-suslegmap";
-      document.getElementById("map")?.appendChild(el);
+      this.#legendHost()?.appendChild(el);
     }
     const osm = active.some((h) => this.#susOn[`${h}:road`])
       ? `<b>Every other road</b><div><i style="background:${osmRoadSpec.casing};outline:1px solid #94a3b8"></i>OpenStreetMap network<span>not rated</span></div><div><i style="background:transparent;border-bottom:2px dashed #64748b"></i>recorded as unpaved<span>from zoom 12</span></div>`
@@ -3273,8 +3519,61 @@ export class DecisionBoardControl {
       }
     } catch { /* style already gone */ }
   }
+  // The districts that get a weather animation, grouped by what it looks like and
+  // how strong it reads. Mirrors #mapLevels: same hazard filter, same day window,
+  // so what animates is exactly what the choropleth has coloured. One group per
+  // kind and level, because each needs its own stencil.
+  #fxGroups() {
+    const ui = this.#ui;
+    if (!this.#doc || !ui.fx || !ui.mapOn || ui.mapDay === "risk") return [];
+    const day = ui.mapDay === "win" ? null : Number(ui.mapDay);
+    const byKind = new Map();                 // kind -> Map(level -> district names)
+    for (const d of this.#doc.districts) {
+      const worst = new Map();                // kind -> worst level in this district
+      for (const e of d.hazards) {
+        // PMD is one lane carrying thirteen different hazards, told apart only by the element
+        // PMD itself names, so it resolves per entry rather than per lane.
+        const kind = e.h === "pmd" ? PMD_FX(e.el) : FX_KINDS[e.h];
+        if (!kind || !this.#eOn(e)) continue;
+        const k = e.day ?? 0;
+        if (day == null ? k > ui.win : k !== day) continue;
+        if (e.lvl > (worst.get(kind) || 0)) worst.set(kind, e.lvl);
+      }
+      let bk = null, bl = 0;                  // the one hazard this district shows
+      for (const [kind, lvl] of worst) {
+        if (lvl < 1) continue;
+        if (lvl > bl || (lvl === bl && FX_ORDER.indexOf(kind) < FX_ORDER.indexOf(bk))) { bk = kind; bl = lvl; }
+      }
+      if (!bk) continue;
+      if (!byKind.has(bk)) byKind.set(bk, new Map());
+      const lv = byKind.get(bk);
+      if (!lv.has(bl)) lv.set(bl, []);
+      lv.get(bl).push(d.name);
+    }
+    const out = [];
+    for (const [kind, lv] of byKind) for (const [level, names] of lv) out.push({ kind, level, names });
+    return out;
+  }
+
+  // Built on first use and kept, so toggling it off and on again does not rebuild
+  // the canvases. It sits at z-index 3, under both particle canvases and well
+  // under the dock.
+  #fxSync() {
+    const ui = this.#ui;
+    if (!this.#map || !ui.fx || !ui.mapOn) { this.#fx?.setEnabled(false); return; }
+    if (!this.#fx) {
+      try {
+        this.#fx = createWeatherFx({ map: this.#map, sourceId: SRC_ID, sourceLayer: SRC_LAYER, zIndex: 6 });
+      } catch (_) { this.#fx = null; return; }     // never let decoration break the board
+    }
+    this.#fx.setEnabled(true);
+    this.#fx.update(this.#fxGroups());
+  }
+
   #removeMapLayer() {
     const map = this.#map;
+    this.#fx?.destroy();
+    this.#fx = null;
     this.#removeSus();
     this.#legend(null);
     if (!map) return;

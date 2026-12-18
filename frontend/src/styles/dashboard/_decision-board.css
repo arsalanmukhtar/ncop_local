@@ -4,24 +4,38 @@
 
 .custom-decision-board-control { display: contents; }
 
-/* Rail button: same baseline as the Flash-Flood / GIS Export buttons. */
+/* Rail button.
+   This used to take "the same baseline as the Flash-Flood / GIS Export buttons", which made
+   the Decision Board the fifteenth identical glass square on the rail and left an operator
+   hunting for it. It is now the one COLOURED control there: solid NDMA blue in every theme,
+   so finding it is a glance and not a search.
+
+   The ink on it is --on-ndma-blue, not white: --ndma-blue is a bright sky blue and
+   white on it lands near 2:1 - under any readable threshold - while this ink is about 9:1.
+   Both are fixed rather than themed on purpose: the background is fixed too, so the pair must
+   not drift apart in day, night or any Theme Studio preset. This is chrome, not a hazard or level colour: the 0-4 ladder is
+   untouched, as it must be. */
 .map-right-rail > .custom-decision-board-btn {
-    background: var(--secondary-bg) !important;
-    backdrop-filter: blur(10px) !important;
-    -webkit-backdrop-filter: blur(10px) !important;
-    color: var(--white) !important;
+    background: var(--ndma-blue) !important;
+    border: 1px solid var(--ndma-blue) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    color: var(--on-ndma-blue) !important;
     cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 2px 10px rgba(70, 178, 255, 0.45) !important;
 }
-.map-right-rail > .custom-decision-board-btn:hover:not(.active-decision-board) { background: var(--primary-bg) !important; }
-[data-theme="night"] .map-right-rail > .custom-decision-board-btn {
-    background: var(--tertiary-bg) !important;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15), 0 1px 2px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+.map-right-rail > .custom-decision-board-btn svg { stroke-width: 2.1; }
+.map-right-rail > .custom-decision-board-btn:hover {
+    filter: brightness(1.12);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 3px 14px rgba(70, 178, 255, 0.6) !important;
 }
-[data-theme="night"] .map-right-rail > .custom-decision-board-btn:hover:not(.active-decision-board) { background: var(--glass-highlight) !important; }
+/* Open: still the same blue, with a ring round it so "where it is" and "whether it is open"
+   are two different signals rather than one doing both jobs. */
 .map-right-rail > .custom-decision-board-btn.active-decision-board {
     background: var(--ndma-blue) !important;
     border-color: var(--ndma-blue) !important;
-    color: var(--white) !important;
+    color: var(--on-ndma-blue) !important;
+    box-shadow: 0 0 0 2.5px var(--text-primary), 0 3px 14px rgba(70, 178, 255, 0.55) !important;
 }
 
 .decision-board {
@@ -34,8 +48,8 @@
     right: 64px;
     bottom: 12px;
     left: auto;
-    width: min(720px, calc(100vw - 96px));
-    height: min(68vh, 620px);
+    width: min(820px, calc(100vw - 96px));
+    height: min(74vh, 700px);
     z-index: 999;
     display: flex;
     flex-direction: column;
@@ -47,12 +61,18 @@
     -webkit-backdrop-filter: blur(15px);
     backdrop-filter: blur(15px);
     box-shadow: var(--shadow-soft);
-    font-size: 12px;
-    line-height: 1.35;
+    font-size: 14px;
+    line-height: 1.42;
 }
 
 .decision-board .db-head {
     display: flex; align-items: center; gap: 8px;
+    /* The head is the one row in the dock that did NOT wrap, and it collided the moment a
+       second no-shrink item (the day badge) joined "Decision Board" in a title box that is
+       flex:1 1 0% with no overflow of its own: both children kept their width, spilled past
+       the box and painted over the Reports buttons. Two rules stop that for good - the row
+       gains a line instead of overlapping, and the title clips rather than spills. */
+    flex-wrap: wrap; row-gap: 5px;
     padding: 6px 9px; border-bottom: 1px solid var(--border-light);
     background: var(--secondary-bg); flex: 0 0 auto;
     /* The whole row is the drag handle; interactive children opt out in JS. */
@@ -60,12 +80,22 @@
 }
 .decision-board.is-dragging .db-head { cursor: grabbing; }
 /* Title and meta on ONE line (they were stacked, costing a whole row). */
-.decision-board .db-title { display: flex; align-items: baseline; gap: 7px; min-width: 0; flex: 1; }
-.decision-board .db-title b { font-size: 12.5px; font-weight: 650; white-space: nowrap; }
+.decision-board .db-title {
+    display: flex; align-items: baseline; gap: 7px; min-width: 0;
+    /* 1 1 300px, not 1 1 0%: below about 300px the title and badge cannot both fit, and a
+       basis of 0 let the box shrink past its own contents instead of pushing the actions
+       onto the next line. overflow:hidden is the backstop - whatever else happens, nothing
+       in here is ever allowed to paint on top of a sibling. */
+    flex: 1 1 300px; overflow: hidden;
+}
+.decision-board .db-title b { font-size: 14.5px; font-weight: 650; white-space: nowrap; }
 .decision-board .db-title span {
-    color: var(--text-muted); font-size: 10.5px;
+    color: var(--text-muted); font-size: 12.5px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
+/* The meta line is the first thing to go: it repeats what the Sources tab says, while the
+   date and the report buttons are what the row exists for. */
+.decision-board[data-db-w="narrow"] .db-title > span:last-child { display: none; }
 
 /* Drag grip — three bars, a pure visual cue (pointer-events:none so the
    header itself catches the gesture).  Same pattern as _weather-report.css. */
@@ -81,7 +111,7 @@
 
 /* Resize grip — bottom-right corner. */
 .decision-board .db-resize {
-    position: absolute; right: 3px; bottom: 3px; width: 22px; height: 22px;
+    position: absolute; right: 3px; bottom: 3px; width: 26px; height: 26px;
     display: grid; place-items: center; cursor: nwse-resize; z-index: 4;
     color: var(--text-muted); opacity: .55; touch-action: none;
     transition: opacity .18s ease, color .18s ease, transform .18s ease;
@@ -90,10 +120,46 @@
 .decision-board.is-resizing .db-resize { opacity: 1; color: var(--ndma-blue); }
 .decision-board.is-dragging, .decision-board.is-resizing { transition: none; }
 .decision-board .db-warnchip { color: var(--ndma-red); font-weight: 600; }
+/* ---------------------------------------------------------------- the day badge
+   Which day is on screen was previously knowable only by reading the "Map:" dropdown
+   or the player's small readout, both of which sit below the fold once a tab scrolls.
+   The badge puts it in the title bar instead, where it is the second thing read after
+   the board's own name and is never scrolled away.
+
+   It carries BOTH clocks on purpose. The window (bold) is what the ranking, the table
+   and every card answer to; the map day (quieter, after the word "map") is only the
+   colouring. Showing one and not the other is how a date gets misread off this board.
+
+   Colours are theme variables throughout, so it inverts with the rest of the dock and
+   does not touch the hazard or level palette, which is fixed. */
+.decision-board .db-title .db-daybadge {
+    display: inline-flex; align-items: baseline; gap: 7px; flex: 0 0 auto;
+    padding: 2px 9px; border-radius: 8px; white-space: nowrap;
+    background: var(--glass-lighter); border: 1px solid var(--border-light);
+    /* .db-title span sets overflow:hidden for the meta line; the badge must not inherit it. */
+    overflow: visible; min-width: auto;
+}
+.decision-board .db-title .db-daybadge b {
+    font-size: 14.5px; font-weight: 750; letter-spacing: .01em;
+    color: var(--text-primary); font-variant-numeric: tabular-nums;
+}
+.decision-board .db-title .db-daybadge .db-mapday {
+    font-size: 12px; font-weight: 600; color: var(--ndma-blue);
+    overflow: visible; text-overflow: clip;
+}
+.decision-board .db-title .db-daybadge .db-mapday i {
+    font-style: normal; font-weight: 500; text-transform: uppercase;
+    letter-spacing: .06em; font-size: 11px; color: var(--text-muted); margin-right: 4px;
+}
+/* No single day selected: the span stays in the DOM for the slider to patch, but it must
+   not leave a gap next to the dates. */
+.decision-board .db-title .db-daybadge .db-mapday:empty { display: none; }
+/* Narrow dock: the window date is the one that must survive. */
+.decision-board[data-db-w="narrow"] .db-daybadge .db-mapday { display: none; }
 .decision-board .db-head-actions { display: flex; gap: 6px; }
 .decision-board .db-head-actions { flex: 0 0 auto; }
 .decision-board .db-head-actions button {
-    width: 22px; height: 22px; border-radius: 6px; cursor: pointer; font-size: 12px; line-height: 1;
+    width: 26px; height: 26px; border-radius: 6px; cursor: pointer; font-size: 14px; line-height: 1;
     background: var(--glass-lighter); color: var(--text-secondary); border: 1px solid var(--border-light);
 }
 .decision-board .db-head-actions button:hover { color: var(--text-primary); }
@@ -102,17 +168,17 @@
 .decision-board .db-controls { padding: 6px 9px; border-bottom: 1px solid var(--border-light); flex: 0 0 auto; }
 .decision-board .db-ctl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .decision-board .db-ctl-row + .db-ctl-row { margin-top: 5px; }
-.decision-board .db-lab { color: var(--text-muted); font-size: 11px; margin-right: 2px; }
+.decision-board .db-lab { color: var(--text-muted); font-size: 13px; margin-right: 2px; }
 .decision-board .db-seg { display: inline-flex; border: 1px solid var(--border-light); border-radius: 7px; overflow: hidden; }
 .decision-board .db-seg button {
-    background: transparent; color: var(--text-secondary); border: 0; padding: 3px 8px; cursor: pointer; font-size: 10.5px;
+    background: transparent; color: var(--text-secondary); border: 0; padding: 3px 8px; cursor: pointer; font-size: 12.5px;
 }
 .decision-board .db-seg button + button { border-left: 1px solid var(--border-light); }
 .decision-board .db-seg button.on { background: color-mix(in srgb, var(--ndma-blue) 22%, transparent); color: var(--text-primary); font-weight: 600; }
 .decision-board select,
 .decision-board input[type="search"] {
     background: var(--tertiary-bg); color: var(--text-primary); border: 1px solid var(--border-light);
-    border-radius: 7px; padding: 3px 6px; font-size: 10.5px;
+    border-radius: 7px; padding: 3px 6px; font-size: 12.5px;
     /* Tells the OS which palette to draw the native popup with.  Set per theme
        on .decision-board itself (see themes.js --db-scheme); dark is the
        NCOP default, so that is the fallback. */
@@ -129,17 +195,17 @@
 .decision-board select:disabled,
 .decision-board input[type="search"]:disabled,
 .decision-board .db-f:disabled { opacity: .42; cursor: not-allowed; border-style: dashed; }
-.decision-board .db-switch { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 10.5px; cursor: pointer; }
+.decision-board .db-switch { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); font-size: 12.5px; cursor: pointer; }
 /* Hazard filter lives behind this button instead of a permanent chip wall:
    nineteen chips wrapped over five rows and ate the compaction. */
 .decision-board .db-f {
     background: var(--glass-lighter); border: 1px solid var(--border-light); color: var(--text-secondary);
-    border-radius: 7px; padding: 3px 8px; font-size: 10.5px; cursor: pointer;
+    border-radius: 7px; padding: 3px 8px; font-size: 12.5px; cursor: pointer;
     display: inline-flex; gap: 5px; align-items: center;
 }
 .decision-board .db-f:hover:not(:disabled) { border-color: var(--ndma-blue); color: var(--text-primary); }
 .decision-board .db-f.on { border-color: var(--ndma-blue); color: var(--text-primary); background: color-mix(in srgb, var(--ndma-blue) 16%, transparent); }
-.decision-board .db-f .cnt { background: var(--ndma-blue); color: var(--white); border-radius: 999px; padding: 0 5px; font-size: 9.5px; font-weight: 700; }
+.decision-board .db-f .cnt { background: var(--ndma-blue); color: var(--white); border-radius: 999px; padding: 0 5px; font-size: 11.5px; font-weight: 700; }
 .decision-board .db-f em { font-style: normal; opacity: .6; }
 /* ------------------------------------------------------------------ day player
    Steps the map through the days of the window (see decision-board.js #player()).
@@ -151,7 +217,7 @@
 .decision-board .db-play {
     background: color-mix(in srgb, var(--ndma-blue) 14%, transparent);
     border: 1px solid var(--border-light); color: var(--text-secondary);
-    border-radius: 7px; padding: 3px 9px; font-size: 10.5px; cursor: pointer; white-space: nowrap;
+    border-radius: 7px; padding: 3px 9px; font-size: 12.5px; cursor: pointer; white-space: nowrap;
 }
 .decision-board .db-play:hover { border-color: var(--ndma-blue); color: var(--text-primary); }
 .decision-board .db-play.on {
@@ -160,14 +226,14 @@
 }
 .decision-board .db-pbtn {
     background: var(--glass-lighter); border: 1px solid var(--border-light); color: var(--text-secondary);
-    border-radius: 6px; min-width: 24px; padding: 3px 5px; font-size: 10px; cursor: pointer; line-height: 1;
+    border-radius: 6px; min-width: 28px; padding: 4px 6px; font-size: 12px; cursor: pointer; line-height: 1;
 }
 .decision-board .db-pbtn:hover:not(:disabled) { border-color: var(--ndma-blue); color: var(--text-primary); }
 .decision-board .db-pbtn:disabled { opacity: .4; cursor: not-allowed; }
 /* The scrubber and its day scale read as one control, so they share a column. */
 .decision-board .db-ptrack { flex: 1 1 170px; min-width: 130px; display: grid; gap: 1px; }
 .decision-board .db-prange {
-    width: 100%; margin: 0; height: 13px; cursor: pointer;
+    width: 100%; margin: 0; height: 15px; cursor: pointer;
     accent-color: var(--ndma-blue); color-scheme: var(--db-scheme, dark);
 }
 .decision-board .db-pticks { display: flex; gap: 2px; }
@@ -180,15 +246,15 @@
     box-shadow: inset 0 0 0 1px var(--border-light);
 }
 .decision-board .db-pseg span {
-    font-size: 8.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: clip;
+    font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: clip;
 }
 .decision-board .db-pseg:hover span { color: var(--text-secondary); }
 .decision-board .db-pseg.on i { height: 6px; box-shadow: inset 0 0 0 1px var(--text-primary); }
 .decision-board .db-pseg.on span { color: var(--text-primary); font-weight: 700; }
 .decision-board .db-pday {
-    font-size: 10.5px; font-weight: 600; color: var(--text-primary); min-width: 62px; text-align: center; white-space: nowrap;
+    font-size: 13.5px; font-weight: 700; color: var(--text-primary); min-width: 84px; text-align: center; white-space: nowrap;
 }
-.decision-board .db-pnote { font-size: 9.5px; color: var(--text-muted); flex: 1 1 100%; }
+.decision-board .db-pnote { font-size: 11.5px; color: var(--text-muted); flex: 1 1 100%; }
 /* Narrow dock: the scale keeps its colours but drops its labels rather than
    squeezing them into one letter each. */
 .decision-board[data-db-w="narrow"] .db-pseg span { display: none; }
@@ -199,12 +265,12 @@
    the first link pushed the second one away from it. */
 .decision-board .db-hzrow .db-clr {
     background: none; border: 0; color: var(--text-muted); padding: 0;
-    font: inherit; font-size: 10px; cursor: pointer; text-decoration: underline; white-space: nowrap;
+    font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; white-space: nowrap;
 }
 .decision-board .db-hzrow .db-clr:hover { color: var(--text-primary); }
 .decision-board .db-hz {
     background: transparent; color: var(--text-muted); border: 1px solid var(--border-light);
-    border-radius: 999px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; transition: .12s;
+    border-radius: 999px; padding: 2px 9px; font-size: 12.5px; cursor: pointer; transition: .12s;
 }
 .decision-board .db-hz:hover:not(:disabled) { color: var(--text-primary); border-color: var(--ndma-blue); }
 /* Disabled while the board is still pulling its sources: a filter must not be
@@ -224,8 +290,8 @@
     display: flex; align-items: center; justify-content: center; gap: 5px; text-align: center;
 }
 .decision-board .db-tile i { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--c); }
-.decision-board .db-tile b { font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.decision-board .db-tile span { color: var(--text-secondary); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.decision-board .db-tile b { font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.decision-board .db-tile span { color: var(--text-secondary); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .decision-board .db-tile--txt { flex: 1.7 1 0; justify-content: flex-start; text-align: left; padding-left: 8px; }
 /* Clamped: unclamped, this one sentence wrapped to five lines when the board
    was dragged narrow and the 26px strip grew to 75px. */
@@ -245,13 +311,13 @@
 .decision-board .db-tabs::-webkit-scrollbar { display: none; }
 .decision-board .db-tabs button {
     background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--text-muted);
-    padding: 5px 9px 4px; cursor: pointer; font-size: 11px; white-space: nowrap;
+    padding: 5px 9px 4px; cursor: pointer; font-size: 13px; white-space: nowrap;
 }
 .decision-board .db-tabs button:hover { color: var(--text-primary); }
 .decision-board .db-tabs button.on { color: var(--text-primary); border-bottom-color: var(--ndma-blue); font-weight: 650; }
 .decision-board .db-tabs .db-pill {
     background: var(--ndma-blue); color: var(--white); border-radius: 999px;
-    padding: 0 5px; font-size: 9px; margin-left: 4px; font-weight: 700;
+    padding: 0 5px; font-size: 11px; margin-left: 4px; font-weight: 700;
 }
 
 /* Two panes: a narrow ranked list to pick from, the district card beside it.
@@ -277,15 +343,15 @@
 .decision-board .db-lrow:hover { background: var(--tertiary-bg); }
 .decision-board .db-lrow.sel { background: color-mix(in srgb, var(--ndma-blue) 16%, transparent); }
 .decision-board .db-lrow.hl { background: var(--tertiary-bg); box-shadow: inset 3px 0 0 var(--ndma-blue); }
-.decision-board .db-lrow > i { align-self: stretch; min-height: 24px; border-radius: 2px; background: var(--c); }
+.decision-board .db-lrow > i { align-self: stretch; min-height: 28px; border-radius: 2px; background: var(--c); }
 .decision-board .db-lrow .db-lmain { min-width: 0; }
-.decision-board .db-lrow .db-lname { font-weight: 600; font-size: 11.5px; display: flex; gap: 5px; align-items: baseline; }
-.decision-board .db-lrow .db-lname em { font-style: normal; color: var(--text-muted); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.decision-board .db-lrow .db-lname { font-weight: 600; font-size: 13.5px; display: flex; gap: 5px; align-items: baseline; }
+.decision-board .db-lrow .db-lname em { font-style: normal; color: var(--text-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 /* Two lines, not one with an ellipsis: clipped at 230px the line lost the
    lead time and the confidence, which are two of the four facts it exists to
    carry. The card has the full text either way. */
 .decision-board .db-lrow .db-lmeta {
-    color: var(--text-secondary); font-size: 10px; margin-top: 1px; line-height: 1.4;
+    color: var(--text-secondary); font-size: 12px; margin-top: 1px; line-height: 1.4;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .decision-board .db-lrow .db-lmeta b { color: var(--text-primary); font-weight: 600; }
@@ -313,7 +379,7 @@
 /* The 7-day matrix stays a table — it IS a matrix — so it scrolls sideways
    inside the dock rather than forcing the dock to be wide enough for it. */
 .decision-board .db-table.db-week { min-width: 460px; }
-.decision-board .db-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.decision-board .db-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 /* Zebra striping earns its keep on a nine-column table: it is what carries the eye across a row
    that is wider than the dock. */
 .decision-board .db-tablewrap .db-table tbody tr:nth-child(even) { background: var(--overlay-bg); }
@@ -329,7 +395,7 @@
     backdrop-filter: blur(10px) saturate(140%);
     -webkit-backdrop-filter: blur(10px) saturate(140%);
     text-align: left; padding: 6px 8px; white-space: nowrap;
-    font-size: 9.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em;
+    font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em;
     border-bottom: 1px solid var(--border-dark);
 }
 .decision-board .db-table th[title] { cursor: help; }
@@ -343,14 +409,14 @@
 .decision-board .db-table tbody tr[data-db-row] { cursor: pointer; }
 .decision-board .db-table tbody tr[data-db-row]:hover { background: var(--tertiary-bg); }
 .decision-board .db-table tbody tr.sel { background: color-mix(in srgb, var(--ndma-blue) 16%, transparent); }
-.decision-board .db-table small { display: block; color: var(--text-muted); font-size: 10.5px; }
+.decision-board .db-table small { display: block; color: var(--text-muted); font-size: 12.5px; }
 .decision-board .db-n { color: var(--text-muted); width: 22px; }
 .decision-board .db-num { white-space: nowrap; }
-.decision-board .db-lvl { display: inline-block; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap; }
-.decision-board .db-lvl.sm { padding: 1px 6px; font-size: 10.5px; }
+.decision-board .db-lvl { display: inline-block; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 13px; white-space: nowrap; }
+.decision-board .db-lvl.sm { padding: 1px 6px; font-size: 12.5px; }
 .decision-board .db-p { color: var(--text-secondary); }
-.decision-board .db-chip { display: inline-block; margin: 1px 2px 1px 0; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; white-space: nowrap; }
-.decision-board .db-conf { font-size: 11px; }
+.decision-board .db-chip { display: inline-block; margin: 1px 2px 1px 0; padding: 1px 6px; border-radius: 999px; font-size: 12.5px; white-space: nowrap; }
+.decision-board .db-conf { font-size: 13px; }
 .decision-board .db-conf.c-high { color: var(--ndma-green); }
 .decision-board .db-conf.c-low { color: var(--text-muted); }
 .decision-board .db-up { color: var(--ndma-red); font-weight: 600; }
@@ -363,27 +429,27 @@
     background: var(--secondary-bg); border: 1px solid var(--border-light);
 }
 .decision-board .db-cardhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
-.decision-board .db-cardhead b { font-size: 12.5px; display: block; }
+.decision-board .db-cardhead b { font-size: 14.5px; display: block; }
 .decision-board .db-cardhead small { color: var(--text-secondary); }
 .decision-board .db-btn {
     background: var(--tertiary-bg); color: var(--text-primary); border: 1px solid var(--border-light);
-    border-radius: 7px; padding: 3px 8px; font-size: 10.5px; cursor: pointer; margin-bottom: 6px;
+    border-radius: 7px; padding: 3px 8px; font-size: 12.5px; cursor: pointer; margin-bottom: 6px;
 }
 .decision-board .db-btn:hover { border-color: var(--ndma-blue); }
 .decision-board .db-hzrow2 { padding: 6px 0; border-top: 1px solid var(--border-light); }
 .decision-board .db-hzhead { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
 .decision-board .db-bar { height: 5px; border-radius: 3px; background: var(--tertiary-bg); margin: 4px 0; overflow: hidden; }
 .decision-board .db-bar i { display: block; height: 100%; }
-.decision-board .db-hzmeta { color: var(--text-secondary); font-size: 10.5px; }
-.decision-board details summary { cursor: pointer; color: var(--text-secondary); font-size: 11px; margin-top: 3px; }
-.decision-board details p { font-size: 11px; color: var(--text-secondary); margin: 4px 0; }
+.decision-board .db-hzmeta { color: var(--text-secondary); font-size: 12.5px; }
+.decision-board details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; margin-top: 3px; }
+.decision-board details p { font-size: 13px; color: var(--text-secondary); margin: 4px 0; }
 .decision-board .db-why { margin-top: 8px; border-top: 1px solid var(--border-light); padding-top: 6px; }
 
 .decision-board .db-inbox { list-style: none; margin: 0; padding: 0; }
 
-.decision-board h4 { margin: 12px 0 6px; font-size: 12.5px; }
+.decision-board h4 { margin: 12px 0 6px; font-size: 14.5px; }
 .decision-board .db-ladder { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-.decision-board .db-ladder span { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+.decision-board .db-ladder span { padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; }
 /* Source state as a CHIP, not as coloured text. Two reasons it is not simply a colour: the
    night theme is the LIGHT one, where #d97706 amber and a bright green both wash out against the
    page; and colour alone is not a state anyone can read at a glance on a wall screen. Each chip
@@ -392,7 +458,7 @@
 .decision-board .db-state {
     display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
     padding: 1px 8px 1px 7px; border-radius: 999px;
-    font-size: 10px; font-weight: 650; color: var(--text-primary);
+    font-size: 12px; font-weight: 650; color: var(--text-primary);
     background: var(--tertiary-bg); border: 1px solid var(--border-dark);
 }
 .decision-board .db-state::before {
@@ -415,24 +481,24 @@
 }
 .decision-board .db-state.st-unavailable { background: var(--error-bg); border-color: var(--border-red); }
 .decision-board .db-state.st-unavailable::before { background: var(--ndma-red); }
-.decision-board .db-note { color: var(--text-secondary); font-size: 11.5px; margin: 4px 0 8px; }
+.decision-board .db-note { color: var(--text-secondary); font-size: 13.5px; margin: 4px 0 8px; }
 /* The Accuracy tab's "worst number here" line: the one figure on a verification table
    an operator must not skim past, so it carries the same red the unavailable state uses. */
 .decision-board .db-note.db-warn { color: var(--ndma-red); }
-.decision-board .db-notes { color: var(--text-secondary); font-size: 11px; padding-left: 18px; }
+.decision-board .db-notes { color: var(--text-secondary); font-size: 13px; padding-left: 18px; }
 /* The empty / error / loading panel. It is the FIRST thing anyone sees when the board opens, so
    it is a framed card rather than text floating in the middle of a blank dock. */
 .decision-board .db-empty {
     padding: 22px 20px; text-align: center; color: var(--text-secondary);
-    font-size: 11.5px; line-height: 1.55;
+    font-size: 13.5px; line-height: 1.55;
 }
 .decision-board .db-empty > h4 {
-    margin: 0 0 6px; font-size: 13px; color: var(--text-primary); letter-spacing: .01em;
+    margin: 0 0 6px; font-size: 15px; color: var(--text-primary); letter-spacing: .01em;
 }
 .decision-board .db-empty > p { margin: 0 auto; max-width: 52ch; }
 /* Inside a table it is a single quiet cell, not a card. */
 .decision-board .db-table .db-empty,
-.decision-board .db-inbox .db-empty { padding: 14px 8px; font-size: 11px; }
+.decision-board .db-inbox .db-empty { padding: 14px 8px; font-size: 13px; }
 .decision-board .db-spin {
     width: 26px; height: 26px; margin: 0 auto 10px; border-radius: 50%;
     border: 3px solid var(--border-light); border-top-color: var(--ndma-blue);
@@ -452,54 +518,64 @@
 
 /* Daily brief export (PDF / Word / CSV) */
 .decision-board .db-head-actions .db-export { display: inline-flex; align-items: center; gap: 3px; margin-right: 4px; }
-.decision-board .db-head-actions .db-export > span { color: var(--text-muted); font-size: 11px; margin-right: 2px; }
-.decision-board .db-head-actions .db-export button { width: auto; padding: 0 8px; font-size: 11px; font-weight: 600; }
+.decision-board .db-head-actions .db-export > span { color: var(--text-muted); font-size: 13px; margin-right: 2px; }
+.decision-board .db-head-actions .db-export button { width: auto; padding: 0 8px; font-size: 13px; font-weight: 600; }
 .decision-board .db-head-actions .db-export button:disabled { opacity: 0.5; cursor: progress; }
 /* The report format. A visible control rather than a modifier key: a duty officer should not have
    to know that Shift means Word, and two of the three formats exist precisely so the document can
    be edited before it is issued. */
 .decision-board .db-head-actions .db-export select {
-  height: 22px; padding: 0 4px; font-size: 11px; font-weight: 600;
+  height: 26px; padding: 0 5px; font-size: 13px; font-weight: 600;
   color: var(--text-primary); background: var(--tertiary-bg);
   border: 1px solid var(--border-light); border-radius: 4px; cursor: pointer;
 }
 .decision-board .db-head-actions .db-export select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* Background lanes (slow sources such as food security): chip marked, card section */
-.decision-board .db-hz.lane small { font-size: 9.5px; opacity: 0.75; margin-left: 2px; }
+.decision-board .db-hz.lane small { font-size: 11.5px; opacity: 0.75; margin-left: 2px; }
 .decision-board .db-bg { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-light); display: grid; gap: 4px; }
-.decision-board .db-bghead { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
+.decision-board .db-bghead { font-size: 13.5px; font-weight: 600; color: var(--text-secondary); }
 .decision-board .db-bghead small { font-weight: 400; color: var(--text-muted); }
-.decision-board .db-hznote { font-size: 11px; color: var(--text-secondary); font-style: italic; margin-top: 2px; }
+.decision-board .db-hznote { font-size: 13px; color: var(--text-secondary); font-style: italic; margin-top: 2px; }
 /* Observed flood history, shown only where a flood level is raised. Themed
    text, but it carries no hazard colour: it is context, not a level. */
-.decision-board .db-hzhist { font-size: 11px; color: var(--text-secondary); margin-top: 4px;
+.decision-board .db-hzhist { font-size: 13px; color: var(--text-secondary); margin-top: 4px;
   padding: 4px 6px; border-left: 2px solid var(--border-dark); background: var(--secondary-bg); border-radius: 3px; }
 .decision-board .db-hzhist b { color: var(--text-primary); }
-.decision-board .db-hzhist small { display: block; margin-top: 2px; opacity: .75; font-size: 10px; }
+.decision-board .db-hzhist small { display: block; margin-top: 2px; opacity: .75; font-size: 12px; }
 .decision-board .db-hzhist-peak { border-left-width: 3px; }
-.decision-board .db-beta { color: var(--text-primary); border: 1px solid var(--border-light); border-radius: 4px; padding: 0 3px; font-size: 10px; }
+.decision-board .db-beta { color: var(--text-primary); border: 1px solid var(--border-light); border-radius: 4px; padding: 0 3px; font-size: 12px; }
 
 /* Row outlined while its district is hovered on the map (and the other way round) */
 .decision-board .db-table tbody tr.hl { background: var(--tertiary-bg); box-shadow: inset 3px 0 0 var(--ndma-blue); }
 
 /* Map legend with counts; level colours are data colours, set inline */
+/* One bottom-left column for every legend the board puts on the map. column-reverse keeps
+   the district legend in the bottom corner it has always had and pushes a susceptibility
+   legend up ABOVE it, which is what the old top:12px was reaching for - except that corner
+   belongs to the operator panel (fixed, z-50), so a legend placed there sat invisible
+   underneath it and a susceptibility layer looked like it had simply failed to load. */
+.db-maplegend-stack {
+    position: absolute; left: 10px; bottom: 34px; z-index: 6;
+    display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 8px;
+    max-height: calc(100% - 70px); overflow: hidden auto; pointer-events: none;
+}
 .db-maplegend {
-    position: absolute; left: 10px; bottom: 34px; z-index: 5; min-width: 150px;
-    padding: 7px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.5;
+    position: static; min-width: 150px; flex: 0 0 auto; max-width: 300px;
+    padding: 7px 10px; border-radius: 8px; font-size: 13.5px; line-height: 1.5;
     background: var(--primary-bg); color: var(--text-primary); border: 1px solid var(--border-dark);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2); pointer-events: none;
 }
-.db-maplegend b { display: block; font-size: 12px; }
-.db-maplegend small { display: block; color: var(--text-muted); font-size: 10.5px; margin-bottom: 3px; }
+.db-maplegend b { display: block; font-size: 14px; }
+.db-maplegend small { display: block; color: var(--text-muted); font-size: 12.5px; margin-bottom: 3px; }
 .db-maplegend div { display: flex; align-items: center; gap: 6px; }
 .db-maplegend i { width: 14px; height: 10px; border-radius: 2px; border: 1px solid var(--border-light); flex: none; }
 .db-maplegend span { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); padding-left: 10px; }
 
 /* District risk profile (MHVRA) in the card; class colours are data colours, set inline */
 .decision-board .db-risk { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-light); }
-.decision-board .db-risk summary { cursor: pointer; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.decision-board .db-rk { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 2.2em; align-items: center; gap: 6px; font-size: 11px; margin: 4px 0; }
+.decision-board .db-risk summary { cursor: pointer; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.decision-board .db-rk { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 2.2em; align-items: center; gap: 6px; font-size: 13px; margin: 4px 0; }
 .decision-board .db-rk b { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* "In the affected area" line under a hazard row: roads, unpaved roads, built-up land,
@@ -515,13 +591,13 @@
   border: 1px solid var(--border-light);
   border-radius: 7px;
   background: var(--glass-lighter, var(--tertiary-bg));
-  font-size: 10.5px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-secondary);
 }
 .decision-board .db-infra > span {
   display: block;
-  text-transform: uppercase; letter-spacing: .05em; font-size: 9px;
+  text-transform: uppercase; letter-spacing: .05em; font-size: 11px;
   color: var(--text-muted); margin-bottom: 2px;
 }
 .decision-board .db-infra b { color: var(--text-primary); font-weight: 650; }
@@ -533,7 +609,7 @@
 .decision-board .db-loading { text-align: left; padding: 18px 16px; }
 .decision-board .db-loading > .db-spin { margin-bottom: 10px; }
 .decision-board .db-loading > p {
-    text-align: center; margin: 0 0 14px; font-size: 12px; color: var(--text-primary); font-weight: 600;
+    text-align: center; margin: 0 0 14px; font-size: 14px; color: var(--text-primary); font-weight: 600;
 }
 /* The checklist is a card of its own, so the wait has a shape instead of being loose rows. */
 .decision-board .db-tasks {
@@ -558,19 +634,19 @@
 @keyframes db-taskbar-sheen { from { background-position: -56px 0; } to { background-position: 56px 0; } }
 .decision-board .db-taskhead {
     display: flex; justify-content: space-between; align-items: baseline;
-    font-size: 10.5px; color: var(--text-muted); margin-bottom: 7px;
+    font-size: 12.5px; color: var(--text-muted); margin-bottom: 7px;
     text-transform: uppercase; letter-spacing: .04em;
 }
 .decision-board .db-taskhead b {
-    color: var(--text-primary); font-size: 12px; text-transform: none; letter-spacing: 0;
+    color: var(--text-primary); font-size: 14px; text-transform: none; letter-spacing: 0;
 }
-.decision-board .db-tasktable { font-size: 11.5px; }
+.decision-board .db-tasktable { font-size: 13.5px; }
 .decision-board .db-tasktable td { padding: 5px 6px; vertical-align: top; border-bottom: 1px solid var(--border-dark); }
 .decision-board .db-tasktable tr:last-child td { border-bottom: 0; }
 .decision-board .db-tasktable .tk-box { width: 22px; text-align: center; }
 .decision-board .db-tasktable .tk-time { width: 62px; text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.decision-board .db-tasktable .tk-label small { display: block; color: var(--text-secondary); font-size: 10.5px; line-height: 1.4; }
-.decision-board .tk-mark { font-size: 13px; line-height: 1; display: inline-block; }
+.decision-board .db-tasktable .tk-label small { display: block; color: var(--text-secondary); font-size: 12.5px; line-height: 1.4; }
+.decision-board .tk-mark { font-size: 15px; line-height: 1; display: inline-block; }
 .decision-board .tk-wait { opacity: .55; }
 .decision-board .tk-wait .tk-mark { color: var(--text-secondary); }
 .decision-board .tk-run .tk-mark { color: var(--ndma-blue); animation: db-spin 1.6s linear infinite; }
@@ -587,7 +663,7 @@
 .decision-board .db-refreshing { display: none; }
 .decision-board .db-refreshing.on {
     display: inline-flex; align-items: center; gap: 6px; margin-right: 8px;
-    font-size: 11px; color: var(--text-secondary);
+    font-size: 13px; color: var(--text-secondary);
 }
 .decision-board .db-refreshing b { color: var(--text-primary); font-weight: 600; }
 .decision-board .db-spin--sm { width: 12px; height: 12px; margin: 0; border-width: 2px; }
@@ -608,11 +684,11 @@
 .decision-board .db-lit-stats span {
     display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 9px;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark); border-radius: 999px;
-    font-size: 10.5px; color: var(--text-secondary); white-space: nowrap;
+    font-size: 12.5px; color: var(--text-secondary); white-space: nowrap;
 }
-.decision-board .db-lit-stats b { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+.decision-board .db-lit-stats b { font-size: 16px; font-weight: 700; color: var(--text-primary); }
 .decision-board .db-lit-head > p {
-    margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--text-secondary);
+    margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--text-secondary);
 }
 .decision-board .db-lit-head em { font-style: normal; font-weight: 650; color: var(--text-primary); }
 
@@ -631,19 +707,19 @@
     border-radius: 999px; background: var(--ndma-blue);
 }
 .decision-board .db-lit-gh > h4 {
-    margin: 0; font-size: 12.5px; letter-spacing: .01em; color: var(--text-primary);
+    margin: 0; font-size: 14.5px; letter-spacing: .01em; color: var(--text-primary);
 }
 /* h4 elsewhere in the board carries its own top margin; inside a group header that would push
    the title off the accent mark. */
 .decision-board .db-lit-gh > h4:first-child { margin-top: 0; }
 .decision-board .db-lit-count {
-    margin-left: auto; font-size: 9.5px; letter-spacing: .04em; text-transform: uppercase;
+    margin-left: auto; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase;
     color: var(--text-muted); white-space: nowrap;
     padding: 1px 8px; border-radius: 999px;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark);
 }
 .decision-board .db-lit-gnote {
-    margin: -3px 0 8px; font-size: 11px; line-height: 1.5; color: var(--text-muted); font-style: italic;
+    margin: -3px 0 8px; font-size: 13px; line-height: 1.5; color: var(--text-muted); font-style: italic;
 }
 
 .decision-board .db-lit {
@@ -661,11 +737,11 @@
     font: 600 9.5px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
     color: var(--text-muted); padding-top: 2px;
 }
-.decision-board .db-lit h5 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--text-primary); }
+.decision-board .db-lit h5 { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--text-primary); }
 /* Several refresh notes are a sentence, not a word - nowrap sent the longest of them straight
    out of the card's right edge. The pill wraps instead, and keeps its own line. */
 .decision-board .db-lit-tag {
-    margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 9.5px;
+    margin-left: auto; padding: 1px 7px; border-radius: 999px; font-size: 11.5px;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark); color: var(--text-muted);
     white-space: normal; max-width: 100%; line-height: 1.45; text-align: right;
 }
@@ -677,11 +753,11 @@
 }
 .decision-board .db-lit dl {
     display: grid; grid-template-columns: minmax(96px, 168px) 1fr; gap: 4px 12px; margin: 0;
-    font-size: 11.5px; line-height: 1.5;
+    font-size: 13.5px; line-height: 1.5;
 }
 .decision-board .db-lit dt {
     color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em;
-    font-size: 9.5px; padding-top: 2px;
+    font-size: 11.5px; padding-top: 2px;
 }
 .decision-board .db-lit dd { margin: 0; color: var(--text-primary); }
 /* What it cannot tell you. This is the whole point of the tab, so it is given its own block
@@ -691,13 +767,13 @@
     background: var(--error-bg); border: 1px solid var(--border-red);
 }
 .decision-board .db-lit-lim > span {
-    display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em;
+    display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em;
     color: var(--ndma-red); font-weight: 650; margin-bottom: 2px;
 }
-.decision-board .db-lit-lim > p { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
+.decision-board .db-lit-lim > p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
 .decision-board .db-lit-src { margin-top: 7px; }
 .decision-board .db-lit-src > summary {
-    cursor: pointer; font-size: 10px; letter-spacing: .03em; color: var(--text-muted);
+    cursor: pointer; font-size: 12px; letter-spacing: .03em; color: var(--text-muted);
     list-style: none; display: inline-flex; align-items: center; gap: 4px;
     padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border-dark);
     background: var(--tertiary-bg);
@@ -706,8 +782,8 @@
 .decision-board .db-lit-src > summary::before { content: "\25B8"; transition: transform .15s ease; }
 .decision-board .db-lit-src[open] > summary::before { transform: rotate(90deg); }
 .decision-board .db-lit-src > summary:hover { color: var(--text-primary); border-color: var(--border-light); }
-.decision-board .db-lit-nosrc { margin: 7px 0 0; font-size: 10px; color: var(--text-muted); font-style: italic; }
-.decision-board .db-cites { margin: 6px 0 0; padding-left: 20px; font-size: 10.5px; line-height: 1.55; color: var(--text-secondary); }
+.decision-board .db-lit-nosrc { margin: 7px 0 0; font-size: 12px; color: var(--text-muted); font-style: italic; }
+.decision-board .db-cites { margin: 6px 0 0; padding-left: 20px; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
 .decision-board .db-cites li { margin: 2px 0; }
 @media (max-width: 760px) { .decision-board .db-lit dl { grid-template-columns: 1fr; gap: 0 0; }
     .decision-board .db-lit dt { margin-top: 6px; }
@@ -728,9 +804,9 @@
     border-radius: 9px; padding: 9px 11px; margin: 0 0 10px;
 }
 .decision-board .db-acc-test .db-lit-h { margin-bottom: 5px; }
-.decision-board .db-acc-test h5 { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--text-primary); }
+.decision-board .db-acc-test h5 { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--text-primary); }
 .decision-board .db-acc-sample {
-    margin: 0 0 8px; font-size: 10.5px; line-height: 1.5; color: var(--text-muted);
+    margin: 0 0 8px; font-size: 12.5px; line-height: 1.5; color: var(--text-muted);
 }
 
 /* The headline numbers at the shortest lead, so the card can be read without the table. The
@@ -745,11 +821,11 @@
     background: var(--tertiary-bg); border: 1px solid var(--border-dark);
 }
 .decision-board .db-acc-kpi b {
-    display: block; font-size: 15px; font-weight: 700; line-height: 1.15; color: var(--text-primary);
+    display: block; font-size: 17px; font-weight: 700; line-height: 1.15; color: var(--text-primary);
     font-variant-numeric: tabular-nums;
 }
 .decision-board .db-acc-kpi span {
-    display: block; margin-top: 1px; font-size: 9px; letter-spacing: .03em;
+    display: block; margin-top: 1px; font-size: 11px; letter-spacing: .03em;
     text-transform: uppercase; color: var(--text-muted);
 }
 .decision-board .db-acc-kpi > div.base { border-color: var(--border-blue); background: var(--info-bg); }
@@ -767,10 +843,10 @@
     background: var(--success-bg); border: 1px solid var(--border-green);
 }
 .decision-board .db-acc-says > span {
-    display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em;
+    display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em;
     color: var(--text-primary); font-weight: 650; margin-bottom: 2px;
 }
-.decision-board .db-acc-says > p { margin: 0; font-size: 11px; line-height: 1.5; color: var(--text-secondary); }
+.decision-board .db-acc-says > p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
 
 /* Eighteen lanes as cards rather than table rows: in a 720px dock a five-column table of prose
    wraps into an unreadable grid, and the status is what is being looked up. The left edge is
@@ -792,17 +868,17 @@
     display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 6px;
 }
 .decision-board .db-acc-lane h6 {
-    margin: 0; font-size: 12px; font-weight: 650; color: var(--text-primary);
+    margin: 0; font-size: 14px; font-weight: 650; color: var(--text-primary);
 }
 .decision-board .db-acc-lane > header .db-state { margin-left: auto; }
 .decision-board .db-acc-lane dl { display: grid; grid-template-columns: 1fr; gap: 0; margin: 0; }
 .decision-board .db-acc-lane dt {
-    font-size: 9px; text-transform: uppercase; letter-spacing: .04em;
+    font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
     color: var(--text-muted); margin-top: 5px;
 }
 .decision-board .db-acc-lane dt:first-child { margin-top: 0; }
 .decision-board .db-acc-lane dd {
-    margin: 1px 0 0; font-size: 11px; line-height: 1.5; color: var(--text-primary);
+    margin: 1px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-primary);
 }
 
 /* The gap. Neutral rather than alarming - a lane nobody has scored is not a lane that is
@@ -812,11 +888,11 @@
     background: var(--tertiary-bg); border: 1px dashed var(--border-dark);
 }
 .decision-board .db-acc-gap > span {
-    display: block; font-size: 9px; text-transform: uppercase; letter-spacing: .04em;
+    display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
     color: var(--text-muted); font-weight: 650; margin-bottom: 2px;
 }
-.decision-board .db-acc-gap > p { margin: 0; font-size: 10.5px; line-height: 1.5; color: var(--text-secondary); }
-.decision-board .db-acc-gap ul { margin: 0; padding-left: 16px; font-size: 10.5px; line-height: 1.55; color: var(--text-secondary); }
+.decision-board .db-acc-gap > p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-secondary); }
+.decision-board .db-acc-gap ul { margin: 0; padding-left: 16px; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
 .decision-board .db-acc-gap li { margin: 2px 0; }
 
 /* The two warnings about what "accurate" means here, side by side so neither is read without
@@ -829,10 +905,10 @@
     background: var(--secondary-bg); border: 1px solid var(--border-dark);
 }
 .decision-board .db-acc-read span {
-    display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em;
+    display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em;
     color: var(--text-primary); font-weight: 650; margin-bottom: 3px;
 }
-.decision-board .db-acc-read p { margin: 0; font-size: 11px; line-height: 1.55; color: var(--text-secondary); }
+.decision-board .db-acc-read p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-secondary); }
 
 @media (max-width: 760px) {
     .decision-board .db-acc-lanes { grid-template-columns: 1fr; }
@@ -861,7 +937,7 @@
 .decision-board .db-ib-kind,
 .decision-board .db-ib-mag,
 .decision-board .db-ib-home {
-    padding: 1px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 650;
+    padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark); color: var(--text-secondary);
     white-space: nowrap;
 }
@@ -869,28 +945,28 @@
 /* At home is the one thing a Pakistani duty room scans for, so it is the one tinted chip. */
 .decision-board .db-ib-home { background: var(--info-bg); border-color: var(--border-blue); color: var(--text-primary); }
 .decision-board .db-ib-when {
-    margin-left: auto; font-size: 10px; color: var(--text-muted); white-space: nowrap;
+    margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap;
 }
 .decision-board .db-ib-title {
-    margin: 0; font-size: 12px; line-height: 1.45; font-weight: 600; color: var(--text-primary);
+    margin: 0; font-size: 14px; line-height: 1.45; font-weight: 600; color: var(--text-primary);
 }
 .decision-board .db-ib-where {
-    margin: 2px 0 0; font-size: 10.5px; line-height: 1.45; color: var(--text-secondary);
+    margin: 2px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text-secondary);
 }
 .decision-board .db-ib > footer {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px;
 }
 .decision-board .db-ib-srcs { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .decision-board .db-ib-src {
-    padding: 1px 6px; border-radius: 4px; font-size: 9.5px; white-space: nowrap;
+    padding: 1px 6px; border-radius: 4px; font-size: 11.5px; white-space: nowrap;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark); color: var(--text-muted);
 }
 /* The agency that speaks for the event, as opposed to the ones that corroborate it. */
 .decision-board .db-ib-src.of-record { color: var(--text-primary); font-weight: 650; border-color: var(--border-light); }
 .decision-board .db-ib-srcs em {
-    font-style: normal; font-size: 9.5px; color: var(--text-muted); letter-spacing: .02em;
+    font-style: normal; font-size: 11.5px; color: var(--text-muted); letter-spacing: .02em;
 }
-.decision-board .db-ib > footer a { margin-left: auto; color: var(--ndma-blue); font-size: 10.5px; }
+.decision-board .db-ib > footer a { margin-left: auto; color: var(--ndma-blue); font-size: 12.5px; }
 .decision-board .db-ib-bar {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 7px;
 }
@@ -912,10 +988,10 @@
     display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px;
 }
 .decision-board .db-meth h5 {
-    margin: 0; font-size: 12px; font-weight: 650; color: var(--text-primary);
+    margin: 0; font-size: 14px; font-weight: 650; color: var(--text-primary);
 }
 .decision-board .db-meth > p {
-    margin: 0; font-size: 11px; line-height: 1.55; color: var(--text-secondary);
+    margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-secondary);
 }
 
 /* ---------------------------------------------------------------- tehsil drill-down
@@ -925,7 +1001,7 @@
    same per-pixel exposure the district figures use. */
 .decision-board .db-teh { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border-light); }
 .decision-board .db-teh > summary {
-    cursor: pointer; font-size: 11px; font-weight: 600; color: var(--text-secondary);
+    cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-secondary);
     list-style: none; display: flex; align-items: center; gap: 6px; margin-top: 0;
 }
 .decision-board .db-teh > summary::-webkit-details-marker { display: none; }
@@ -935,9 +1011,9 @@
 .decision-board .db-tlist li {
     padding: 4px 6px; border-radius: 6px; background: var(--glass-lighter, var(--tertiary-bg));
 }
-.decision-board .db-tname { font-size: 11px; font-weight: 600; }
-.decision-board .db-tname em { font-style: normal; font-weight: 400; font-size: 9.5px; color: var(--text-muted); }
-.decision-board .db-tmeta { font-size: 10px; color: var(--text-secondary); line-height: 1.5; }
+.decision-board .db-tname { font-size: 13px; font-weight: 600; }
+.decision-board .db-tname em { font-style: normal; font-weight: 400; font-size: 11.5px; color: var(--text-muted); }
+.decision-board .db-tmeta { font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
 .decision-board .db-tmeta b { color: var(--text-primary); font-weight: 650; }
 
 /* ---------------------------------------------------------------- nothing picked yet
@@ -945,8 +1021,8 @@
    replaces the ranking rather than showing 163 districts at Normal — which would read
    as "assessed and found normal" instead of "not assessed". */
 .decision-board .db-pick { padding: 14px 4px; max-width: 560px; }
-.decision-board .db-pick h4 { margin: 0 0 6px; font-size: 13px; }
-.decision-board .db-pick p { margin: 0 0 9px; color: var(--text-secondary); font-size: 11.5px; line-height: 1.55; }
+.decision-board .db-pick h4 { margin: 0 0 6px; font-size: 15px; }
+.decision-board .db-pick p { margin: 0 0 9px; color: var(--text-secondary); font-size: 13.5px; line-height: 1.55; }
 .decision-board .db-pick p b { color: var(--text-primary); }
 .decision-board .db-pick .db-btn { margin: 0; }
 /* clear / select-all sit together at the end of the chip wall */
@@ -960,9 +1036,9 @@
    rather than just being greyed. Per hazard, not per board — PMD warnings and
    food insecurity do not come from ECMWF. */
 .decision-board .db-hz.waiting { opacity: .45; border-style: dashed; cursor: not-allowed; }
-.decision-board .db-hz.waiting small { font-size: 9px; opacity: .8; margin-left: 3px; font-style: italic; }
+.decision-board .db-hz.waiting small { font-size: 11px; opacity: .8; margin-left: 3px; font-style: italic; }
 .decision-board .db-hz.waiting.on { opacity: .7; }
-.decision-board .db-hzrow .db-hzwait { color: var(--text-muted); font-size: 10px; font-style: italic; }
+.decision-board .db-hzrow .db-hzwait { color: var(--text-muted); font-size: 12px; font-style: italic; }
 
 /* ------------------------------------------------------------------ weekly outlook (Outlook tab)
    Theme rule: every surface, border and text colour here is an NCOP theme variable, so the tab
@@ -985,7 +1061,7 @@
     border-radius: 6px;
     padding: 4px 10px;
     font: inherit;
-    font-size: 11px;
+    font-size: 13px;
     cursor: pointer;
     min-width: 108px;
 }
@@ -993,7 +1069,7 @@
 .decision-board .db-ol-bar button:hover { background: var(--glass-lighter); }
 
 .decision-board .db-ol-issued {
-    font-size: 10.5px;
+    font-size: 12.5px;
     color: var(--text-muted);
     margin-left: auto;
 }
@@ -1016,7 +1092,7 @@
 
 .decision-board .db-ol-day h4 {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 14.5px;
     font-weight: 600;
     color: var(--text-primary);
 }
@@ -1024,7 +1100,7 @@
 /* The day chip carries the day's worst level colour (unthemed, from the board). With nothing
    above Normal it falls back to the theme's own muted surface instead. */
 .decision-board .db-ol-when {
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: .02em;
     text-transform: uppercase;
@@ -1038,14 +1114,14 @@
 /* The day in one paragraph, PMD's cadence. Reads before anything else on the day. */
 .decision-board .db-ol-summary {
     margin: 0 0 5px;
-    font-size: 12.5px;
+    font-size: 14.5px;
     line-height: 1.55;
     color: var(--text-primary);
 }
 
 .decision-board .db-ol-lede {
     margin: 0 0 8px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     line-height: 1.45;
     color: var(--text-secondary);
 }
@@ -1062,7 +1138,7 @@
 
 .decision-board .db-ol-rec h5 {
     margin: 0 0 5px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     font-weight: 500;
     line-height: 1.5;
     color: var(--text-secondary);
@@ -1076,7 +1152,7 @@
 /* The impact sentence: the largest, highest-contrast text in the record, on purpose. */
 .decision-board .db-ol-impact {
     margin: 0 0 6px;
-    font-size: 13px;
+    font-size: 15px;
     line-height: 1.5;
     color: var(--text-primary);
 }
@@ -1091,7 +1167,7 @@
 }
 
 .decision-board .db-ol-facts li {
-    font-size: 10.5px;
+    font-size: 12.5px;
     color: var(--text-secondary);
     background: var(--tertiary-bg);
     border: 1px solid var(--border-light);
@@ -1105,7 +1181,7 @@
 .decision-board .db-ol-eg,
 .decision-board .db-ol-scoped {
     margin: 0 0 6px;
-    font-size: 10.5px;
+    font-size: 12.5px;
     color: var(--text-muted);
 }
 
@@ -1119,7 +1195,7 @@
 }
 
 .decision-board .db-ol-sit li {
-    font-size: 11px;
+    font-size: 13px;
     line-height: 1.45;
     color: var(--text-secondary);
     margin-bottom: 2px;
@@ -1129,7 +1205,7 @@
 
 .decision-board .db-ol-act {
     margin: 0 0 5px;
-    font-size: 11.5px;
+    font-size: 13.5px;
     line-height: 1.5;
     color: var(--text-primary);
     background: var(--glass-lighter);
@@ -1140,7 +1216,7 @@
 
 .decision-board .db-ol-act b {
     display: block;
-    font-size: 9.5px;
+    font-size: 11.5px;
     letter-spacing: .06em;
     text-transform: uppercase;
     color: var(--text-muted);
@@ -1149,14 +1225,14 @@
 
 .decision-board .db-ol-chain {
     margin: 0 0 4px;
-    font-size: 11px;
+    font-size: 13px;
     line-height: 1.45;
     color: var(--text-secondary);
     font-style: italic;
 }
 
 .decision-board .db-ol-rec footer {
-    font-size: 10px;
+    font-size: 12px;
     color: var(--text-muted);
     border-top: 1px solid var(--border-light);
     padding-top: 4px;
@@ -1166,14 +1242,14 @@
 
 .decision-board .db-ol-more summary {
     cursor: pointer;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text-secondary);
     padding: 4px 0;
 }
 
 .decision-board .db-ol-more h5 {
     margin: 10px 0 4px;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text-primary);
 }
 
@@ -1183,7 +1259,7 @@
 }
 
 .decision-board .db-ol-notes li {
-    font-size: 10.5px;
+    font-size: 12.5px;
     line-height: 1.5;
     color: var(--text-secondary);
     margin-bottom: 3px;
@@ -1192,13 +1268,13 @@
 .decision-board .db-ol-gap { margin-bottom: 7px; }
 
 .decision-board .db-ol-gap > b {
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text-primary);
 }
 
 .decision-board .db-ol-gaptxt {
     margin: 2px 0 0;
-    font-size: 10.5px;
+    font-size: 12.5px;
     line-height: 1.5;
     color: var(--text-muted);
 }
@@ -1206,11 +1282,11 @@
 /* Dragged narrow, the fact chips and the day header stack instead of overflowing. */
 .decision-board[data-db-w="narrow"] .db-ol-day > header { flex-wrap: wrap; }
 .decision-board[data-db-w="narrow"] .db-ol-facts li { white-space: normal; }
-.decision-board[data-db-w="narrow"] .db-ol-impact { font-size: 12px; }
+.decision-board[data-db-w="narrow"] .db-ol-impact { font-size: 14px; }
 .decision-board[data-db-w="narrow"] .db-ol-bar button { min-width: 0; }
 
 /* Dragged wide there is room to give the impact sentence another half-point. */
-.decision-board[data-db-w="wide"] .db-ol-impact { font-size: 13.5px; }
+.decision-board[data-db-w="wide"] .db-ol-impact { font-size: 15.5px; }
 
 /* ------------------------------------------------------------------ charts
    The day-by-day forecast behind a hazard chip.  The SVG carries no colours of
@@ -1226,11 +1302,11 @@
     align-items: baseline;
     gap: 6px;
     margin-bottom: 3px;
-    font-size: 11px;
+    font-size: 13px;
 }
 
-.decision-board .db-charthead b { font-size: 11.5px; color: var(--text-primary); }
-.decision-board .db-charthead > span:first-of-type { color: var(--text-muted); font-size: 10px; }
+.decision-board .db-charthead b { font-size: 13.5px; color: var(--text-primary); }
+.decision-board .db-charthead > span:first-of-type { color: var(--text-muted); font-size: 12px; }
 .decision-board .db-charthead .db-lvl { margin-left: auto; }
 
 .decision-board .db-chart svg {
@@ -1243,7 +1319,7 @@
 .decision-board .db-chartdays {
     display: flex;
     margin-top: 1px;
-    font-size: 9.5px;
+    font-size: 11.5px;
     color: var(--text-muted);
 }
 
@@ -1251,7 +1327,7 @@
 
 .decision-board .db-chartnote {
     margin-top: 3px;
-    font-size: 10px;
+    font-size: 12px;
     line-height: 1.45;
     color: var(--text-muted);
 }
@@ -1262,7 +1338,7 @@
 
 .decision-board .db-charts > summary {
     cursor: pointer;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--text-secondary);
     padding: 3px 0;
@@ -1279,7 +1355,7 @@
 .decision-board .db-table.db-week2 td.db-wkc {
     text-align: center;
     font-weight: 700;
-    font-size: 11px;
+    font-size: 13px;
     cursor: default;
 }
 
@@ -1297,7 +1373,7 @@
 .decision-board .db-dsearch input[type="search"] {
     width: 100%;
     padding: 5px 8px;
-    font-size: 11.5px;
+    font-size: 13.5px;
 }
 
 .decision-board .db-dhits {
@@ -1314,7 +1390,7 @@
     border-radius: 7px;
     padding: 2px 8px;
     font: inherit;
-    font-size: 10.5px;
+    font-size: 12.5px;
     cursor: pointer;
     white-space: nowrap;
 }
@@ -1328,11 +1404,11 @@
     font-weight: 600;
 }
 
-.decision-board .db-dhits .db-clr small { color: var(--text-muted); font-size: 9.5px; margin-left: 2px; }
+.decision-board .db-dhits .db-clr small { color: var(--text-muted); font-size: 11.5px; margin-left: 2px; }
 
 /* Dragged narrow the charts lose their day numbers before they lose their bars. */
 .decision-board[data-db-w="narrow"] .db-chart svg { height: 60px; }
-.decision-board[data-db-w="narrow"] .db-chartdays { font-size: 8.5px; }
+.decision-board[data-db-w="narrow"] .db-chartdays { font-size: 11px; }
 .decision-board[data-db-w="wide"] .db-chart svg { height: 86px; }
 
 /* --------------------------------------------- the second models on a forecast chart
@@ -1344,7 +1420,7 @@
     align-items: center;
     gap: 4px;
     margin-left: 6px;
-    font-size: 9.5px;
+    font-size: 11.5px;
     color: var(--text-muted);
     white-space: nowrap;
 }
@@ -1379,7 +1455,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 9.5px;
+    font-size: 11.5px;
     color: var(--text-secondary);
     cursor: help;
 }
@@ -1397,16 +1473,16 @@
     display: flex;
     align-items: baseline;
     gap: 6px;
-    font-size: 10.5px;
+    font-size: 12.5px;
     margin-bottom: 2px;
 }
 
-.decision-board .db-mghead b { font-size: 11px; color: var(--text-primary); }
-.decision-board .db-mghead > span:first-of-type { color: var(--text-muted); font-size: 9.5px; }
+.decision-board .db-mghead b { font-size: 13px; color: var(--text-primary); }
+.decision-board .db-mghead > span:first-of-type { color: var(--text-muted); font-size: 11.5px; }
 
 .decision-board .db-mgspread {
     margin-left: auto;
-    font-size: 9.5px;
+    font-size: 11.5px;
     color: var(--text-muted);
     cursor: help;
 }
@@ -1427,7 +1503,7 @@
 
 .decision-board .db-mgaxis {
     display: flex;
-    font-size: 9px;
+    font-size: 11px;
     color: var(--text-muted);
     border-top: 1px solid var(--border-light);
     padding-top: 2px;
@@ -1513,7 +1589,7 @@
     opacity: .7;
 }
 
-.decision-board .db-mgkey.sm { font-size: 9px; margin-left: 6px; }
+.decision-board .db-mgkey.sm { font-size: 11px; margin-left: 6px; }
 
 .decision-board .db-mgkey i.line {
     width: 10px;
@@ -1532,7 +1608,7 @@
 
 .decision-board .db-mgdetails > summary {
     cursor: pointer;
-    font-size: 10.5px;
+    font-size: 12.5px;
     color: var(--text-secondary);
     padding: 2px 0;
 }
@@ -1545,16 +1621,16 @@
     display: flex;
     align-items: baseline;
     gap: 6px;
-    font-size: 10px;
+    font-size: 12px;
     margin-bottom: 1px;
 }
 
-.decision-board .db-mgdethead b { font-size: 10.5px; color: var(--text-primary); }
-.decision-board .db-mgdethead > span { color: var(--text-muted); font-size: 9px; }
+.decision-board .db-mgdethead b { font-size: 12.5px; color: var(--text-primary); }
+.decision-board .db-mgdethead > span { color: var(--text-muted); font-size: 11px; }
 .decision-board .db-mgdethead em {
     margin-left: auto;
     font-style: normal;
-    font-size: 9px;
+    font-size: 11px;
     color: var(--text-muted);
 }
 
@@ -1595,18 +1671,18 @@
 .decision-board .db-mgdirs i {
     display: block;
     font-style: normal;
-    font-size: 14px;
+    font-size: 16px;
     line-height: 1.05;
     color: var(--ndma-blue);
 }
 
 .decision-board .db-mgdirs em {
     font-style: normal;
-    font-size: 8px;
+    font-size: 11px;
     color: var(--text-muted);
 }
 
-.decision-board[data-db-w="narrow"] .db-mgdirs em { font-size: 7px; }
+.decision-board[data-db-w="narrow"] .db-mgdirs em { font-size: 11px; }
 .decision-board[data-db-w="narrow"] .db-mgdet svg { height: 40px; }
 .decision-board[data-db-w="wide"] .db-mgdet svg { height: 54px; }
 
@@ -1616,48 +1692,59 @@
    server's own palette and are never themed. */
 .decision-board .db-sus { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border-light); }
 .decision-board .db-sushead { display: flex; flex-direction: column; gap: 1px; margin-bottom: 5px; }
-.decision-board .db-sushead b { font-size: 12px; }
-.decision-board .db-sushead small { color: var(--text-muted); font-size: 10.5px; }
+.decision-board .db-sushead b { font-size: 14px; }
+.decision-board .db-sushead small { color: var(--text-muted); font-size: 12.5px; }
 .decision-board .db-susacts { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
 .decision-board .db-susrow {
     display: flex; align-items: baseline; gap: 8px;
-    font-size: 11.5px; padding: 2px 0;
+    font-size: 13.5px; padding: 2px 0;
     border-bottom: 1px dotted var(--border-light);
 }
 .decision-board .db-susrow > span { color: var(--text-secondary); }
 .decision-board .db-susrow > b { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .decision-board .db-susrow small { color: var(--text-muted); font-weight: 400; }
 .decision-board .db-suslegend { margin: 6px 0 4px; display: grid; gap: 2px; }
-.decision-board .db-suslegend div { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.decision-board .db-suslegend div { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .decision-board .db-suslegend i { width: 14px; height: 4px; border-radius: 2px; flex: none; }
 .decision-board .db-suslegend span { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .decision-board .db-susav { margin: 6px 0 2px; }
-.decision-board .db-susav > b { font-size: 11.5px; display: block; margin-bottom: 2px; }
+.decision-board .db-susav > b { font-size: 13.5px; display: block; margin-bottom: 2px; }
 .decision-board .db-suspick {
-    margin: 6px 0 2px; padding: 5px 7px; font-size: 11.5px; line-height: 1.5;
+    margin: 6px 0 2px; padding: 5px 7px; font-size: 13.5px; line-height: 1.5;
     background: var(--tertiary-bg);
     border-left: 3px solid var(--ndma-blue); border-radius: 0 4px 4px 0;
 }
 .decision-board .db-susm { margin-top: 4px; }
-.decision-board .db-susm > summary { cursor: pointer; font-size: 11px; color: var(--ndma-blue); }
-.decision-board .db-susm p { font-size: 11px; color: var(--text-secondary); margin: 4px 0; }
-.decision-board .db-suscite { font-size: 10.5px; color: var(--text-muted); padding-left: 16px; margin: 4px 0 0; }
+.decision-board .db-susm > summary { cursor: pointer; font-size: 13px; color: var(--ndma-blue); }
+.decision-board .db-susm p { font-size: 13px; color: var(--text-secondary); margin: 4px 0; }
+.decision-board .db-suscite { font-size: 12.5px; color: var(--text-muted); padding-left: 16px; margin: 4px 0 0; }
 .decision-board .db-suscite li { margin-bottom: 2px; word-break: break-word; }
-/* The road legend sits above the board's district legend, which keeps its own corner. */
-.db-maplegend.db-suslegmap { bottom: auto; top: 12px; }
+/* The susceptibility legend sits above the district legend: .db-maplegend-stack does that
+   with column-reverse, so this no longer needs - and must not have - a corner of its own. */
 .db-maplegend.db-suslegmap i { height: 4px; border-radius: 2px; }
 
 /* One susceptibility section per picked hazard, and the exposure table inside it.
    Theme variables only; the class swatches are hazard data colours set inline from the
    server's own palette and are never themed. */
+/* A susceptibility toggle with nothing to draw in this district: still clickable, because the
+   reason belongs in its tooltip, but visibly not a live layer. */
+.decision-board .db-f.db-f-empty { opacity: .6; border-style: dashed; }
+.decision-board .db-f.db-f-empty small { font-size: 11px; opacity: .8; margin-left: 3px; font-style: italic; }
+/* PMD type row: the same chips as the hazard row, one step quieter, because these narrow a
+   lane rather than choosing one. The count is district-days in force. */
+.decision-board .db-pmdrow { margin-top: 5px; }
+.decision-board .db-hz.db-pmdel { text-transform: capitalize; }
+.decision-board .db-hz.db-pmdel small {
+    font-size: 11px; opacity: .75; margin-left: 4px; font-variant-numeric: tabular-nums;
+}
 .decision-board .db-sushz {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     margin: 8px 0 4px; padding-top: 6px; border-top: 1px dotted var(--border-light);
 }
 .decision-board .db-sushz:first-of-type { border-top: none; padding-top: 0; }
-.decision-board .db-sushzname { font-size: 11.5px; font-weight: 600; }
+.decision-board .db-sushzname { font-size: 13.5px; font-weight: 600; }
 .decision-board .db-sushz .db-susacts { margin: 0; }
-.decision-board .db-sustab { width: 100%; border-collapse: collapse; font-size: 11px; margin: 4px 0 2px; }
+.decision-board .db-sustab { width: 100%; border-collapse: collapse; font-size: 13px; margin: 4px 0 2px; }
 .decision-board .db-sustab th {
     text-align: right; font-weight: 600; padding: 2px 4px; white-space: nowrap;
     border-bottom: 1px solid var(--border-light);
@@ -1683,15 +1770,15 @@
     padding: 6px 10px; border-left: 4px solid var(--c, var(--border-dark));
     border-bottom: 1px solid var(--border-light);
 }
-.decision-board .db-pvhead b { font-size: 12.5px; }
-.decision-board .db-pvhead small { color: var(--text-secondary); font-size: 10.5px; margin-left: 6px; }
+.decision-board .db-pvhead b { font-size: 14.5px; }
+.decision-board .db-pvhead small { color: var(--text-secondary); font-size: 12.5px; margin-left: 6px; }
 .decision-board .db-pv .db-lv {
-    padding: 1px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 600; white-space: nowrap;
+    padding: 1px 7px; border-radius: 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap;
 }
-.decision-board .db-pvnote { font-size: 11px; color: var(--text-secondary); margin: 6px 10px; }
+.decision-board .db-pvnote { font-size: 13px; color: var(--text-secondary); margin: 6px 10px; }
 .decision-board .db-pvnote em { color: var(--text-muted); font-style: italic; }
 .decision-board .db-pvnote.db-quiet { color: var(--text-muted); }
-.decision-board .db-pvtab { width: 100%; border-collapse: collapse; font-size: 11px; }
+.decision-board .db-pvtab { width: 100%; border-collapse: collapse; font-size: 13px; }
 .decision-board .db-pvtab th {
     text-align: left; font-weight: 600; padding: 3px 8px; white-space: nowrap;
     color: var(--text-secondary); border-bottom: 1px solid var(--border-light);
@@ -1707,8 +1794,8 @@
 .decision-board .db-pvspark { display: inline-flex; gap: 1px; margin-left: 6px; vertical-align: middle; }
 .decision-board .db-pvspark i { width: 4px; height: 10px; border-radius: 1px; display: inline-block; }
 .decision-board .db-pvmore { margin-top: 10px; }
-.decision-board .db-pvmore > summary { cursor: pointer; font-size: 11px; color: var(--ndma-blue); }
-.decision-board .db-pvmore ul { font-size: 11px; color: var(--text-secondary); padding-left: 16px; margin: 6px 0; }
+.decision-board .db-pvmore > summary { cursor: pointer; font-size: 13px; color: var(--ndma-blue); }
+.decision-board .db-pvmore ul { font-size: 13px; color: var(--text-secondary); padding-left: 16px; margin: 6px 0; }
 .decision-board .db-pvmore li { margin-bottom: 3px; }
 
 /* A week-matrix column past the level horizon of every hazard selected: the days exist,
@@ -1726,24 +1813,24 @@
     border-radius: 9px; padding: 7px 10px; margin: 0 0 9px;
 }
 .decision-board .db-wkleg-t {
-    font-size: 9.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted);
+    font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted);
     margin-right: 2px;
 }
 .decision-board .db-wkk {
     display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px;
     border-radius: 999px; background: var(--tertiary-bg); border: 1px solid var(--border-dark);
-    font-size: 10.5px; color: var(--text-primary); white-space: nowrap;
+    font-size: 12.5px; color: var(--text-primary); white-space: nowrap;
 }
 .decision-board .db-wkk > i {
     display: inline-flex; align-items: center; justify-content: center;
     width: 17px; height: 17px; border-radius: 50%; font-style: normal;
-    font-size: 10px; font-weight: 700;
+    font-size: 12px; font-weight: 700;
 }
 /* "Nothing above Normal" has no colour on the grid, so its key has none either: an empty
    outline reads as empty, where a grey disc would read as a fifth level. */
 .decision-board .db-wkk.db-wkk0 > i { border: 1px dashed var(--border-dark); background: none; }
 .decision-board .db-wkleg-n {
-    flex: 1 1 100%; font-size: 10.5px; line-height: 1.5; color: var(--text-muted);
+    flex: 1 1 100%; font-size: 12.5px; line-height: 1.5; color: var(--text-muted);
     border-top: 1px solid var(--border-dark); padding-top: 5px; margin-top: 1px;
 }
 .decision-board .db-wkleg-n em { font-style: normal; color: var(--text-secondary); font-weight: 600; }
@@ -1759,7 +1846,7 @@
     margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
     padding: 2px 9px 2px 7px; border-radius: 999px; cursor: pointer; user-select: none;
     background: var(--tertiary-bg); border: 1px solid var(--border-dark);
-    font-size: 10.5px; color: var(--text-secondary);
+    font-size: 12.5px; color: var(--text-secondary);
     transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
 .decision-board .db-auto:hover { border-color: var(--border-light); color: var(--text-primary); }
