@@ -1123,6 +1123,13 @@ def _pmd(entries, status, inbox):
             lead = _lead(when) if when else 0
             entries.append((i, {"h": "pmd", "lvl": level, "day": max(0, lead or 0),
                                 "v": f"PMD {['', 'blue', 'yellow', 'orange', 'red'][level]} {element.lower()} warning ({share}% of the district)",
+                                # The element as PMD itself names it ("gale", "fog/visibility",
+                                # "rainstorm", ...). It was only ever inside the sentence above, so
+                                # nothing downstream could act on WHICH hazard PMD warned about -
+                                # the map effects in particular had no way to tell a fog warning
+                                # from a gale. Carried as its own field, lowercased, so the browser
+                                # does not have to parse English back out of a display string.
+                                "el": str(element).strip().lower(),
                                 "src": f"PMD Monitor ({model} model run, via GCOP)" if model else "PMD Monitor (via GCOP)", "conf": 0.6 if stale else 1.0, "people": None, "stale": stale, "msg": msg}))
             k = element
             worst_by_element[k] = max(worst_by_element.get(k, 0), level)

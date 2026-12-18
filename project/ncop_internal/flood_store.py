@@ -34,6 +34,12 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 HISTORY_URL = "http://172.18.7.35:8000/proxy_api_daily/api/history-all"
+# (connect, read). 240 seconds of CONNECT against a host that has been down since early
+# December is how a single dead server held this background job for four minutes a run.
+HISTORY_TIMEOUT = (3.05, 240)
+# Where a cell in the store came from. 0 is the default so a store written before this
+# existed loads as "all from the history service", which is what it was.
+SRC_HISTORY, SRC_LIVE = 0, 1
 LIVE_URL = "http://172.18.7.21:8000/get-ffd-waterlevels/"
 FFD_STATUS_URL = "https://ffd.pmd.gov.pk/home/river-status"
 UA = {"User-Agent": "Mozilla/5.0 (compatible; open-data-client/1.0)"}
@@ -221,17 +227,92 @@ def load():
         if json.loads(str(z["ids"])) != IDS:
             return None
         doc = {"start": int(z["start"]), "updated": str(z["updated"]), "raw": {k: z[k] for k in ("in6", "inmax", "out6", "outmax")}}
+        # Optional: a store written before provenance was tracked has no src array, and every
+        # cell in it did come from the history service, so zeros are the correct reading.
+        doc["src"] = z["src"] if "src" in z.files else np.zeros(doc["raw"]["in6"].shape, np.uint8)
     doc["clean"], doc["issues"] = clean(doc["raw"])
     with _lock:
         _memo.update(mtime=mt, doc=doc)
     return doc
 
 
-def _save(start, raw):
+def _save(start, raw, src=None):
     tmp = _path() + f".{uuid.uuid4().hex[:6]}.tmp.npz"
+    extra = {} if src is None else {"src": src.astype(np.uint8)}
     np.savez_compressed(tmp, start=start, ids=json.dumps(IDS), updated=datetime.now(timezone.utc).isoformat(),
-                        **{k: v.astype(np.float32) for k, v in raw.items()})
+                        **extra, **{k: v.astype(np.float32) for k, v in raw.items()})
     os.replace(tmp, _path())
+
+
+def _extend_from_live(cur, today):
+    """Carry the store forward from the live feed when the history service is unreachable.
+
+    There is no second host for the back catalogue: 172.18.7.21:8000 was probed on 17 Dec
+    2026 and 404s on /proxy_api_daily/api/history-all, as does every variant of that path.
+    The only other FFD source it serves is get-ffd-waterlevels, the LIVE snapshot - so what
+    can be rescued is today, not the record.
+
+    WHAT A SNAPSHOT MAY HONESTLY BE WRITTEN INTO. The history service publishes, per station
+    and day, two different quantities: the reading nearest 06:00 PKT, and the day's highest.
+    The live feed publishes ONE reading, taken at whatever time the call was made. So:
+
+      * inmax / outmax (the day's highest) may always be raised to a live reading. A value
+        observed during the day is a lower bound on that day's maximum, and taking max() can
+        only ever move the cell the right way. It may UNDERSTATE the day and never overstate it.
+      * in6 / out6 (the reading nearest 06:00) are written only when the live reading is
+        genuinely within an hour of 06:00 PKT and the cell is still empty. At any other hour
+        it is a different quantity wearing the same name, and quietly filling it would put a
+        3 p.m. discharge where a dawn discharge belongs.
+
+    A day filled this way is therefore a FLOOR on that day, not its record, and every cell is
+    marked in `src` so nothing downstream has to guess. The mark also costs nothing to undo:
+    the next successful refresh re-reads the last ten days and overwrites them from source.
+    """
+    read, src_name = live()
+    if not read:
+        raise RuntimeError("history service unreachable and the live feed returned no stations")
+    old_n = cur["raw"]["in6"].shape[1]
+    n = today - cur["start"] + 1
+    if n < old_n:                       # clock moved backwards; leave the store alone
+        n = old_n
+    raw, src = {}, np.zeros((len(IDS), n), np.uint8)
+    old_src = cur.get("src")
+    if old_src is not None and old_src.shape[1] <= n:
+        src[:, :old_src.shape[1]] = old_src
+    for k, old in cur["raw"].items():
+        a = np.full((len(IDS), n), np.nan, np.float32)
+        a[:, :min(old_n, n)] = old[:, :min(old_n, n)]
+        raw[k] = a
+    col = today - cur["start"]
+    touched = 0
+    for s, sid in enumerate(IDS):
+        rec = read.get(sid) or {}
+        t = rec.get("time")
+        try:
+            at = datetime.fromisoformat(t) if t else None
+        except ValueError:
+            at = None
+        # No timestamp means we cannot say which day the reading belongs to, and dating it
+        # "today" because that is when we asked is exactly the kind of guess this store is
+        # built to avoid.
+        if at is None or day_index(at.astimezone(PKT).date()) != today:
+            continue
+        near6 = abs((at.astimezone(PKT).hour + at.astimezone(PKT).minute / 60) - 6) <= 1
+        for kind, pre in (("inflow", "in"), ("outflow", "out")):
+            v = rec.get(kind)
+            if not isinstance(v, (int, float)) or v < 0:
+                continue
+            m = raw[f"{pre}max"][s, col]
+            raw[f"{pre}max"][s, col] = v if np.isnan(m) else max(m, v)
+            if near6 and np.isnan(raw[f"{pre}6"][s, col]):
+                raw[f"{pre}6"][s, col] = v
+            src[s, col] = SRC_LIVE
+            touched += 1
+    _save(cur["start"], raw, src)
+    logger.warning("flood_store: history service unreachable; store carried forward from the "
+                   "live feed (%s) for %s - %d station reading%s, a FLOOR on the day, not its record",
+                   src_name, index_day(today).isoformat(), touched, "" if touched == 1 else "s")
+    return touched
 
 
 def refresh(full=False):
@@ -239,17 +320,32 @@ def refresh(full=False):
     cur = None if full else load()
     today = day_index(datetime.now(PKT).date())
     days = 4000 if cur is None else max(10, today - (cur["start"] + cur["raw"]["in6"].shape[1] - 1) + 5)
-    r = requests.get(HISTORY_URL, params={"days": days}, timeout=240, headers=UA)
-    r.raise_for_status()
-    st = r.json().get("stations") or {}
-    if len(st) < 15:
-        raise ValueError(f"history service returned only {len(st)} stations")
+    try:
+        r = requests.get(HISTORY_URL, params={"days": days}, timeout=HISTORY_TIMEOUT, headers=UA)
+        r.raise_for_status()
+        st = r.json().get("stations") or {}
+        if len(st) < 15:
+            raise ValueError(f"history service returned only {len(st)} stations")
+    except Exception as exc:
+        # A first fill has nothing to extend, so there is genuinely no way through and the
+        # caller must hear about it. An existing store can at least be kept current.
+        if cur is None:
+            raise RuntimeError(
+                f"FFD history service unreachable ({exc.__class__.__name__}) and no store on "
+                f"disk to carry forward. The back catalogue has no second host; a store has to "
+                f"be seeded from {HISTORY_URL} once before the live-feed fallback can work."
+            ) from exc
+        _extend_from_live(cur, today)
+        return
     if cur is None:
         _save(0, grid(st, 0, today))
         return
     first = today - days + 2
     new = grid(st, first, today)
-    raw = {}
+    raw, src = {}, np.zeros((len(IDS), today - cur["start"] + 1), np.uint8)
+    old_src = cur.get("src")
+    if old_src is not None:
+        src[:, :min(old_src.shape[1], src.shape[1])] = old_src[:, :min(old_src.shape[1], src.shape[1])]
     for k, old in cur["raw"].items():
         a = np.full((len(IDS), today - cur["start"] + 1), np.nan, np.float32)
         a[:, :old.shape[1]] = old[:, :a.shape[1]]
@@ -258,7 +354,15 @@ def refresh(full=False):
         seg = a[:, lo:lo + w.shape[1]]
         seg[np.isfinite(w)] = w[np.isfinite(w)]
         raw[k] = a
-    _save(cur["start"], raw)
+    # Anything the service just supplied is from the service, whatever filled it before: this
+    # is what makes an improvised day self-correcting rather than a permanent asterisk.
+    lo = max(0, first - cur["start"])
+    fresh = np.isfinite(new["in6"]) | np.isfinite(new["inmax"]) | np.isfinite(new["out6"]) | np.isfinite(new["outmax"])
+    hi = min(src.shape[1], lo + fresh.shape[1])
+    if hi > lo:
+        seg = src[:, lo:hi]
+        seg[fresh[:, :hi - lo]] = SRC_HISTORY
+    _save(cur["start"], raw, src)
 
 
 # --------------------------------------------------------------------- live
