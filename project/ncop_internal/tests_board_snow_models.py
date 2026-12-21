@@ -277,6 +277,59 @@ class TheOccurrenceCheckCountsCentres(SimpleTestCase):
         self.assertNotIn("UKMO", e["note"], "a centre that is dry must not be listed as agreeing")
 
 
+class TheSnowSlideLaneBorrowsTheSameAnswers(SimpleTestCase):
+    """Snow slides are read off the same ECMWF snowfall field, so the centres already fetched for
+    snow say something about them too - but at the district centre, not on the slope."""
+
+    def test_a_snow_slide_entry_is_annotated_at_all(self):
+        e = entry(h="avalanche")
+        touched, _ = run([(0, e)], cent=cent_doc(count=4))
+        self.assertEqual(touched, 1, "snow slides had no second opinion of any kind before this")
+        self.assertIn("4 of the 5", e["note"])
+
+    def test_it_counts_for_half_of_what_the_snow_lane_gets(self):
+        snow, slide = entry(h="snow", conf=0.6), entry(h="avalanche", conf=0.6)
+        run([(0, snow)], cent=cent_doc(count=2))
+        run([(0, slide)], cent=cent_doc(count=2))
+        self.assertGreater(slide["conf"], 0.6, "agreement still counts for something")
+        self.assertLess(slide["conf"], snow["conf"], "but less than on the snow lane")
+        # Confidence is rounded to two decimals, so the halving is exact BEFORE rounding and
+        # only approximate after it: 0.6 x 1.08 = 0.648 -> 0.65, while 0.6 x 1.04 = 0.624 ->
+        # 0.62. Assert the value the code actually publishes rather than an exact half of it.
+        self.assertEqual(slide["conf"],
+                         round(0.6 * (1.0 + bsm.CENTRES_AGREE * bsm.AVALANCHE_SCALE), 2))
+
+    def test_a_quiet_centre_lowers_it_only_half_as_far(self):
+        snow, slide = entry(h="snow", conf=0.6), entry(h="avalanche", conf=0.6)
+        run([(0, snow)], cent=cent_doc(count=0))
+        run([(0, slide)], cent=cent_doc(count=0))
+        self.assertLess(slide["conf"], 0.6)
+        self.assertGreater(slide["conf"], snow["conf"],
+                           "a dry district centre says little about the steep ground above it")
+
+    def test_the_note_admits_the_centre_is_not_the_slope(self):
+        e = entry(h="avalanche")
+        run([(0, e)], cent=cent_doc(count=4))
+        self.assertIn("not the steep ground", e["note"],
+                      "an operator reading a raised confidence must be told where it was measured")
+
+    def test_the_snow_lane_is_left_exactly_as_it_was(self):
+        e = entry(h="snow")
+        run([(0, e)], cent=cent_doc(count=4))
+        self.assertNotIn("not the steep ground", e["note"], "the caveat belongs to snow slides only")
+
+    def test_no_other_hazard_is_touched(self):
+        for h in ("rain", "cold", "landslide", "fog"):
+            e = entry(h=h)
+            touched, _ = run([(0, e)], form=form_doc(), cent=cent_doc(count=4))
+            self.assertEqual(touched, 0, f"{h} is not read off the snowfall field")
+            self.assertIsNone(e.get("note"))
+
+    def test_the_scale_really_is_a_reduction(self):
+        self.assertGreater(bsm.AVALANCHE_SCALE, 0.0)
+        self.assertLess(bsm.AVALANCHE_SCALE, 1.0, "a borrowed answer must count for less than its own")
+
+
 class TheModelsAddUpRatherThanCompound(SimpleTestCase):
     def test_two_checks_agreeing_is_worth_more_than_one(self):
         one, both = entry(conf=0.6), entry(conf=0.6)

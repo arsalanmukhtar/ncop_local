@@ -84,6 +84,96 @@ PROVINCE_ORDER = ["Gilgit Baltistan", "Azad Kashmir", "Khyber Pakhtunkhwa", "Isl
 # chain:  the standing physical link to other hazards on the board.
 # cites:  published sources for the wording. Where there is none, `gap` says whose words these are.
 COPY = {
+    "dust": {
+        "impact": {
+            1: "Hazy air with coarse dust above the WHO 24-hour guideline. Noticeable to people "
+               "with asthma or heart conditions.",
+            2: "Thick dust. Visibility drops on open roads, outdoor work becomes unpleasant, and "
+               "people with lung or heart conditions are affected.",
+            3: "Heavy dust. Expect poor visibility on highways and at airstrips, grit in machinery "
+               "and water, and a clear rise in breathing complaints.",
+            4: "A dust storm. Visibility can fall to a few hundred metres, roads and airstrips "
+               "become dangerous or unusable, and everyone outdoors is affected, not only the "
+               "vulnerable.",
+        },
+        "action_by_level": {
+            1: "Note it. Advise people with asthma or heart conditions to keep medication to hand.",
+            2: "Advise masks and closed windows, and warn drivers on open highways.",
+            3: "Warn road and airport operators. Keep outdoor workers, schoolchildren and "
+               "livestock under cover where possible.",
+            4: "Treat as a transport hazard first: warn highway and airstrip operators to expect "
+               "closures, and keep people off open roads. Keep clinics ready for breathing cases.",
+        },
+        "chain": "Blowing dust is driven by strong wind over dry ground, so it follows the Strong "
+                 "wind lane and the dry end of the Drought lane. It also pushes the coarse half of "
+                 "air pollution up without moving the PM2.5 AQI much, which is why it is its own "
+                 "lane - read Air pollution beside it, not instead of it.",
+        "gap": "The concentrations are CAMS; the consequence wording is NCOP's own drafting. No "
+               "NDMA or PDMA dust impact table was found to check it against, and the link from a "
+               "concentration to a visibility in metres is not published here.",
+    },
+    "quake": {
+        # Worded off the Modified Mercalli degrees each level is cut at: Watch is MMI V-VI,
+        # Advisory VI-VII, Warning VII-VIII, Severe VIII and up.
+        "impact": {
+            1: "Shaking felt by nearly everyone indoors. Crockery and windows rattle, loose objects "
+               "fall. Damage is unlikely.",
+            2: "Strong shaking. Plaster cracks, weak chimneys and parapets fall, and poorly built "
+               "mud-brick (kutcha) walls crack. Well-built houses are mostly unharmed.",
+            3: "Very strong shaking. Kutcha and unreinforced masonry houses are likely to be damaged "
+               "and some will collapse. Expect fallen walls, blocked lanes and people trapped.",
+            4: "Severe shaking. Widespread collapse of kutcha and unreinforced masonry buildings, "
+               "damage even to engineered structures, and landslides on steep slopes. Treat as a "
+               "mass-casualty event until proven otherwise.",
+        },
+        "action_by_level": {
+            1: "No action beyond noting it. Expect calls from the public asking what happened.",
+            2: "Ask district administrations to check schools, hospitals and older masonry for "
+               "cracks before reoccupation. Watch for aftershocks.",
+            3: "Send assessment teams now and check hospitals, schools and bridges first. Keep "
+               "people out of damaged buildings - aftershocks bring down what the first shock "
+               "cracked. Open the district control room.",
+            4: "Treat as a mass-casualty event: search and rescue, field medical, and route "
+               "clearance in parallel. Assume roads and phones are cut and verify rather than "
+               "assume. Aftershocks will continue for days.",
+        },
+        "chain": "Strong shaking triggers landslides and rockfall on steep ground, can dam or "
+                 "breach streams, and damages the canals, roads and bridges every other response "
+                 "depends on. In the north it can destabilise glacial-lake moraines. Read the same "
+                 "districts under Landslides and Glacial-lake floods.",
+        "gap": "The intensity is the published Allen, Wald & Worden (2012) equation. The "
+               "consequence wording is NCOP's own drafting against the Modified Mercalli damage "
+               "descriptions - no NDMA or PDMA earthquake impact table was found to check it "
+               "against, and it is not calibrated to Pakistan's building stock.",
+    },
+    "tsunami": {
+        "impact": {
+            1: "An offshore earthquake large enough to be worth asking about. Nothing is known "
+               "about a wave.",
+            2: "A tsunami-capable earthquake has happened offshore. If a wave is generated, the "
+               "Makran coast has little warning time - minutes to about an hour, not hours.",
+            3: "A large, shallow offshore earthquake in the zone that has produced a destructive "
+               "tsunami before. Low-lying fishing settlements, harbours and the delta are the "
+               "exposed ground.",
+            4: "Not used by this lane.",
+        },
+        "action_by_level": {
+            1: "Note it and check the warning agency.",
+            2: "Contact PMD and the national tsunami warning arrangements NOW and act on what they "
+               "say, not on this screen. Alert district administrations along the coast to stand by.",
+            3: "Contact PMD immediately and, pending their word, move people off beaches, harbours "
+               "and low-lying shoreline to higher ground. Natural warning stands on its own: anyone "
+               "on the coast who felt long or strong shaking, or sees the sea withdraw, should go "
+               "inland and uphill without waiting to be told.",
+            4: "Not used by this lane.",
+        },
+        "chain": "The earthquake that raises this screen is itself on the Earthquake shaking lane, "
+                 "and the coastal districts it names are the same ones the Rough seas lane covers.",
+        "gap": "This is a magnitude-depth-location screen, not a tsunami model. NCOP holds no "
+               "source model, no propagation model and no inundation mapping, and USGS states its "
+               "own oceanic flag does not mean a tsunami exists. Only PMD and the national tsunami "
+               "warning arrangements can issue a warning; this lane cannot and does not.",
+    },
     "rain": {
         "impact": {
             1: "Enough rain to wet the ground and slow traffic. Water stands in low spots.",

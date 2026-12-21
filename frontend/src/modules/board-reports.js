@@ -395,21 +395,55 @@ const SHEET_CSS = `
   .adv .red { color:#c00; font-weight:700; }
   .adv .sig { margin-top:20pt; text-align:right; line-height:1.35; }
   .adv .dist { font-size:9.4pt; line-height:1.38; }
-  /* --- the weekly watch ----------------------------------------------------- */
-  .wk .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:3pt; }
-  .wk figure { margin:0; position:relative; }
-  .wk figure img { width:100%; display:block; border:.8pt solid #333; }
-  .wk .chip { position:absolute; left:3pt; top:3pt; background:rgba(12,18,30,.78); color:#fff;
-    font:700 8pt/1.2 "Segoe UI",Arial; padding:1.5pt 4pt; border-radius:2pt; }
-  .wk .cols { display:grid; grid-template-columns:1fr 1fr; gap:8pt; margin-top:5pt; }
-  .wk .cols h3 { font-size:9pt; margin:0 0 1pt; text-decoration:underline; }
-  .wk .cols p { font-size:8.4pt; margin:0 0 4pt; text-align:justify; line-height:1.35; }
 `;
 
-/** Every product carries the same provenance and the same draft marking. */
-function page({ title, cls, body, watermark }) {
+/* --- the Weekly Weather Watch -----------------------------------------------
+   One wide sheet: a navy masthead, six day maps, and the provinces down the side.
+
+   It is laid out in TABLES, not in grid or flexbox, and that is deliberate. The same markup
+   has to come out looking the same as a PDF, as a saved web page and as a .doc, and Word's
+   renderer understands neither grid nor flexbox - it would stack the six maps into one long
+   column and throw the sheet away. Tables are the one layout all three agree on. For the same
+   reason the day label sits in a bar ABOVE its map rather than floating on top of it:
+   absolute positioning is the other thing Word drops.                                      */
+const WATCH_CSS = `
+  @page { size:297mm 142mm; margin:0; }
+  @page WordSection1 { size:297mm 142mm; mso-page-orientation:landscape; margin:0; }
+  body { margin:0; }
+  .wk { width:297mm; height:142mm; overflow:hidden; }
+  .wk table { border-collapse:collapse; }
+  .wk td { padding:0; vertical-align:top; }
+  .wk .b-head { width:100%; background:#1f3864; }
+  .wk .b-head td { vertical-align:middle; padding:2.2mm 3mm; }
+  .wk .b-head img { display:block; width:11mm; height:11mm; }
+  .wk .b-head .mid { text-align:center; }
+  .wk .b-head .t { font:800 15pt/1.15 "Segoe UI",Arial; color:#fff; }
+  .wk .b-head .s { font:400 8.4pt/1.3 "Segoe UI",Arial; color:#dbe6f5; }
+  .wk .b-wrap { width:100%; }
+  .wk .b-grid td { text-align:center; padding:.6mm; }
+  .wk .b-grid .chip { background:#1f5fa8; color:#fff; font:700 8pt/1.5 "Segoe UI",Arial;
+    padding:0 2mm; text-align:left; box-sizing:border-box; }
+  .wk .b-grid img { display:block; border:.3mm solid #b4bdc9; }
+  .wk .b-side { background:#1f3864; height:100%; }
+  .wk .b-side td { padding:2mm 2.6mm 0; }
+  .wk .b-side h3 { font:800 8.6pt/1.2 "Segoe UI",Arial; color:#fff; margin:0 0 .4mm;
+    text-decoration:underline; }
+  .wk .b-side p { font:400 7pt/1.28 "Segoe UI",Arial; color:#e6eefb; text-align:justify;
+    margin:0 0 1.6mm; }
+  .wk .b-ttl { font:700 7.4pt/1.2 "Segoe UI",Arial; color:#1f3864; padding:.4mm 1.6mm .8mm; }
+  .wk .b-key { width:100%; }
+  .wk .b-key .sw { height:2.8mm; border-right:.2mm solid #fff; }
+  .wk .b-key .tk { font:400 5.8pt/1.1 "Segoe UI",Arial; color:#334155; text-align:center;
+    padding-top:.3mm; }
+  .wk .b-foot { font:400 5.6pt/1.2 "Segoe UI",Arial; color:#64748b; padding:.7mm 1.6mm 0; }
+`;
+
+/** Every product carries the same provenance and the same draft marking.
+ *  `sheet` is a stylesheet for one product only. It goes last so that a product on a page of
+ *  its own size - the Weekly Watch is 297x142 mm, not A4 - can restate @page and win. */
+function page({ title, cls, body, watermark, sheet = "" }) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
-<style>${REPORT_CSS}${SHEET_CSS}</style></head>
+<style>${REPORT_CSS}${SHEET_CSS}${sheet}</style></head>
 <body><div class="rpt ${cls}"><div class="wm"><span>${esc(watermark)}</span></div>${body}</div></body></html>`;
 }
 
@@ -544,29 +578,95 @@ export const WEEKLY_ORDER = [
  * ctx: { doc, panels:[{src,w,h,date}], rain, legend }
  */
 export function buildWeeklyHtml(ctx) {
-  const { doc, panels, rain } = ctx;
+  const { doc, panels, rain, logo } = ctx;
   const cap = Math.min(...WX.map((h) => horizonFor(doc, h)));   // the shortest weather horizon
   const days = (doc.outlook?.days || []).filter((d) => d.day < Math.max(panels.length, 1) && d.day <= cap);
   const first = days[0]?.date; const last = days[days.length - 1]?.date;
 
-  const figs = panels.map((p) => {
+  // How big a map can be. The sheet is 142 mm tall and has to carry TWO rows of them, and the
+  // panels come out of the renderer very nearly square (1100 x 1033 px), so height is what
+  // binds, not width - three across never fill the page on their own. Measure the real panel
+  // rather than assume: the renderer's window can change, and a guessed ratio would either
+  // squash the maps or push the second row off the bottom of the sheet.
+  const AR = panels[0]?.w && panels[0]?.h ? panels[0].w / panels[0].h : 1.065;
+  const COLS = 3, GAP = 1.2, CHIP = 4.2;                        // mm: cell padding, label bar
+  const gridH = 142 - HEAD_MM - KEY_MM;
+  const ph = (gridH - 2 * GAP * 2) / 2 - CHIP;                  // two rows, padding above+below
+  const pw = Math.min(ph * AR, (297 - MIN_SIDE_MM - 2 * GAP * COLS) / COLS);
+  const cellW = pw + 2 * GAP;
+  // Whatever three maps do not use belongs to the provinces, so the sheet has no dead strip.
+  const sideW = 297 - COLS * cellW;
+
+  const cell = (p) => {
     const d = d8(p.date);
-    return `<figure><img src="${p.src}" alt=""><span class="chip">${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}</span></figure>`;
-  }).join("");
+    return `<td style="width:${cellW.toFixed(1)}mm">
+<div class="chip" style="width:${pw.toFixed(1)}mm">${ordSup(d.getDate())} ${MON[d.getMonth()]}</div>
+<img src="${p.src}" width="${Math.round(pw * 3.78)}" height="${Math.round(pw / AR * 3.78)}"
+ style="width:${pw.toFixed(1)}mm;height:${(pw / AR).toFixed(1)}mm" alt=""></td>`;
+  };
+  const rows = [];
+  for (let i = 0; i < panels.length; i += COLS) {
+    const row = panels.slice(i, i + COLS).map(cell).join("");
+    const pad = COLS - Math.min(COLS, panels.length - i);       // a short last row keeps its grid
+    rows.push(`<tr>${row}${`<td style="width:${cellW.toFixed(1)}mm"></td>`.repeat(pad)}</tr>`);
+  }
 
   const cols = WEEKLY_ORDER.map(([label, names]) => {
-    const { html } = provinceWeather(doc, label, names, days, rain, { budget: 620 });
-    return `<section><h3>${esc(label)}:</h3><p>${html}</p></section>`;
+    const { html } = provinceWeather(doc, label, names, days, rain, { budget: WATCH_BUDGET });
+    return `<h3>${esc(label)}:</h3><p>${html}</p>`;
   }).join("");
 
+  const run = rain?.run || "";          // the same stamp the advisory letter quotes
+  const foot = `ECMWF IFS open forecast${run ? `, run ${esc(runStamp(run))}` : ""}`
+    + ` \u00b7 rain = total precipitation less snowfall \u00b7 boundaries: NCOP district layer`
+    + ` \u00b7 relief: SRTM \u00b7 roads: NHA (GCOP) \u00b7 guidance only: the issued warning is PMD's.`;
+
   return page({
-    title: "NCOP — Weekly weather report", cls: "wk",
-    watermark: "DRAFT · NOT AN ISSUED BULLETIN",
-    body: `
-<h1 class="t">WEEKLY WEATHER REPORT — ${esc(first ? longDate(first) : "")} to ${esc(last ? longDate(last) : "")}</h1>
-<div class="grid">${figs}</div>
-<div class="cols">${cols}</div>
-${methodNote(doc, WX.filter((h) => (doc.outlook?.days || []).some((d) => (d.recs || []).some((r) => r.h === h))))}` });
+    title: "NCOP \u2014 Weekly Weather Watch", cls: "wk", sheet: WATCH_CSS,
+    watermark: "DRAFT \u00b7 NOT AN ISSUED BULLETIN",
+    // The WordSection1 wrapper is what tells Word to use the 297x142 mm paper declared above;
+    // without it Word falls back to the A4 landscape the other products are set on. A browser
+    // ignores it, so the PDF and the saved page are unchanged.
+    body: `<div class="WordSection1">
+<table class="b-head"><tr>
+<td style="width:14mm">${logo ? `<img src="${logo}" alt="NDMA">` : ""}</td>
+<td class="mid"><div class="t">Weekly Weather Watch${first && last
+  ? ` (${ordSup(d8(first).getDate())} ${MONTH[d8(first).getMonth()]} to ${ordSup(d8(last).getDate())} ${MONTH[d8(last).getMonth()]}, ${d8(last).getFullYear()})`
+  : ""}</div>
+<div class="s">National Emergency Operation Centre \u2013 National Disaster Management Authority</div></td>
+<td style="width:14mm"></td></tr></table>
+<table class="b-wrap"><tr>
+<td style="width:${(297 - sideW).toFixed(1)}mm">
+  <table class="b-grid" style="width:${(297 - sideW).toFixed(1)}mm">${rows.join("")}</table>
+  ${rainKey(foot)}
+</td>
+<td class="b-side" style="width:${sideW.toFixed(1)}mm"><table><tr><td>${cols}</td></tr></table></td>
+</tr></table></div>` });
+}
+
+// The masthead and the colour key are fixed furniture; the maps get what is left of the sheet.
+const HEAD_MM = 15.2, KEY_MM = 15.4, MIN_SIDE_MM = 78;
+// Five province paragraphs have to sit in one column of a page that cannot grow a second one,
+// so the text is budgeted rather than trusted to fit. Measured against the column this layout
+// produces (about 126 mm wide, 7 pt type): 620 characters is about seven lines each, which
+// fills the column without reaching the foot of it on a busy week.
+const WATCH_BUDGET = 620;
+/** 2026-12-20T12:00:00+00:00 -> 20 Dec 12Z: the run, in the words a forecaster uses. */
+const runStamp = (r) => { const d = new Date(r); return Number.isNaN(+d) ? String(r)
+  : `${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${String(d.getUTCHours()).padStart(2, "0")}Z`; };
+const ordSup = (n) => `${n}<sup>${ordinal(n).slice(String(n).length)}</sup>`;
+
+/** The one rain key the sheet prints, in place of the six the panels would each have carried.
+ *  The stops are the renderer's own precipitation ramp, so the key describes these exact maps. */
+function rainKey(foot) {
+  const B = [0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 40, 50, 75, 100];
+  const C = ["#c6ecff", "#8ad4ff", "#46a6ff", "#1f66e0", "#16a34a", "#7bd84b", "#f1e40c",
+             "#ffb000", "#ff7300", "#e6261f", "#a8002f", "#d22cc8", "#8a1fb0", "#ffd6ff"];
+  const lab = B.map((b, i) => (i === B.length - 1 ? `${b}+` : `${b}\u2013${B[i + 1]}`));
+  return `<div class="b-ttl">Rain, and melted snow, in the day (mm)</div>
+<table class="b-key"><tr>${C.map((c) => `<td class="sw" style="background:${c}"></td>`).join("")}</tr>
+<tr>${lab.map((l) => `<td class="tk">${l}</td>`).join("")}</tr></table>
+<div class="b-foot">${foot}</div>`;
 }
 
 /**
@@ -604,13 +704,29 @@ export async function fetchPanels(doc, n) {
   const out = [];
   for (const d of days) {
     try {
-      const r = await fetch(`/api/district-reports/ecmwf_total_precip/snapshot/${d.day}.png`);
+      // bare: no title band and no legend. The sheet captions each map itself and prints one
+      // key for all six, where six copies of the same key would be six unreadable duplicates.
+      // dark + dlabels: the Watch is a navy sheet, so a white panel sits badly on it, and the
+      // panels are the only place the sheet names a district. The palette is read from the
+      // Alidade Smooth Dark basemap the board already offers, so print and screen agree.
+      const r = await fetch(`/api/district-reports/ecmwf_total_precip/snapshot/${d.day}.png?bare=1&dark=1&dlabels=1`);
       if (!r.ok) continue;
       const pic = await withSize(await r.blob());
       out.push({ ...pic, date: d.date, day: d.day });
     } catch { /* a missing frame is a missing panel, not a failed report */ }
   }
   return out;
+}
+
+/** The NDMA crest for the Weekly Watch masthead, read once and carried inside the file. */
+let _crest;
+async function fetchCrest() {
+  if (_crest !== undefined) return _crest;
+  try {
+    const r = await fetch(ndmaLogo);
+    _crest = r.ok ? await withSize(await r.blob()) : null;
+  } catch { _crest = null; }            // a sheet with no crest still goes out
+  return _crest;
 }
 
 /* ============================================================ C - Advisory */
@@ -771,9 +887,9 @@ const src = (pic, word) => (word ? `file:///C:/ncop-ecmwf/map${word}.png` : `dat
  * note at the top says the file is editable and how to turn it back into a PDF. The note is
  * marked `data-ncop-note` and prints away, so deleting it is optional.
  */
-function editableHtml(html) {
+export function editableHtml(html) {
   const note = `<div data-ncop-note style="font:12px/1.5 'Segoe UI',Arial;background:#f3f6fb;
-    border:1px solid #c9d2de;border-radius:4px;padding:8px 11px;margin:0 0 10px">
+    border:1px solid #c9d2de;border-radius:4px;padding:8px 11px;margin:10px">
     <b>This file is editable.</b> Open it in Word or LibreOffice, or in any text editor, and change
     the text, districts, dates or guidance as needed \u2014 it is plain HTML with no scripting.
     To issue it, print to PDF from the browser. The <b>DRAFT</b> watermark is the
@@ -782,7 +898,10 @@ function editableHtml(html) {
     </div>`;
   return html
     .replace("</style>", `  @media print { [data-ncop-note] { display:none !important; } }\n</style>`)
-    .replace(/(<div class="rpt[^"]*">)/, `$1${note}`);
+    // OUTSIDE the sheet, not inside it. The Weekly Watch is a fixed 142 mm tall and clips what
+    // overflows, so a note pushed in at the top would shove the masthead off the sheet on screen.
+    // It prints the same either way: the note is display:none in print.
+    .replace(/(<div class="rpt[^"]*">)/, `${note}$1`);
 }
 
 /**
@@ -806,10 +925,14 @@ export async function exportBoardReport(kind, ctx, format, map) {
     let html;
 
     if (kind === "weekly") {
-      const [rain, panels] = await Promise.all([fetchRain(doc), fetchPanels(doc, 6)]);
+      const [rain, panels, crest] = await Promise.all([fetchRain(doc), fetchPanels(doc, 6), fetchCrest()]);
       if (!panels.length) throw new Error("no forecast frames are available yet \u2014 the district values are still being prepared");
       panels.forEach((p, i) => pics.set(`wk${i}`, p));
-      html = buildWeeklyHtml({ doc, rain, panels: panels.map((p, i) => ({ ...p, src: src(p, word ? `wk${i}` : null) })) });
+      // The masthead crest travels WITH the file. A .doc gets mailed and a saved .html gets
+      // moved; a bundle URL would be a broken image the moment either left this origin.
+      if (crest) pics.set("wklogo", crest);
+      html = buildWeeklyHtml({ doc, rain, logo: crest ? src(crest, word ? "wklogo" : null) : "",
+        panels: panels.map((p, i) => ({ ...p, src: src(p, word ? `wk${i}` : null) })) });
     } else if (kind === "advisory") {
       const rain = await fetchRain(doc).catch(() => null);
       const pic = await mapPicture(map);

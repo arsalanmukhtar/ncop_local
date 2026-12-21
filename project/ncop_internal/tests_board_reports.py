@@ -385,12 +385,15 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
         stop puts the map back where it started, not on whatever frame it died on."""
         js = self._board()
         self.assertIn('if (t.dataset.dbAct === "playstop") return this.#playStop(true);', js)
-        self.assertRegex(js, r"#playStop\(reset = true\) \{[\s\S]{0,220}?if \(reset\) this\.#setMapDay\(\"win\"\);")
+        self.assertRegex(js, r"#playStop\(reset = true\) \{[\s\S]{0,220}?if \(reset\) this\.#posSet\(\"win\"\);")
         self.assertRegex(js, r"#playStep\(by\) \{[\s\S]{0,320}?this\.#playPause\(\);")
         self.assertRegex(js, r"#playGo\(k\) \{[\s\S]{0,160}?this\.#playPause\(\);")
         # Dragging the slider, and choosing a day from the dropdown, both stop playback.
-        self.assertIn('dbUi === "playday") { this.#playPause(); this.#setMapDay(Number(e.target.value), true); return; }', js)
+        self.assertIn('dbUi === "playday") { this.#playPause(); this.#posSet(Number(e.target.value), true); return; }', js)
         self.assertIn('if (k === "mapday") { this.#playPause();', js)
+        # Leaving the player by hand must also leave the 3-hourly step behind, or the map
+        # stays frozen on a step the player is no longer on.
+        self.assertIn('if (k === "mapday") { this.#playPause(); this.#ui.mapStep = null;', js)
 
     def test_a_frame_is_the_document_already_in_the_browser(self):
         """No fetch per day. Every frame is the same board document, so the player cannot cost
@@ -406,7 +409,7 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
         """Hazard and ladder colours are never themed anywhere in NCOP, so the ticks under the
         slider take theirs from the server document inline, not from a CSS variable."""
         js = self._board()
-        self.assertRegex(js, r'db-pseg[\s\S]{0,200}?style="--c:\$\{d\.worst \? doc\.colors\[d\.worst\] : "transparent"\}"')
+        self.assertRegex(js, r'db-pseg[\s\S]{0,200}?style="--c:\$\{f\.worst \? doc\.colors\[f\.worst\] : "transparent"\}"')
         css = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                    "frontend", "src", "styles", "dashboard", "_decision-board.css"),
                       encoding="utf-8").read()
@@ -467,3 +470,128 @@ class TheTourExplainsTheBoardOnTheBoard(SimpleTestCase):
         self.assertRegex(js, r"function waitForBoardReady\(timeoutMs = 15000\)")
         self.assertIn('getBoardEl()?.querySelector(".db-tabs")', js)
         self.assertIn("await waitForBoardReady();", js)
+
+
+class TheWeeklyWatchSheet(SimpleTestCase):
+    """The Weekly Weather Watch is a one-page bulletin sheet: a navy masthead, six day maps in
+    a 3x2 grid, one rain key, and the provinces down the side. Three things make it fragile in
+    ways a reader would not notice, so they are pinned here.
+
+    THE KEY MUST DESCRIBE THE MAPS. The panels used to carry the renderer's own legend, one
+    copy each. Six copies of the same key at a sixth of the size is unreadable, so the sheet
+    now asks for BARE panels and prints the key once itself. That trade only holds while the
+    key's stops are the renderer's stops: if the ramp moved and the sheet's copy did not, the
+    sheet would be a map of one scale under the key of another, and nobody reading it could
+    tell. The test compares the two lists directly.
+
+    IT HAS TO SURVIVE WORD. The same markup is printed to PDF, saved as a web page and packed
+    into a .doc, and Word's renderer supports neither CSS grid nor flexbox nor absolute
+    positioning. A grid would stack the six maps into one column and throw the sheet away.
+    So the layout is tables, and the test fails if grid or flex is reintroduced.
+
+    IT IS ONE PAGE OF A FIXED SIZE. 297 x 142 mm, clipped. Anything inserted into the sheet
+    pushes the masthead off the top, which is how the 'this file is editable' note has to sit
+    OUTSIDE it rather than at the top of it."""
+
+    def setUp(self):
+        self.src = io.open(_JS, encoding="utf-8").read()
+
+    def _watch_css(self):
+        m = re.search(r"const WATCH_CSS = `(.*?)`;", self.src, re.S)
+        self.assertIsNotNone(m, "WATCH_CSS is gone")
+        return m.group(1)
+
+    def test_the_rain_key_is_the_renderers_own_ramp(self):
+        from .gefs_client import COLORSCALES
+        m = re.search(r"function rainKey\(foot\) \{(.*?)\n\}", self.src, re.S)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        bounds = [float(x) for x in re.search(r"const B = \[(.*?)\];", body).group(1).split(",")]
+        colors = re.findall(r'"(#[0-9a-fA-F]{6})"', re.search(r"const C = \[(.*?)\];", body, re.S).group(1))
+        ramp = COLORSCALES["precip"]
+        self.assertEqual(bounds, [float(b) for b in ramp["bounds"]],
+                         "the sheet's key no longer matches the ramp the maps are drawn with")
+        # the ramp's first colour is None: below the first bound nothing is painted at all
+        self.assertEqual(colors, [c for c in ramp["colors"] if c],
+                         "the sheet's key colours no longer match the ramp's")
+        self.assertEqual(len(colors), len(bounds), "one colour per band, and no band unnamed")
+
+    def test_the_panels_are_asked_for_bare(self):
+        """A shared key is only honest if the panels carry no key of their own."""
+        self.assertIn("snapshot/${d.day}.png?bare=1", self.src)
+
+    def test_the_sheet_is_laid_out_in_tables_because_word_has_to_read_it(self):
+        css = self._watch_css()
+        for banned in ("display:grid", "display: grid", "display:flex", "display: flex",
+                       "position:absolute", "position: absolute"):
+            self.assertNotIn(banned, css, f"{banned} in the Watch sheet: Word drops it")
+        self.assertIn('<table class="b-grid"', self.src)
+        self.assertIn('<table class="b-head"', self.src)
+
+    def test_the_page_is_declared_for_the_browser_and_for_word(self):
+        css = self._watch_css()
+        self.assertIn("@page { size:297mm 142mm; margin:0; }", css)
+        self.assertIn("@page WordSection1 { size:297mm 142mm;", css)
+        # Word only applies that paper to content that claims the section
+        self.assertIn('<div class="WordSection1">', self.src)
+
+    def test_the_editable_note_sits_outside_the_sheet(self):
+        """The sheet is a fixed 142 mm and clips what overflows. A note pushed in at the top
+        would shove the masthead off it in the saved file."""
+        m = re.search(r"\.replace\(/\(<div class=\"rpt\[\^\"\]\*\">\)/, `(.*?)`\)", self.src)
+        self.assertIsNotNone(m, "the note is no longer inserted at the sheet div")
+        self.assertEqual(m.group(1), "${note}$1", "the note is being inserted INSIDE the sheet")
+
+    def test_the_maps_are_measured_rather_than_assumed(self):
+        """Two rows of near-square maps in a 142 mm page: height binds, not width. The panel
+        ratio is read off the real picture, because a guess would either squash the maps or
+        push the second row off the bottom."""
+        self.assertIn("panels[0]?.w && panels[0]?.h ? panels[0].w / panels[0].h", self.src)
+
+
+class TheAlertButtonFollowsTheSelection(SimpleTestCase):
+    """The Alert report is written about ONE hazard, so it is disabled until one is picked.
+
+    The trap it fell into is worth a test of its own. The board renders its header once, in
+    #drawAll(); every later redraw (#draw) rewrites only the controls and the body. So anything
+    in the header that depends on the selection is frozen at the moment the board opened - and
+    the board opens with nothing picked. The button was therefore born disabled and STAYED
+    disabled for the whole session however many hazards were ticked, while its tooltip went on
+    telling the operator to pick a hazard they had already picked.
+    """
+
+    def setUp(self):
+        self.js = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"),
+                          encoding="utf-8").read()
+
+    def test_the_header_is_patched_on_every_draw(self):
+        self.assertIn("#syncHeader() {", self.js)
+        self.assertRegex(self.js, r"this\.#syncHeader\(\);[\s\S]{0,400}?this\.#syncMap\(\);")
+
+    def test_it_is_the_selection_that_decides_and_the_button_is_really_enabled(self):
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,420}?const noPick = this\.#nothingPicked\(\);")
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,520}?btn\.disabled = noPick;")
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,560}?btn\.toggleAttribute\(\"data-nopick\", noPick\);")
+
+    def test_the_tooltip_cannot_drift_from_the_state(self):
+        """One helper writes the tooltip for the first render and for every patch, so the
+        button can never say 'pick a hazard first' while being enabled, or the reverse."""
+        self.assertIn("#alertTip(noPick) {", self.js)
+        self.assertIn("btn.title = this.#alertTip(noPick);", self.js)
+        self.assertIn('title="${esc(this.#alertTip(!!noPick))}"', self.js)
+
+class TheWatchAsksForDarkLabelledPanels(SimpleTestCase):
+    """The sheet is navy, so a white panel sits on it like a hole, and the panels are the only
+    place the sheet names a district on a map. Both are server-side flags, so the sheet has to
+    ask for them: without the query the export silently goes back to white, unlabelled maps."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+
+    def test_the_weekly_panel_request_carries_all_three_flags(self):
+        m = re.search(r"snapshot/\$\{d\.day\}\.png\?([^`'\"]+)", self.src)
+        self.assertIsNotNone(m, "the weekly no longer fetches panels by day")
+        q = m.group(1)
+        for flag in ("bare=1", "dark=1", "dlabels=1"):
+            self.assertIn(flag, q, "the weekly panel request dropped %s" % flag)

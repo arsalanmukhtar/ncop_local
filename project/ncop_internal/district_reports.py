@@ -1186,8 +1186,22 @@ def build_gfs(key):
 
     ee_ = ews._ee()
     run_dt, maxh = gfs_run(ee_)
-    today = datetime.now(timezone.utc).date()
-    days = [today + timedelta(days=k) for k in range(GFS_DAYS)]
+    # The board indexes every hazard by PKT calendar day (decision_board._today), and
+    # board_models.second_opinion looks these frames up by their real ISO date. Indexing from
+    # the UTC date instead put the first frame on a day the board never asks about - wasted
+    # Earth Engine work - and left the board's furthest day with no GFS opinion at all, for
+    # the five hours each night when the two dates differ. The dates themselves were never
+    # mismatched (the lookup is by date, not by lead number), so no comparison was ever wrong;
+    # it was a coverage and cost problem, not a correctness one.
+    #
+    # Keep only the days this run covers to the END of the day: a day sampled to 18:00 would
+    # bias a daily minimum low, and a day past the run's reach would come back empty. Dropping
+    # one is safe because second_opinion reads these by date and already tolerates a missing
+    # one (`by_day.get(day, ([], []))`); the >= 192 h run guard keeps at least seven.
+    today = datetime.now(timezone(timedelta(hours=5))).date()
+    reach = run_dt + timedelta(hours=maxh)
+    days = [d for d in (today + timedelta(days=k) for k in range(GFS_DAYS))
+            if datetime(d.year, d.month, d.day, 23, tzinfo=timezone.utc) <= reach]
     grids = _compute_stack(ee_, _gfs_images(ee_, key, days, run_dt))
     g = _EC
     idx = cell_index(g["west"], g["north"], g["res"], -g["res"], g["cols"], g["rows"])
@@ -1486,9 +1500,48 @@ def _xy(lon, lat, top, H, box=None):
     return (np.asarray(lon) - west) / (east - west) * SNAP_W, top + (my0 - _merc(np.asarray(lat))) / (my0 - my1) * H
 
 
-def snapshot_png(key, index):
+# Two palettes for the same map. The light one is NCOP's own, and is what every layer in the
+# sidebar uses. The dark one exists for the Weekly Weather Watch, whose sheet is a navy
+# bulletin that a white panel sits badly on. Its values are READ FROM the Stadia Alidade
+# Smooth Dark style the board already offers as a basemap (tiles.stadiamaps.com/styles/
+# alidade_smooth_dark.json, fetched 21 Dec 2026: background hsl(0,0%,20%), water #222,
+# boundaries hsla(353,34%,80%,30%), place labels #9aa2ac on a #333 halo) rather than invented,
+# so the printed panel and the screen basemap are the same map in the same colours. The style
+# itself is not used: it is a browser vector style needing an API key and a GL renderer, and
+# NCOP already holds the relief, the boundaries and the labels it draws from.
+SNAP_PALETTE = {
+    "light": {"land_in": (247, 244, 236), "land_out": (226, 231, 238),
+              "shade_in": (0.55, 0.6), "shade_out": (0.75, 0.35),
+              "edges": (((120, 130, 145), 0.4), ((40, 50, 65), 0.8), ((20, 28, 40), 1.0)),
+              "ink": (20, 28, 40), "halo": (255, 255, 255), "prov": (60, 70, 85),
+              "dist": (92, 101, 115), "road": (95, 104, 118),
+              "alpha_in": 0.86, "alpha_out": 0.4, "panel": (255, 255, 255)},
+    "dark":  {"land_in": (58, 58, 58), "land_out": (38, 38, 38),
+              "shade_in": (0.62, 0.75), "shade_out": (0.8, 0.3),
+              "edges": (((101, 91, 93), 0.55), ((150, 136, 139), 0.9), ((205, 190, 193), 1.0)),
+              "ink": (208, 213, 219), "halo": (34, 34, 34), "prov": (196, 204, 214),
+              "dist": (154, 162, 172), "road": (120, 126, 134),
+              "alpha_in": 0.92, "alpha_out": 0.45, "panel": (51, 51, 51)},
+}
+
+
+def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
     """PNG of frame `index` of an ECMWF layer: shaded relief, the frame, boundaries, roads, cities,
-    passes, title, legend (with units), scale bar and north arrow."""
+    passes, title, legend (with units), scale bar and north arrow.
+
+    `bare` drops the navy title band and the whole legend block, leaving the map and the things
+    drawn ON it - roads, place names, scale bar, north arrow. That is what a multi-panel sheet
+    needs: the Weekly Weather Watch puts six of these in one grid, where six copies of the same
+    legend would be six illegible duplicates of a legend the sheet prints once underneath.
+
+    `dark` renders in the Alidade Smooth Dark palette (SNAP_PALETTE) instead of NCOP's light
+    one, so a panel printed on the Watch's navy sheet reads as part of the sheet.
+
+    `dlabels` adds DISTRICT names beneath the province names. All 163 will not fit on one
+    1100 px map, so they are placed largest-district-first and any name whose box would touch
+    something already on the map is left off: the map says fewer names legibly rather than
+    more names on top of each other.
+    """
     from PIL import Image, ImageDraw
     from . import ews_layers as ews
     if key not in ECMWF:
@@ -1509,7 +1562,7 @@ def snapshot_png(key, index):
         if doc and doc.get("_road_levels") and len(doc["_road_levels"]) >= len(frames) and \
                 doc["frames"][index]["key"] == re.sub(r"[^0-9A-Za-z]", "", f.get("time") or f["date"]):
             road_layer = doc["_road_levels"][index]
-    suffix = "_roads" if road_layer is not None else ""
+    suffix = _snap_suffix(road_layer is not None, bare, dark, dlabels)
     out_path = os.path.join(folder, f"{os.path.splitext(os.path.basename(src_path))[0]}_v{SNAP_VERSION}{suffix}.png")
     if os.path.exists(out_path):
         with open(out_path, "rb") as fh:
@@ -1535,25 +1588,29 @@ def snapshot_png(key, index):
     except Exception:
         log.warning("snapshot relief unavailable", exc_info=True)
         shade = np.full(g["LON"].shape + (1,), 0.7, np.float32)
-    land_in, land_out = np.array([247, 244, 236], np.float32), np.array([226, 231, 238], np.float32)
-    shade_k = np.where(inside, 0.55 + 0.6 * shade, 0.75 + 0.35 * shade)           # stronger relief inside Pakistan
+    PAL = SNAP_PALETTE["dark" if dark else "light"]
+    land_in = np.array(PAL["land_in"], np.float32)
+    land_out = np.array(PAL["land_out"], np.float32)
+    (si0, si1), (so0, so1) = PAL["shade_in"], PAL["shade_out"]
+    shade_k = np.where(inside, si0 + si1 * shade, so0 + so1 * shade)   # stronger relief inside Pakistan
     base = np.where(inside, land_in, land_out) * np.clip(shade_k, 0, 1.1)
-    a = px[..., 3:4] / 255.0 * np.where(inside, 0.86, 0.4)
+    a = px[..., 3:4] / 255.0 * np.where(inside, PAL["alpha_in"], PAL["alpha_out"])
     rgb = base * (1 - a) + px[..., :3] * a
-    for mask, col, k in ((g["dedge"], (120, 130, 145), 0.4), (g["pedge"], (40, 50, 65), 0.8), (g["nedge"], (20, 28, 40), 1.0)):
+    for mask, (col, k) in zip((g["dedge"], g["pedge"], g["nedge"]), PAL["edges"]):
         rgb[mask] = rgb[mask] * (1 - k) + np.array(col, np.float32) * k
     mapimg = Image.fromarray(rgb.clip(0, 255).astype(np.uint8), "RGB")
 
     legend = _snap_legend(key)
     per_row = 6
-    title_h = 64
+    title_h = 0 if bare else 64
     leg_rows = (len(legend) + per_row - 1) // per_row
-    leg_h = 40 + 22 * leg_rows + (64 if road_layer is not None else 0) + 26
-    canvas = Image.new("RGB", (SNAP_W, title_h + H + leg_h), (255, 255, 255))
+    leg_h = 0 if bare else 40 + 22 * leg_rows + (64 if road_layer is not None else 0) + 26
+    canvas = Image.new("RGB", (SNAP_W, title_h + H + leg_h), PAL["panel"])
     canvas.paste(mapimg, (0, title_h))
     d = ImageDraw.Draw(canvas)
     # Title band.
-    d.rectangle([0, 0, SNAP_W, title_h], fill=(11, 46, 89))
+    if not bare:
+        d.rectangle([0, 0, SNAP_W, title_h], fill=(11, 46, 89))
     when = f.get("time")
     if when:
         dt = datetime.fromisoformat(when)
@@ -1562,10 +1619,12 @@ def snapshot_png(key, index):
     else:
         when_txt = datetime.fromisoformat(f["date"]).strftime("%A %d %B %Y")
     title, unit = SNAP_TITLES.get(key, (ews.LAYERS[key]["label"], ""))
-    d.text((14, 8), title, font=_font(22, True), fill=(255, 255, 255))
-    d.text((14, 38), when_txt, font=_font(15), fill=(205, 222, 242))
-    src_txt = f"Forecast: {layer.get('source') or 'ECMWF IFS'}"
-    d.text((SNAP_W - 14 - d.textlength(src_txt, font=_font(11)), 42), src_txt, font=_font(11), fill=(169, 200, 234))
+    if not bare:
+        d.text((14, 8), title, font=_font(22, True), fill=(255, 255, 255))
+        d.text((14, 38), when_txt, font=_font(15), fill=(205, 222, 242))
+        src_txt = f"Forecast: {layer.get('source') or 'ECMWF IFS'}"
+        d.text((SNAP_W - 14 - d.textlength(src_txt, font=_font(11)), 42), src_txt,
+               font=_font(11), fill=(169, 200, 234))
     # Roads: thin grey network on every map; coloured by impact where the layer has road impacts.
     P = road_points()
     if P is not None:
@@ -1580,34 +1639,48 @@ def snapshot_png(key, index):
             _advisory_markers(d, key, P, adv, rx, ry)
         else:
             for k2 in range(0, len(rx), 2):
-                d.point((rx[k2], ry[k2]), fill=(95, 104, 118))
-    # Province names, cities, passes.
+                d.point((rx[k2], ry[k2]), fill=PAL["road"])
+    # Province names, cities, passes. `taken` collects the box every label occupies, so the
+    # district names added last can be placed only where nothing is already written.
+    taken = []
     for name, x, y in g["labels"]:
         tw = d.textlength(name.upper(), font=_font(12, True))
-        d.text((x - tw / 2, title_h + y - 7), name.upper(), font=_font(12, True), fill=(60, 70, 85), stroke_width=3, stroke_fill=(255, 255, 255))
+        d.text((x - tw / 2, title_h + y - 7), name.upper(), font=_font(12, True),
+               fill=PAL["prov"], stroke_width=3, stroke_fill=PAL["halo"])
+        taken.append((x - tw / 2 - 2, title_h + y - 9, x + tw / 2 + 2, title_h + y + 9))
     cx, cy = _xy([c[1] for c in SNAP_CITIES], [c[2] for c in SNAP_CITIES], title_h, H)
     for (name, _, _), x, y in zip(SNAP_CITIES, cx, cy):
-        d.ellipse([x - 3.5, y - 3.5, x + 3.5, y + 3.5], fill=(255, 255, 255), outline=(20, 28, 40), width=2)
-        d.text((x + 6, y - 8), name, font=_font(12, True), fill=(20, 28, 40), stroke_width=2, stroke_fill=(255, 255, 255))
+        d.ellipse([x - 3.5, y - 3.5, x + 3.5, y + 3.5], fill=PAL["halo"], outline=PAL["ink"], width=2)
+        d.text((x + 6, y - 8), name, font=_font(12, True), fill=PAL["ink"],
+               stroke_width=2, stroke_fill=PAL["halo"])
+        taken.append((x - 5, y - 10, x + 8 + d.textlength(name, font=_font(12, True)), y + 10))
     qx, qy = _xy([p_[1] for p_ in SNAP_PASSES], [p_[2] for p_ in SNAP_PASSES], title_h, H)
     for (name, _, _, elev_m), x, y in zip(SNAP_PASSES, qx, qy):
-        d.polygon([(x, y - 6), (x - 6, y + 5), (x + 6, y + 5)], fill=(20, 28, 40), outline=(255, 255, 255))
-        d.text((x + 8, y - 6), f"{name} ({elev_m:,} m)", font=_font(11), fill=(20, 28, 40), stroke_width=2, stroke_fill=(255, 255, 255))
+        d.polygon([(x, y - 6), (x - 6, y + 5), (x + 6, y + 5)], fill=PAL["ink"], outline=PAL["halo"])
+        lab = f"{name} ({elev_m:,} m)"
+        d.text((x + 8, y - 6), lab, font=_font(11), fill=PAL["ink"], stroke_width=2, stroke_fill=PAL["halo"])
+        taken.append((x - 7, y - 8, x + 10 + d.textlength(lab, font=_font(11)), y + 8))
     # Scale bar (at 30° N) and north arrow.
     km_per_px = (_WIN["east"] - _WIN["west"]) * 111.32 * np.cos(np.radians(30)) / SNAP_W
     bar_px = 200 / km_per_px
     bx, by = 18, title_h + H - 26
-    d.rectangle([bx - 6, by - 18, bx + bar_px + 46, by + 10], fill=(255, 255, 255))
-    d.rectangle([bx, by, bx + bar_px / 2, by + 5], fill=(20, 28, 40))
-    d.rectangle([bx + bar_px / 2, by, bx + bar_px, by + 5], fill=(255, 255, 255), outline=(20, 28, 40))
-    d.text((bx, by - 16), "0", font=_font(11), fill=(20, 28, 40))
-    d.text((bx + bar_px / 2 - 10, by - 16), "100", font=_font(11), fill=(20, 28, 40))
-    d.text((bx + bar_px - 10, by - 16), "200 km", font=_font(11), fill=(20, 28, 40))
+    d.rectangle([bx - 6, by - 18, bx + bar_px + 46, by + 10], fill=PAL["halo"])
+    d.rectangle([bx, by, bx + bar_px / 2, by + 5], fill=PAL["ink"])
+    d.rectangle([bx + bar_px / 2, by, bx + bar_px, by + 5], fill=PAL["halo"], outline=PAL["ink"])
+    d.text((bx, by - 16), "0", font=_font(11), fill=PAL["ink"])
+    d.text((bx + bar_px / 2 - 10, by - 16), "100", font=_font(11), fill=PAL["ink"])
+    d.text((bx + bar_px - 10, by - 16), "200 km", font=_font(11), fill=PAL["ink"])
+    taken.append((bx - 8, by - 20, bx + bar_px + 48, by + 12))
     ax, ay = SNAP_W - 34, title_h + 18
-    d.polygon([(ax, ay), (ax - 9, ay + 24), (ax, ay + 18), (ax + 9, ay + 24)], fill=(20, 28, 40))
-    d.text((ax - 5, ay + 26), "N", font=_font(13, True), fill=(20, 28, 40))
-    # Legend.
+    d.polygon([(ax, ay), (ax - 9, ay + 24), (ax, ay + 18), (ax + 9, ay + 24)], fill=PAL["ink"])
+    d.text((ax - 5, ay + 26), "N", font=_font(13, True), fill=PAL["ink"])
+    taken.append((ax - 12, ay - 2, ax + 12, ay + 42))
+    if dlabels:
+        _district_labels(d, taken, title_h, H, PAL)
+    # Legend. A bare panel has none: the sheet that embeds it prints one legend for all of them.
     y0 = title_h + H + 10
+    if bare:
+        return _snap_encode(canvas, key, road_layer, out_path, folder, frames)
     d.text((14, y0), f"{title}{f' ({unit})' if unit else ''}", font=_font(13, True), fill=(20, 28, 40))
     cw = (SNAP_W - 28) / per_row
     for k2, (col, lab) in enumerate(legend):
@@ -1636,6 +1709,37 @@ def snapshot_png(key, index):
     d.text((14, yr + 4 if road_layer is None and P is None else yr + 4), "", font=_font(11))
     foot = "Map: NCOP · boundaries: NCOP district layer · relief: SRTM · roads: NHA (GCOP)"
     d.text((SNAP_W - 14 - d.textlength(foot, font=_font(10)), canvas.height - 18), foot, font=_font(10), fill=(140, 150, 165))
+    return _snap_encode(canvas, key, road_layer, out_path, folder, frames)
+
+
+# The cached variants of one frame. Written in ONE place and read by both the cache key and
+# the prune, because the two drifting apart is silent and expensive: a suffix the prune does
+# not know about is deleted by the next ordinary render, so the variant is never cached and
+# is rebuilt from scratch every time it is asked for. That is exactly what happened when the
+# dark Weekly Watch panels were added against a hardcoded list (21 Dec 2026): all six were
+# deleted on the next map snapshot and cost 5.6 s each on every export instead of 0.4 s.
+_SNAP_VARIANTS = ("_roads", "_bare", "_dark", "_dl")
+
+
+def _snap_suffix(roads, bare, dark, dlabels):
+    """The cache suffix for one combination of variants, in a fixed order."""
+    on = (roads, bare, dark, dlabels)
+    return "".join(v for v, want in zip(_SNAP_VARIANTS, on) if want)
+
+
+def _snap_all_suffixes():
+    """Every suffix _snap_suffix can produce, so the prune keeps all of them."""
+    out = [""]
+    for v in _SNAP_VARIANTS:
+        out += [s + v for s in out]
+    return sorted(set(out))
+
+
+def _snap_encode(canvas, key, road_layer, out_path, folder, frames):
+    """Quantise, write and prune. Shared by the full snapshot and the bare one so the two can
+    never drift apart on caching - and so the prune keeps EVERY variant of every live frame
+    rather than deleting whichever one it was not asked for."""
+    from PIL import Image
     buf = io.BytesIO()
     canvas.quantize(256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).save(buf, "PNG", optimize=True)
     data = buf.getvalue()
@@ -1646,7 +1750,8 @@ def snapshot_png(key, index):
         fh.write(data)
     os.replace(tmp, out_path)
     keep = {os.path.basename(out_path)} | {f"{os.path.splitext(os.path.basename(x['url']))[0]}_v{SNAP_VERSION}{sfx}.png"
-                                             for x in frames for sfx in ("", "_roads")}
+                                           for x in frames
+                                           for sfx in _snap_all_suffixes()}
     for old in os.listdir(folder):                   # drop frames of superseded runs
         if old.endswith(".png") and old not in keep:
             try:
@@ -1654,6 +1759,70 @@ def snapshot_png(key, index):
             except OSError:
                 pass
     return data
+
+
+# District names sit BELOW the cities and the provinces in the hierarchy, so they are drawn
+# smaller than both (cities and province names are 12 px here).
+#
+# They cannot be sized to be readable at the Weekly Watch's printed panel size, and nothing on
+# these maps is. A Watch panel is about 53.6 mm wide for SNAP_W px, so one pixel prints at
+# roughly 0.049 mm: the existing 12 px city labels print at 0.58 mm, which is already a smudge
+# on paper and is read by zooming the PDF, which is how these sheets are actually used.
+# MEASURED 21 Dec 2026, names placed without overlapping anything, against printed height:
+#
+#     font 10 px -> 0.49 mm, 122 of 163     font 28 px -> 1.36 mm, 45 of 163
+#     font 16 px -> 0.78 mm,  88 of 163     font 34 px -> 1.66 mm, 38 of 163
+#     font 22 px -> 1.07 mm,  63 of 163     font 40 px -> 1.95 mm, 28 of 163
+#
+# So six maps of Pakistan on one 297 x 142 mm sheet cannot carry more than about 38 district
+# names that are legible WITHOUT zooming - a property of the paper, not of this code - and at
+# that size they tower over the cities and provinces and bury the rain they are meant to sit
+# beside (tried, 21 Dec 2026, and rejected on looking at it). 11 px keeps the hierarchy
+# intact and labels 110 of the 163. Readable-at-print district names need a bigger panel,
+# which is a decision about the sheet rather than about the map.
+DLABEL_PX = 11
+
+
+def _district_labels(draw, taken, title_h, H, P, font_px=DLABEL_PX):
+    """District names, as many as will fit without touching anything already on the map.
+
+    All 163 will not fit - the small districts of central Punjab are a few pixels across - so
+    this is a placement problem, not a drawing one. The rule is the ordinary cartographic one:
+    work from the largest district down, and drop any name whose box would overlap a name
+    already placed (the province names, the cities, the passes, the scale bar and the north
+    arrow are all in `taken` by the time this runs). A name that does not fit is left off
+    rather than overprinted, because two names on top of each other identify neither district.
+
+    Largest-first is deliberate: a big district has the room for its name and is what a reader
+    orients by, and dropping it to squeeze in three small ones makes the map harder to read,
+    not easier. The cities are labelled separately and are the primary anchors.
+    """
+    R = raster()
+    counts = R.get("counts")
+    if counts is None:
+        return 0
+    order = sorted(range(len(R["meta"])), key=lambda i: -int(counts[i]))
+    font = _font(font_px)
+    placed = 0
+    for i in order:
+        m = R["meta"][i]
+        cen = m.get("centroid")
+        if not cen:
+            continue
+        x, y = _xy([cen[0]], [cen[1]], title_h, H)
+        x, y = float(x[0]), float(y[0])
+        name = m["name"]
+        w = draw.textlength(name, font=font)
+        box = (x - w / 2 - 2, y - font_px / 2 - 2, x + w / 2 + 2, y + font_px / 2 + 2)
+        if box[0] < 2 or box[2] > SNAP_W - 2 or box[1] < title_h + 2 or box[3] > title_h + H - 2:
+            continue
+        if any(box[0] < t[2] and t[0] < box[2] and box[1] < t[3] and t[1] < box[3] for t in taken):
+            continue
+        draw.text((box[0] + 2, box[1] + 2), name, font=font, fill=P["dist"],
+                  stroke_width=2, stroke_fill=P["halo"])
+        taken.append(box)
+        placed += 1
+    return placed
 
 
 def _advisory_markers(d, key, P, adv, rx, ry):
@@ -2387,14 +2556,23 @@ class DistrictReportMapView(View):
 
 
 class DistrictReportSnapshotView(View):
-    """GET /api/district-reports/<key>/snapshot/<index>.png - map snapshot of one ECMWF frame."""
+    """GET /api/district-reports/<key>/snapshot/<index>.png - map snapshot of one ECMWF frame.
+
+    ?bare=1 leaves off the title band and the legend block, for a sheet that prints six
+    panels under one shared legend of its own. ?dark=1 renders in the Alidade Smooth Dark
+    palette and ?dlabels=1 adds district names, both for the Weekly Weather Watch.
+    """
 
     def get(self, request, key, index):
         from django.http import HttpResponse
         if key not in ECMWF:
             return JsonResponse({"error": "unknown layer"}, status=404)
+        yes = ("1", "true", "yes")
+        bare = request.GET.get("bare") in yes
+        dark = request.GET.get("dark") in yes
+        dlabels = request.GET.get("dlabels") in yes
         try:
-            png = snapshot_png(key, int(index))
+            png = snapshot_png(key, int(index), bare=bare, dark=dark, dlabels=dlabels)
         except IndexError:
             return JsonResponse({"error": "no such frame"}, status=404)
         except Exception as e:

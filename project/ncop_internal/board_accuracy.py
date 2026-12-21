@@ -185,6 +185,35 @@ LANES = [
      "says": "FFD bulletins are the official product; NCOP repeats rather than re-forecasts.",
      "gap": "Only 27% of observed historical flooding fell inside the river envelopes NCOP "
             "uses for exposure, so flooding away from the main rivers is under-counted."},
+    {"h": "dust", "status": "published",
+     "on": "The dust component of CAMS global composition forecasts, as a daily mean per district",
+     "says": "CAMS is an operational, peer-reviewed assimilation system and the band edges are "
+             "WHO's own PM10 24-hour guideline and first interim target. The choice of an "
+             "absolute band over a local percentile was measured: percentile bands flagged 63 to "
+             "73 of 163 districts whatever the weather was doing, and were rejected for that.",
+     "gap": "Nothing in Pakistan measures dust to check it against - the PM10 stations are in "
+            "cities, far from the Sistan corridor where the dust is. The WHO figures are for PM10 "
+            "as a whole and are applied here to the dust part of it. At 45 km one centroid speaks "
+            "for a whole district. And in western Balochistan dust is chronic: Washuk exceeded the "
+            "guideline on 78 of 92 days, so the lane is a standing condition there, not an event."},
+    {"h": "quake", "status": "published",
+     "on": "The Allen, Wald & Worden (2012) intensity model, on USGS magnitude, depth and epicentre",
+     "says": "A peer-reviewed intensity equation applied as published; its own standard deviation "
+             "is 0.82 to 1.19 MMI units, which is most of a whole degree. The band cut points were "
+             "checked against the 2005 Kashmir and 2013 Awaran earthquakes and reproduce which "
+             "districts were worst hit; no skill score has been computed for Pakistan.",
+     "gap": "No site term and a point source, so it reads low for a long rupture - 2005 Kashmir "
+            "comes out at Warning, not Severe. Hindu Kush earthquakes at 150-250 km depth are "
+            "outside the shallow-crust class the model was fitted for. Intensity is not damage: "
+            "building stock is the missing half and NCOP does not hold it per district."},
+    {"h": "tsunami", "status": "not-checked",
+     "on": "A magnitude, depth and location screen on the USGS feed",
+     "says": "Nothing is modelled and no skill figure exists, because there is nothing here to "
+             "score: it reports that a tsunami-capable earthquake has happened offshore, which is "
+             "a trigger to ask the warning agency.",
+     "gap": "No wave, no arrival time, no run-up and no inundation. USGS states its own oceanic "
+            "flag does not mean a tsunami exists, so this can raise on an event that produces "
+            "none, and it is capped below Severe for that reason."},
     {"h": "glof", "status": "not-checked",
      "on": "PMD's own alert state at a glacier-lake gauge",
      "says": "Official state repeated, not modelled. No skill figure exists.",

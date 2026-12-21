@@ -159,7 +159,34 @@ const REFRESH_MS = 10 * 60 * 1000;
 // level horizon - see decision_board.HAZARD_HORIZON. Past a hazard's horizon its forecast is
 // still drawn, but it no longer ranks a district, so a 15-day window does NOT mean every
 // hazard speaks for 15 days.
-const WINDOWS = [[0, "Today"], [2, "Next 3 days"], [6, "Next 7 days"], [9, "Next 10 days"], [14, "Next 15 days"]];
+// Two KINDS of window, deliberately side by side.
+//
+// The day windows (0, 2, 6, ...) are CALENDAR days in PKT: "Today" is this calendar date,
+// however much of it is left. At 23:00 that is one hour of information, which is not what a
+// duty officer on shift is asking for.
+//
+// The hour windows are ROLLING from this moment. 24/48/72 h is the standard operational
+// triplet: the WMO Manual on the GDPFS (WMO-No. 485, Appendix I-4) defines the SHORT RANGE as
+// beyond 12 h and up to 72 h, with the medium range beyond 72 h and up to 240 h - so the
+// three hour windows cover exactly the short range and the 7/10/15-day windows cover the
+// medium and extended ranges.
+//
+// Reading order is Today, then the three hour windows, then the day windows, so the list runs
+// from the shortest span to the longest however it is measured. Note that "24 hours" and
+// "Today" are NOT the same question and both are offered on purpose: at 23:00 today has an
+// hour left in it, while 24 hours still reaches a whole day ahead.
+//
+// A rolling window is resolved to a span of days by #applyWin, because every hazard the board
+// carries is bucketed by day. See the honest limit recorded there.
+const DOW3 = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WINDOW_HOURS = [24, 48, 72];
+const WINDOWS = [[0, "Today"],
+                 ...WINDOW_HOURS.map((h) => [`h${h}`, `${h} hours`]),
+                 [2, "3 days"], [6, "7 days"], [9, "10 days"], [14, "15 days"]];
+// The largest calendar day on offer, read from the table rather than from its last entry: the
+// order here is a presentation choice and a rolling entry's value is a STRING ("h24"), so
+// Math.min against a reordered last element would quietly yield NaN.
+const WIN_MAX_DAY = Math.max(...WINDOWS.map(([v]) => (typeof v === "number" ? v : 0)));
 const LEAD_DECAY = (d) => (d <= 0 ? 1 : d <= 2 ? 0.85 : 0.6);
 // District risk classes (MHVRA, INFORM thresholds): data colours, never themed.
 const RISK_CLASSES = ["Very low", "Low", "Medium", "High", "Very high"];
@@ -264,7 +291,10 @@ export class DecisionBoardControl {
   // painted all 163 districts before anyone chose what they were looking for.
   // chips starts open, because with nothing selected the chooser IS the board.
   #playTimer = null;                   // the day player's own interval; see #player()
-  #ui = { win: 2, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", fx: false, dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200, pmdEl: new Set(),
+  #hourly = null;
+  #hourIdxCache = null;              // the 3-hourly series, fetched only for a rolling window
+  #hourState = "idle";
+  #ui = { win: 2, winH: null, mapStep: null, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", fx: false, dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200, pmdEl: new Set(),
     // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
     // asked for - which is also what anyone who has set "reduce motion" needs.
     auto: { situation: false, outlook: false, inbox: false } };
@@ -339,7 +369,7 @@ export class DecisionBoardControl {
     el.addEventListener("input", (e) => {
       // Dragging the day slider recolours the map as it moves, and takes the wheel from
       // the player: a scrub that fought a running animation would be unusable.
-      if (e.target?.dataset?.dbUi === "playday") { this.#playPause(); this.#setMapDay(Number(e.target.value), true); return; }
+      if (e.target?.dataset?.dbUi === "playday") { this.#playPause(); this.#posSet(Number(e.target.value), true); return; }
       if (e.target?.dataset?.dbUi === "q") { this.#ui.q = e.target.value; clearTimeout(this._qt); this._qt = setTimeout(() => this.#draw(), 150); }
       // The District view's own search. It picks a district outright as soon as what has been
       // typed matches exactly one, so the common case needs no second click.
@@ -525,6 +555,24 @@ export class DecisionBoardControl {
   // 578 static records, so they are NOT in the board document (which is polled
   // every ten minutes): they come from their own endpoint, once, on the first
   // drill-down, and are kept for the life of the page.
+  // The 3-hourly series for the rolling windows. Fetched ONLY when one is picked: it is
+  // about 260 kB and costs the server ~10 s of Earth Engine, and most sessions never leave
+  // the calendar windows. Cached on the server per run, so a second window costs nothing.
+  async #loadHourly() {
+    if (this.#hourState === "loading" || this.#hourState === "ready") return;
+    this.#hourState = "loading";
+    try {
+      const r = await fetch(`${API}hourly/`, { credentials: "same-origin" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      this.#hourly = await r.json();
+      this.#hourState = "ready";
+    } catch (e) {
+      console.warn("[decision-board] hourly", e);
+      this.#hourState = "failed";
+    }
+    if (this.#isOpen()) this.#draw();
+  }
+
   async #loadTehsils() {
     if (this.#tehState === "loading" || this.#tehState === "ready") return;
     this.#tehState = "loading";
@@ -604,6 +652,94 @@ export class DecisionBoardControl {
    *  district's card whether or not their chip is on — that is what makes them
    *  background rather than hidden. */
   #hzOn(h) { return this.#ui.hazards.has(h); }
+
+  /** Which segment button is lit: a rolling window is "h24", a calendar one is its day span. */
+  #winValue() { return this.#ui.winH ? `h${this.#ui.winH}` : this.#ui.win; }
+
+  /** Hours elapsed in the PKT day, as a fraction. The board's day indices are PKT calendar
+   *  days (see decision_board._today), so a rolling window has to be measured from the same
+   *  clock or it would select the wrong days twice a day. */
+  #pktHour() {
+    const now = new Date();
+    const pkt = new Date(now.getTime() + (now.getTimezoneOffset() + 300) * 60000);  // UTC+5, no DST
+    return pkt.getHours() + pkt.getMinutes() / 60;
+  }
+
+  /** Turn a rolling hour window into the span of day buckets it touches.
+   *
+   *  Day k covers [24k, 24k+24) hours from midnight today; the window covers [t, t+H). They
+   *  overlap when 24k < t+H, so the last day needed is ceil((t + H) / 24) - 1. At midnight a
+   *  24 h window is today alone; at 10:00 it is today and tomorrow, which is correct - there
+   *  genuinely is weather within 24 hours if tomorrow morning is bad.
+   *
+   *  THE HONEST LIMIT, and it is stated on the control itself: every hazard on this board is
+   *  bucketed by DAY, because that is what the daily aggregates are (ECMWF total precipitation
+   *  is acc(b)-acc(a) over a whole day, the gust is the day's peak, cold is the day's minimum).
+   *  So a rolling window can say "a day at this level overlaps the next 24 hours". It cannot
+   *  say "this level occurs inside the next 24 hours" - the part of the day that earned the
+   *  level may fall outside the window. Including the day is the safe direction for a warning
+   *  board: it can read early, never late.
+   *
+   *  Re-run on every draw, so the window follows the clock and corrects itself over midnight.
+   */
+  #applyWin() {
+    const h = this.#ui.winH;
+    if (!h) return;
+    this.#ui.win = Math.max(0, Math.min(WIN_MAX_DAY, Math.ceil((this.#pktHour() + h) / 24) - 1));
+    // The span can SHRINK as well as grow: crossing midnight takes a 24 h window from two
+    // days back to one. A map day left outside the window would then colour a day the board
+    // is no longer ranking, so it is pulled back here rather than only on the click path.
+    const k = Number(this.#ui.mapDay);
+    if (Number.isFinite(k) && k > this.#ui.win) this.#ui.mapDay = "win";
+  }
+
+  /** The window in words, for the badge, the legend and the report. */
+  #winLabel() {
+    if (this.#ui.winH) return `next ${this.#ui.winH} hours`;
+    return (WINDOWS.find(([v]) => v === this.#ui.win)?.[1] || "").toLowerCase();
+  }
+
+  /** What a window that reaches past the medium-range mark actually covers.
+   *
+   *  Measured on the live document: between the 7-day and 15-day windows only COLD gains any
+   *  district (92 -> 123 at Watch or above), and the Warning+ total does not move at all. The
+   *  reason is the per-hazard level horizons the server already publishes - rain stops at day
+   *  9, snow, storm, avalanche and air at day 6 - so a 15-day window is a cold-and-heat window
+   *  wearing a general label. Saying so costs nothing: the caps are already in the document,
+   *  no extra request, no extra compute. Silence here would let an operator read an empty
+   *  stretch of days as "nothing expected" when it is really "nothing forecast this far".
+   */
+  #winNote() {
+    const doc = this.#doc, hz = doc.horizon || {}, per = hz.per_hazard || {};
+    const win = this.#ui.win;
+    const picked = Object.keys(doc.hazards || {}).filter((k) => this.#hzOn(k));
+    if (!picked.length) return "";
+    const cap = (k) => (per[k] == null ? (hz.default ?? 6) : per[k]);
+    // A hazard is "short" when its last forecast day falls INSIDE the window: the window is
+    // asking for days it has nothing to say about. Naming the ones that STOP is the useful
+    // half - with every hazard picked, fourteen of eighteen reach day 14 and listing those
+    // says nothing, while the four that stop at day 6 are what an operator needs to know.
+    const short = picked.filter((k) => cap(k) < win);
+    if (!short.length) return "";
+    if (short.length === picked.length && picked.length > 1) {
+      return `every hazard picked stops before day ${win + 1} – the later days repeat each one's last forecast day`;
+    }
+    // Grouped by the day they stop, because they do not all stop together: snow, storm,
+    // avalanche and air end at day 6, rain, wind and landslide at day 9.
+    const byCap = new Map();
+    for (const k of short) {
+      const c = cap(k);
+      if (!byCap.has(c)) byCap.set(c, []);
+      byCap.get(c).push(String(doc.hazards[k]).toLowerCase());
+    }
+    const parts = [...byCap.entries()].sort((a, b) => a[0] - b[0]).map(([c, names]) => {
+      const txt = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3} more`
+        : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+          : names[0];
+      return `${txt} stop${names.length > 1 ? "" : "s"} at day ${c + 1}`;
+    });
+    return `${parts.join("; ")} – later days repeat the last day forecast`;
+  }
 
   /** Is this ENTRY in play? #hzOn answers for a whole lane; PMD is thirteen different hazards
    *  sharing one lane, so it also has to be asked which of them. An empty set means all of
@@ -712,6 +848,10 @@ export class DecisionBoardControl {
 
   #draw() {
     if (!this.#doc || !this.#isOpen()) return;
+    // A rolling window is measured from NOW, so it is re-resolved here rather than when the
+    // button was pressed: a board left open across midnight would otherwise keep yesterday's
+    // span, and "next 24 hours" would quietly mean something else by morning.
+    this.#applyWin();
     // Both searches redraw on a debounce, and the redraw replaces the markup they
     // live in, so without this the caret jumps out of the box mid-word and the
     // next letter goes nowhere. Remember which control had it and where.
@@ -745,6 +885,7 @@ export class DecisionBoardControl {
         if (keep.start != null) try { back.setSelectionRange(keep.start, keep.end); } catch { /* not a text field */ }
       }
     }
+    this.#syncHeader();        // the header is not rebuilt here, so its live bits are patched
     this.#syncMap();
     this.#syncSus();
     this.#syncFrame();
@@ -829,6 +970,26 @@ export class DecisionBoardControl {
       <b>Refreshing ${p.done} of ${p.total}</b>${run ? `<span>${esc(run.label)}</span>` : ""}`;
   }
 
+  /** Why the Alert report may or may not be run, in the words the button carries. */
+  #alertTip(noPick) {
+    return noPick ? "Pick a hazard first: an alert report is written about one hazard."
+      : `${REPORT_KINDS.alert.title}. Uses the hazard and province now selected.`;
+  }
+
+  /** The header is rendered ONCE by #drawAll(); #draw() rewrites only the controls and the
+   *  body. Anything in the header that depends on the selection therefore has to be patched
+   *  in here on every draw. Without this the Alert button kept the state it was born with -
+   *  disabled, because nothing is picked when the board opens - and stayed greyed out for the
+   *  whole session however many hazards were ticked. */
+  #syncHeader() {
+    const btn = this.#el?.querySelector('[data-db-act="report"][data-kind="alert"]');
+    if (!btn) return;
+    const noPick = this.#nothingPicked();
+    btn.disabled = noPick;
+    btn.toggleAttribute("data-nopick", noPick);
+    btn.title = this.#alertTip(noPick);
+  }
+
   #header() {
     const doc = this.#doc;
     const ui = this.#ui;
@@ -845,7 +1006,7 @@ export class DecisionBoardControl {
           </select>
           <button type="button" data-db-act="report" data-kind="advisory" title="${esc(REPORT_KINDS.advisory.title)}">Advisory</button>
           <button type="button" data-db-act="report" data-kind="weekly" title="${esc(REPORT_KINDS.weekly.title)}">Weekly</button>
-          <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${noPick ? "Pick a hazard first: an alert report is written about one hazard." : `${esc(REPORT_KINDS.alert.title)}. Uses the hazard and province now selected.`}">Alert</button></span>` : ""}
+          <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${esc(this.#alertTip(!!noPick))}">Alert</button></span>` : ""}
         <button type="button" data-db-act="refresh" title="Refresh now">↻</button>
         <button type="button" data-db-act="reset" title="Reset size and position" aria-label="Reset size and position">⤢</button>
         <button type="button" data-db-act="close" aria-label="Close" title="Close">×</button>
@@ -856,7 +1017,13 @@ export class DecisionBoardControl {
     const doc = this.#doc, ui = this.#ui;
     const provs = [...new Set(doc.districts.map((d) => d.province))].sort();
     // data-db-seg names the group so the guided tour can point at it; nothing reads it otherwise.
-    const seg = (name, items, cur) => `<div class="db-seg" role="group" data-db-seg="${name}">${items.map(([v, l]) => `<button type="button" data-db-set="${name}" data-v="${v}" class="${String(cur) === String(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+    const seg = (name, items, cur, tip) => `<div class="db-seg" role="group" data-db-seg="${name}">${items.map(([v, l]) => `<button type="button" data-db-set="${name}" data-v="${v}"${tip ? ` title="${esc(tip(v, l))}"` : ""} class="${String(cur) === String(v) ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+    // Two kinds of window share this control, and which kind a button is changes what it
+    // means, so each one says so rather than leaving it to be inferred from the label.
+    const winTip = (v) => String(v).startsWith("h")
+      ? `Rolling: the next ${String(v).slice(1)} hours from NOW, not a calendar day. The WMO short range is 12-72 h (Manual on the GDPFS, WMO-No. 485, Appendix I-4). Every hazard here is bucketed by day, so this selects the forecast days that OVERLAP the window - it reads early, never late.`
+      : v === 0 ? "This calendar date in Pakistan time, however much of it is left. At 23:00 that is one hour. For a shift, use a rolling hour window."
+      : `${Number(v) + 1} calendar days in Pakistan time, starting today.`;
     // Readiness is PER HAZARD, not a blanket "the board is busy": PMD warnings
     // and food insecurity do not come from ECMWF, so an ECMWF report still
     // being prepared must not take their chips away.
@@ -878,7 +1045,7 @@ export class DecisionBoardControl {
     const dayMax = this.#playable()?.reach ?? ui.win;
     const days = [["win", "Worst in window"], ["risk", "Risk (MHVRA)"], ...Array.from({ length: dayMax + 1 }, (_, k) => [String(k), k === 0 ? "Today" : k === 1 ? "Tomorrow" : this.#dayLabel(k)])];
     const nFilter = ui.hazards.size;
-    return `<div class="db-ctl-row">${seg("win", WINDOWS, ui.win)}${seg("method", [["worst", "Worst level first"], ["priority", "Priority"]], ui.method)}
+    return `<div class="db-ctl-row">${seg("win", WINDOWS, this.#winValue(), winTip)}${seg("method", [["worst", "Worst level first"], ["priority", "Priority"]], ui.method)}
         <select data-db-ui="province" aria-label="Province"><option value="">All provinces</option>${provs.map((p) => `<option ${ui.province === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
         <input type="search" data-db-ui="q" placeholder="Find district…" value="${esc(ui.q)}" aria-label="Find district">
         <button type="button" class="db-f ${ui.chips ? "on" : ""}" data-db-act="chips"
@@ -886,7 +1053,7 @@ export class DecisionBoardControl {
           aria-expanded="${ui.chips}">Hazards ${nFilter ? `<span class="cnt">${nFilter}</span>` : `<em>none</em>`}</button>
         <label class="db-switch" title="Colour the districts on the map by their level"><input type="checkbox" data-db-ui="map" ${ui.mapOn ? "checked" : ""}> On map</label>
         <label class="db-switch" title="${esc(ui.fx ? (this.#fx?.reason?.() || "Weather is showing inside the districts that have it flagged.") : "Show the weather moving inside the districts that have it flagged. Decoration: it shows which hazard, not how much - the figures on the card are the only amounts.")}"><input type="checkbox" data-db-ui="fx" ${ui.fx ? "checked" : ""} ${ui.mapOn ? "" : "disabled"}> Weather</label>
-        <select data-db-ui="mapday" aria-label="Map shows" title="What the map colours show" ${ui.mapOn ? "" : "disabled"}>${days.map(([v, l]) => `<option value="${v}" ${ui.mapDay === v ? "selected" : ""}>Map: ${esc(l)}</option>`).join("")}</select></div>
+        <select data-db-ui="mapday" aria-label="Map shows" title="What the map colours show" ${ui.mapOn ? "" : "disabled"}>${days.map(([v, l]) => `<option value="${v}" ${ui.mapDay === v ? "selected" : ""}>Map: ${esc(l)}</option>`).join("")}</select>${(() => { const t = this.#winNote(); return t ? `<span class="db-pnote db-winnote">${esc(t)}</span>` : ""; })()}</div>
       <div class="db-ctl-row db-hzrow${ui.chips ? " open" : ""}">${chips}
         <span class="db-hzacts">${nWaiting ? `<span class="db-hzwait" title="These turn on by themselves once their sources are in">${nWaiting} still preparing</span>` : ""}${nFilter ? `<button type="button" class="db-clr" data-db-act="clearhz">clear</button>` : ""}<button type="button" class="db-clr" data-db-act="allhz">select all forecast hazards</button></span></div>
       ${this.#pmdRow()}${this.#player()}`;
@@ -908,6 +1075,31 @@ export class DecisionBoardControl {
   // five times and implies a forecast nobody made. The last day it offers is the furthest
   // the SELECTED hazards may still set a level: playing a snow selection out to day 14
   // would animate ten empty maps.
+  /** Where the player is: a step index in an hour window, a day otherwise. */
+  #posGet() {
+    if (this.#hourMode()) { const n = Number(this.#ui.mapStep); return Number.isFinite(n) ? n : null; }
+    const n = Number(this.#ui.mapDay);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /** The last position on offer. */
+  #posMax() {
+    if (this.#hourMode()) return this.#hourSteps().length - 1;
+    return this.#playable()?.reach ?? 0;
+  }
+
+  #posSet(v, light = false) {
+    if (this.#hourMode() && v !== "win" && v !== "risk") {
+      this.#ui.mapStep = Math.max(0, Math.min(this.#posMax(), Number(v)));
+      this.#susPick = null;
+      this.#syncMap();
+      if (light) this.#paintPlayer(); else this.#draw();
+      return;
+    }
+    this.#ui.mapStep = null;
+    this.#setMapDay(v, light);
+  }
+
   #playable() {
     const doc = this.#doc, ui = this.#ui;
     if (!doc || !ui.mapOn || ui.win < 1 || this.#nothingPicked()) return null;
@@ -917,8 +1109,64 @@ export class DecisionBoardControl {
     const def = hz.default ?? 6;
     const chosen = [...ui.hazards].filter((h) => capped.has(h));
     if (!chosen.length) return null;
+    // An hour window is played over the 3-hourly steps, so its range is the series', not the
+    // week's - and a 24 h window has eight steps to walk where it had one day.
+    if (this.#hourMode()) return { reach: this.#hourSteps().length - 1, chosen, hour: true };
     const reach = Math.min(ui.win, Math.max(...chosen.map((h) => per[h] ?? def)));
     return reach >= 1 ? { reach, chosen } : null;
+  }
+
+  // ------------------------------------------------- the rolling window, three hours at a time
+  // A DAY IS THE WRONG UNIT INSIDE AN HOUR WINDOW. "Next 24 hours" spans one or two day
+  // buckets, so a day player steps it once or twice and shows almost nothing moving. For the
+  // rolling windows the board walks a 3-hourly series instead (board_hourly.py).
+  //
+  // THREE HOURS IS THE MODEL'S OWN STEP, not a preference. ECMWF publishes the open IFS at
+  // steps 0-144 by 3, then by 6, so every rolling window here sits inside the 3-hourly part.
+  // An hourly slider would have to interpolate between published steps and would draw a curve
+  // ECMWF never issued.
+  //
+  // NOT EVERY LANE HAS ONE. Only the lanes the server publishes a sub-daily series for move
+  // every three hours; the rest keep the level of the day the step falls in, because nothing
+  // sub-daily is published for them and repeating a day's level every three hours would look
+  // like a finer forecast than there is. #hourNote() says which is which on screen.
+  #hourMode() { return !!(this.#ui.winH && this.#hourly && this.#hourSteps().length > 1); }
+
+  /** The published steps that fall inside the window as it stands NOW, with their PKT labels. */
+  #hourSteps() {
+    const H = this.#hourly;
+    if (!H || !this.#ui.winH) return [];
+    const now = Date.now(), end = now + this.#ui.winH * 3600e3;
+    const out = [];
+    (H.steps || []).forEach((st, i) => {
+      const t = Date.parse(st.time);
+      if (Number.isFinite(t) && t > now && t <= end) out.push({ i, h: st.h, t });
+    });
+    return out;
+  }
+
+  /** A step's clock time in Pakistan. UTC+5 with no daylight saving, so plain arithmetic. */
+  #hourLabel(t, withDay = true) {
+    const d = new Date(t + 5 * 3600e3), h = d.getUTCHours();
+    const clock = `${((h + 11) % 12) + 1}${h < 12 ? "am" : "pm"}`;
+    return withDay ? `${DOW3[d.getUTCDay()]} ${clock}` : clock;
+  }
+
+  /** Which of the picked hazards actually move every three hours, and which do not. */
+  #hourSplit() {
+    const lanes = this.#hourly?.lanes || {};
+    const picked = [...this.#ui.hazards];
+    return { fine: picked.filter((h) => lanes[h]), daily: picked.filter((h) => !lanes[h]) };
+  }
+
+  #hourNote() {
+    const { fine, daily } = this.#hourSplit();
+    if (!fine.length) return "";
+    const nm = (h) => (this.#doc.hazards?.[h] || h).toLowerCase();
+    const verb = (n, s_, p_) => (n === 1 ? s_ : p_);
+    const a = `${fine.map(nm).join(", ")} ${verb(fine.length, "moves", "move")} every 3 hours`;
+    if (!daily.length) return `${a}.`;
+    return `${a}; ${daily.map(nm).join(", ")} ${verb(daily.length, "holds", "hold")} the day's level - nothing sub-daily is published for ${verb(daily.length, "it", "them")}`;
   }
 
   #dayName(k) {
@@ -967,37 +1215,108 @@ export class DecisionBoardControl {
       picked.size ? `<button type="button" class="db-clr" data-db-act="pmdelclear">show all types</button>` : ""}</div>`;
   }
 
+  /** District name -> its row in the hourly series. The series travels with its own district
+   *  list, so the two are matched by NAME and a change of order on either side cannot
+   *  silently shift every level by one district. */
+  #hourIdx() {
+    if (this.#hourIdxCache?.doc === this.#hourly) return this.#hourIdxCache.map;
+    const map = new Map((this.#hourly?.districts || []).map((n, i) => [n, i]));
+    this.#hourIdxCache = { doc: this.#hourly, map };
+    return map;
+  }
+
+  /** The PKT calendar-day offset a wall-clock instant falls in, counted from the board's own
+   *  `today` - which is how every hazard on the board is bucketed. */
+  #dayOfTime(t) {
+    const d = new Date(t + 5 * 3600e3);          // PKT, no daylight saving
+    const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+    const base = Date.parse(`${this.#doc.today}T00:00:00Z`);
+    return Math.max(0, Math.round((Date.parse(`${iso}T00:00:00Z`) - base) / 86400000));
+  }
+
+  /** Level per district at one 3-hourly step.
+   *
+   *  The lanes with a sub-daily series are read AT the step. Every other picked lane keeps the
+   *  level of the day the step falls in - that is the honest reading, because nothing
+   *  sub-daily is published for them, and it keeps drought, dust, river flood and the rest on
+   *  the map inside an hour window instead of dropping them. */
+  #hourLevelAt(si) {
+    const H = this.#hourly, out = new Map(), idx = this.#hourIdx();
+    const fine = this.#hourSplit().fine.filter((h) => this.#hzOn(h));
+    const dayK = this.#dayOfTime(Date.parse(H.steps[si].time));
+    for (const d of this.#doc.districts) {
+      let lv = 0;
+      const r = idx.get(d.name);
+      if (r != null) {
+        for (const h of fine) {
+          const v = H.lanes[h]?.levels?.[si]?.[r] || 0;
+          if (v > lv) lv = v;
+        }
+      }
+      for (const e of d.hazards) {
+        if (H.lanes[e.h]) continue;              // already read, and at a finer step
+        if (this.#eOn(e) && (e.day ?? 0) === dayK && e.lvl > lv) lv = e.lvl;
+      }
+      out.set(d.name, lv);
+    }
+    return out;
+  }
+
+  /** Worst level and Warning+ count at each step, for the strip under the slider. */
+  #stepLevels(steps) {
+    const prov = this.#ui.province;
+    return steps.map((st, k) => {
+      const lv = this.#hourLevelAt(st.i);
+      let worst = 0, n = 0;
+      for (const d of this.#doc.districts) {
+        if (prov && d.province !== prov) continue;
+        const v = lv.get(d.name) || 0;
+        if (v > worst) worst = v;
+        if (v >= 3) n += 1;
+      }
+      return { k, worst, n, name: this.#hourLabel(st.t), short: this.#hourLabel(st.t, false) };
+    });
+  }
+
   #player() {
     const p = this.#playable();
     if (!p) return "";
     const doc = this.#doc, ui = this.#ui;
-    const n = Number(ui.mapDay);
-    const cur = Number.isFinite(n) ? Math.min(n, p.reach) : null;      // null: the map is on "worst" or "risk"
+    const hour = this.#hourMode();
+    const cur = (() => { const n = this.#posGet(); return n == null ? null : Math.min(n, p.reach); })();
     const playing = !!this.#playTimer;
-    const labels = p.reach <= 9;
-    const strip = this.#dayLevels(p.reach).map((d) => `<button type="button" class="db-pseg${cur === d.k ? " on" : ""}" data-db-act="playday" data-v="${d.k}"
-        style="--c:${d.worst ? doc.colors[d.worst] : "transparent"}"
-        title="${esc(`${this.#dayName(d.k)} \u2014 worst level anywhere: ${doc.ladder[d.worst]}${d.n ? `. ${d.n} district${d.n > 1 ? "s" : ""} at ${doc.ladder[3]} or worse` : ""}`)}"
-        aria-label="${esc(`Show ${this.#dayName(d.k)} on the map`)}"><i aria-hidden="true"></i>${labels ? `<span>${esc(d.k === 0 ? "Today" : this.#dayLabel(d.k))}</span>` : ""}</button>`).join("");
+    // One strip, two units. In an hour window a frame is a 3-hourly step; otherwise a day.
+    const frames = hour
+      ? this.#stepLevels(this.#hourSteps())
+      : this.#dayLevels(p.reach).map((d) => ({ ...d, name: this.#dayName(d.k),
+          short: d.k === 0 ? "Today" : this.#dayLabel(d.k) }));
+    const unit = hour ? "step" : "day";
+    const labels = frames.length <= 10;
+    const strip = frames.map((f) => `<button type="button" class="db-pseg${cur === f.k ? " on" : ""}" data-db-act="playday" data-v="${f.k}"
+        style="--c:${f.worst ? doc.colors[f.worst] : "transparent"}"
+        title="${esc(`${f.name} \u2014 worst level anywhere: ${doc.ladder[f.worst]}${f.n ? `. ${f.n} district${f.n > 1 ? "s" : ""} at ${doc.ladder[3]} or worse` : ""}`)}"
+        aria-label="${esc(`Show ${f.name} on the map`)}"><i aria-hidden="true"></i>${labels ? `<span>${esc(f.short)}</span>` : ""}</button>`).join("");
     const speeds = [[2000, "Slow"], [1200, "1\u00d7"], [600, "Fast"]];
-    return `<div class="db-ctl-row db-playrow" role="group" aria-label="Play the days on the map">
+    return `<div class="db-ctl-row db-playrow" role="group" aria-label="Play the ${unit}s on the map">
       <button type="button" class="db-play${playing ? " on" : ""}" data-db-act="playpause" aria-pressed="${playing}"
-        title="${playing ? "Pause on the day showing" : `Step the map through ${p.reach + 1} days for the hazards selected, and keep going round until you stop it`}">${playing ? "\u23f8 Pause" : "\u25b6 Play days"}</button>
+        title="${playing ? `Pause on the ${unit} showing` : `Step the map through ${frames.length} ${hour ? "three-hour steps" : "days"} for the hazards selected, and keep going round until you stop it`}">${playing ? "\u23f8 Pause" : `\u25b6 Play ${hour ? "hours" : "days"}`}</button>
       <button type="button" class="db-pbtn" data-db-act="playstop"${cur === null && !playing ? " disabled" : ""}
         title="Stop and put the map back to the worst of the whole window">\u23f9</button>
-      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="-1" title="The day before" aria-label="Previous day">\u25c0</button>
+      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="-1" title="The ${unit} before" aria-label="Previous ${unit}">\u25c0</button>
       <span class="db-ptrack">
         <input type="range" class="db-prange" data-db-ui="playday" min="0" max="${p.reach}" step="1" value="${cur ?? 0}"
-          aria-label="Forecast day shown on the map" title="Drag to any day of the window. The map recolours as you drag.">
+          aria-label="Forecast ${unit} shown on the map" title="Drag to any ${unit} of the window. The map recolours as you drag.">
         <span class="db-pticks">${strip}</span>
       </span>
-      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="1" title="The day after" aria-label="Next day">\u25b6</button>
-      <span class="db-pday">${esc(cur === null ? (ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window") : this.#dayName(cur))}</span>
-      <select data-db-ui="playspeed" aria-label="Playback speed" title="How long each day is held on the map">${speeds.map(([v, l]) =>
+      <button type="button" class="db-pbtn" data-db-act="playstep" data-v="1" title="The ${unit} after" aria-label="Next ${unit}">\u25b6</button>
+      <span class="db-pday">${esc(cur === null ? (ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window") : frames[cur]?.name || "")}</span>
+      <select data-db-ui="playspeed" aria-label="Playback speed" title="How long each ${unit} is held on the map">${speeds.map(([v, l]) =>
         `<option value="${v}"${Number(ui.playMs) === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      <span class="db-pnote">${p.reach < ui.win
-        ? `plays to day ${p.reach + 1} of ${ui.win + 1}: no further for the hazards picked`
-        : `${p.chosen.length} of ${ui.hazards.size} hazard${ui.hazards.size > 1 ? "s" : ""} change by day`}</span>
+      <span class="db-pnote">${hour
+        ? esc(this.#hourNote())
+        : p.reach < ui.win
+          ? `plays to day ${p.reach + 1} of ${ui.win + 1}: no further for the hazards picked`
+          : `${p.chosen.length} of ${ui.hazards.size} hazard${ui.hazards.size > 1 ? "s" : ""} change by day`}</span>
     </div>`;
   }
 
@@ -1014,12 +1333,18 @@ export class DecisionBoardControl {
   #paintPlayer() {
     const el = this.#el, row = el?.querySelector(".db-playrow");
     if (!row) return;
-    const k = Number(this.#ui.mapDay);
-    const tracking = Number.isFinite(k);
+    const hour = this.#hourMode();
+    const k = this.#posGet();
+    const tracking = k != null;
     const rng = row.querySelector(".db-prange");
     if (rng && tracking) rng.value = String(k);
     const out = row.querySelector(".db-pday");
-    if (out) out.textContent = tracking ? this.#dayName(k) : (this.#ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window");
+    const nameOf = (i) => {
+      if (!hour) return this.#dayName(i);
+      const st = this.#hourSteps()[i];
+      return st ? this.#hourLabel(st.t) : "";
+    };
+    if (out) out.textContent = tracking ? nameOf(k) : (this.#ui.mapDay === "risk" ? "Risk, not a day" : "Worst in window");
     row.querySelectorAll(".db-pseg").forEach((b) => b.classList.toggle("on", tracking && Number(b.dataset.v) === k));
     const sel = el.querySelector('[data-db-ui="mapday"]');
     if (sel && sel.value !== this.#ui.mapDay) sel.value = this.#ui.mapDay;
@@ -1032,7 +1357,7 @@ export class DecisionBoardControl {
       const on = !!this.#playTimer;
       btn.classList.toggle("on", on);
       btn.setAttribute("aria-pressed", String(on));
-      btn.textContent = on ? "\u23f8 Pause" : "\u25b6 Play days";
+      btn.textContent = on ? "\u23f8 Pause" : (hour ? "\u25b6 Play hours" : "\u25b6 Play days");
     }
     row.querySelector('[data-db-act="playstop"]')?.toggleAttribute("disabled", !tracking && !this.#playTimer);
   }
@@ -1041,9 +1366,9 @@ export class DecisionBoardControl {
     if (this.#playTimer) return this.#playPause();
     const p = this.#playable();
     if (!p) return;
-    // Start from the day on screen if the map is already on one; otherwise from today.
-    const n = Number(this.#ui.mapDay);
-    this.#setMapDay(Number.isFinite(n) ? Math.min(n, p.reach) : 0, true);
+    // Start from the frame on screen if the map is already on one; otherwise from the first.
+    const n = this.#posGet();
+    this.#posSet(n == null ? 0 : Math.min(n, p.reach), true);
     this.#playTimer = setInterval(() => this.#playTick(), Math.max(300, Number(this.#ui.playMs) || 1200));
     this.#paintPlayer();
   }
@@ -1058,32 +1383,31 @@ export class DecisionBoardControl {
   #playStop(reset = true) {
     clearInterval(this.#playTimer);
     this.#playTimer = null;
-    if (reset) this.#setMapDay("win"); else this.#paintPlayer();
+    if (reset) this.#posSet("win"); else this.#paintPlayer();
   }
 
   #playTick() {
     const p = this.#playable();
     if (!p || !this.#isOpen()) return this.#playStop(false);
-    const n = Number(this.#ui.mapDay);
-    const next = !Number.isFinite(n) || n >= p.reach ? 0 : n + 1;
-    this.#setMapDay(next, true);
+    const n = this.#posGet();
+    const next = n == null || n >= p.reach ? 0 : n + 1;
+    this.#posSet(next, true);
   }
 
   #playStep(by) {
     const p = this.#playable();
     if (!p) return;
-    const n = Number(this.#ui.mapDay);
-    const from = Number.isFinite(n) ? n : 0;
+    const from = this.#posGet() ?? 0;
     const next = Math.min(p.reach, Math.max(0, from + by));
     this.#playPause();                   // stepping by hand means taking the wheel
-    this.#setMapDay(next, true);
+    this.#posSet(next, true);
   }
 
   #playGo(k) {
     const p = this.#playable();
     if (!p) return;
     this.#playPause();
-    this.#setMapDay(Math.min(p.reach, Math.max(0, k)), true);
+    this.#posSet(Math.min(p.reach, Math.max(0, k)), true);
   }
 
   // The window, the hazards or the map switch changed: if the player no longer applies,
@@ -1092,8 +1416,8 @@ export class DecisionBoardControl {
     if (!this.#playTimer) return;
     const p = this.#playable();
     if (!p) { this.#playStop(false); return; }
-    const n = Number(this.#ui.mapDay);
-    if (Number.isFinite(n) && n > p.reach) this.#ui.mapDay = String(p.reach);
+    const n = this.#posGet();
+    if (n != null && n > p.reach) this.#posSet(p.reach, true);
   }
 
   #summary(rows) {
@@ -1125,12 +1449,16 @@ export class DecisionBoardControl {
   #dayBadge() {
     const doc = this.#doc, ui = this.#ui;
     if (!doc) return "";
-    const span = ui.win === 0 ? this.#dayFull(0) : `${this.#dayLabel(0)} – ${this.#dayFull(ui.win)}`;
-    const tip = `The ranking, the table and the cards cover ${ui.win + 1} day${ui.win ? "s" : ""}: ${this.#dayFull(0)} to ${this.#dayFull(ui.win)}.`
+    const span = ui.winH
+      ? `next ${ui.winH} h`
+      : (ui.win === 0 ? this.#dayFull(0) : `${this.#dayLabel(0)} – ${this.#dayFull(ui.win)}`);
+    const tip = (ui.winH
+      ? `Rolling window: the next ${ui.winH} hours from now, which touches ${ui.win + 1} forecast day${ui.win ? "s" : ""} - ${this.#dayFull(0)} to ${this.#dayFull(ui.win)}. Every hazard on this board is bucketed by day, so this shows the days that OVERLAP the next ${ui.winH} hours; the part of a day that earned its level may fall outside the window. It reads early, never late.`
+      : `The ranking, the table and the cards cover ${ui.win + 1} day${ui.win ? "s" : ""}: ${this.#dayFull(0)} to ${this.#dayFull(ui.win)}.`)
       + (this.#mapOneDay() == null ? "" : ` The map is coloured for ${this.#dayFull(this.#mapOneDay())} alone.`);
     // .db-mapday is always present, empty when there is no single day: #paintPlayer patches
     // it in place during a slider drag and cannot create an element that is not there.
-    return `<span class="db-daybadge" title="${esc(tip)}"><b>${esc(span)}</b><span class="db-mapday">${this.#dayBadgeMap()}</span></span>`;
+    return `<span class="db-daybadge" title="${esc(tip)}"><b>${esc(span)}</b>${ui.winH ? `<span class="db-winto">to ${esc(this.#dayFull(ui.win))}</span>` : ""}<span class="db-mapday">${this.#dayBadgeMap()}</span></span>`;
   }
 
   // The map day, but only when it IS a day. "Worst in window" and "Risk" are not dates, and
@@ -2293,6 +2621,7 @@ export class DecisionBoardControl {
       ${panels}${snow}
       <div class="db-mgaxis">${axis}</div>
       ${this.#mgDetail(doc)}
+      ${doc.fallback_note ? `<p class="db-note db-warn">${esc(doc.fallback_note)}</p>` : ""}
       ${doc.stale_note ? `<p class="db-note db-warn">${esc(doc.stale_note)} Taken ${esc(num(Math.round((doc.stale_seconds || 0) / 3600)))} h ago.</p>` : ""}
       <p class="db-note">${esc(doc.past_note)}</p>
       <p class="db-note">${esc(doc.point_note)}</p>
@@ -2513,7 +2842,19 @@ export class DecisionBoardControl {
     if (t.dataset.dbAct === "dpick") { this.#ui.dsel = t.dataset.name; this.#ui.tab = "district"; return this.#draw(); }
     if (t.dataset.dbAct === "report") return this.#report(t.dataset.kind, this.#ui.rptFmt, t);
     if (t.dataset.dbSet) {
-      this.#ui[t.dataset.dbSet] = t.dataset.dbSet === "win" ? Number(t.dataset.v) : t.dataset.v;
+      if (t.dataset.dbSet === "win") {
+        const v = String(t.dataset.v);
+        // "h24" is a rolling window; it owns #ui.win from here until a calendar one is picked.
+        if (v.startsWith("h")) {
+          this.#ui.winH = Number(v.slice(1));
+          this.#applyWin();
+          // A rolling window is played three hours at a time, so it needs the sub-daily
+          // series. Fetched here, on the first hour window of the session, and not before.
+          if (this.#hourState === "idle") this.#loadHourly();
+          const m = this.#hourSteps().length - 1;         // a shorter window may drop the step
+          if (this.#ui.mapStep != null && this.#ui.mapStep > m) this.#ui.mapStep = m < 0 ? null : m;
+        } else { this.#ui.winH = null; this.#ui.win = Number(v); this.#ui.mapStep = null; }
+      } else this.#ui[t.dataset.dbSet] = t.dataset.v;
       if (!["win", "risk"].includes(this.#ui.mapDay) && Number(this.#ui.mapDay) > this.#ui.win) this.#ui.mapDay = "win";
       this.#playClamp();
       return this.#draw();
@@ -2591,7 +2932,7 @@ export class DecisionBoardControl {
     // Through #setMapDay, never around it: that is the one place the map, the legend, the
     // slider and this dropdown are brought back into step. Setting #ui.mapDay here directly
     // left the player sitting on the old day, which is the whole point of having one door.
-    if (k === "mapday") { this.#playPause(); return this.#setMapDay(e.target.value); }
+    if (k === "mapday") { this.#playPause(); this.#ui.mapStep = null; return this.#setMapDay(e.target.value); }
     if (k === "playspeed") {
       this.#ui.playMs = Number(e.target.value) || 1200;
       if (this.#playTimer) { clearInterval(this.#playTimer); this.#playTimer = setInterval(() => this.#playTick(), Math.max(300, this.#ui.playMs)); }
@@ -2744,6 +3085,13 @@ export class DecisionBoardControl {
       for (const d of this.#doc.districts) out.set(d.name, d.risk ? RISK_CLASSES.indexOf(d.risk.cls) + 1 : 0);
       return out;
     }
+    // In a rolling window the player walks 3-hourly steps, so the map is coloured from the
+    // step rather than the day. "Worst in window" (mapStep null) still answers the whole window.
+    if (this.#hourMode() && ui.mapStep != null) {
+      const steps = this.#hourSteps();
+      const st = steps[Math.min(ui.mapStep, steps.length - 1)];
+      if (st) return this.#hourLevelAt(st.i);
+    }
     const day = ui.mapDay === "win" ? null : Number(ui.mapDay);
     for (const d of this.#doc.districts) {
       let lv = 0;
@@ -2869,7 +3217,7 @@ export class DecisionBoardControl {
         `<div><i style="background:${RISK_COLORS[k - 1]}"></i>${esc(RISK_CLASSES[k - 1])}<span>${n[k]}</span></div>`).join("")}`;
       return;
     }
-    const what = ui.mapDay === "win" ? `worst, ${(WINDOWS.find(([v]) => v === ui.win)?.[1] || "").toLowerCase()}`
+    const what = ui.mapDay === "win" ? `worst, ${this.#winLabel()}`
       : ui.mapDay === "0" ? "today" : ui.mapDay === "1" ? "tomorrow" : this.#dayLabel(Number(ui.mapDay));
     el.innerHTML = `<b>Decision Board</b><small>${esc(what)} · districts</small>${[4, 3, 2, 1, 0].map((k) =>
       `<div><i style="background:${k ? doc.colors[k] : "transparent"}"></i>${esc(doc.ladder[k])}<span>${n[k]}</span></div>`).join("")}`;

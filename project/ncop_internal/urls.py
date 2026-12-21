@@ -12,7 +12,8 @@ from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
 from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView, EcmwfOutlookView
-from .decision_board import (DecisionBoardMeteogramView, DecisionBoardProgressView,
+from .decision_board import (DecisionBoardHourlyView, DecisionBoardMeteogramView,
+                             DecisionBoardProgressView,
                              DecisionBoardSusceptibilityView, DecisionBoardTehsilsView,
                              DecisionBoardView)
 from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
@@ -113,6 +114,7 @@ urlpatterns = [
     path("api/decision-board/progress/", DecisionBoardProgressView.as_view(), name="decision-board-progress"),
     path("api/decision-board/tehsils/", DecisionBoardTehsilsView.as_view(), name="decision-board-tehsils"),
     path("api/decision-board/meteogram/", DecisionBoardMeteogramView.as_view(), name="decision-board-meteogram"),
+    path("api/decision-board/hourly/", DecisionBoardHourlyView.as_view(), name="decision-board-hourly"),
     path("api/decision-board/susceptibility/", DecisionBoardSusceptibilityView.as_view(), name="decision-board-susceptibility"),
     path("api/district-reports/<slug:key>/", DistrictReportView.as_view(), name="district-report"),
     path("api/district-reports/<slug:key>/snapshot/<int:index>.png", DistrictReportSnapshotView.as_view(), name="district-report-snapshot"),

@@ -407,7 +407,8 @@ class HazardSourceDependencies(SimpleTestCase):
         helper, so their ids are declared there as SOURCE_IDS rather than being visible to
         this scan; tests_board_pmd_layers keeps that declaration honest.
         """
-        from . import board_coastal as bc, board_pmd_layers as bpl
+        from . import (board_coastal as bc, board_dust as bdu, board_pmd_layers as bpl,
+                       board_quake as bq)
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "decision_board.py"), encoding="utf-8").read()
         tree = ast.parse(src)
@@ -428,7 +429,8 @@ class HazardSourceDependencies(SimpleTestCase):
                 vals = [e.value for e in node.elts if isinstance(e, ast.Constant)]
                 if "ecmwf_total_precip" in vals and "hawanama_pm25_forecast" in vals:
                     ids.update(vals)
-        return ids | set(bpl.SOURCE_IDS) | set(bc.SOURCE_IDS)
+        return (ids | set(bpl.SOURCE_IDS) | set(bc.SOURCE_IDS) | set(bq.SOURCE_IDS)
+                | set(bdu.SOURCE_IDS))
 
     def test_every_hazard_declares_where_it_comes_from(self):
         missing = sorted(set(db.HAZARDS) - set(db.HAZARD_SOURCES))
