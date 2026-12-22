@@ -23,7 +23,7 @@
 // "beta" entries (low-confidence gridded fills) are marked and never counted in
 // people totals.
 
-import { exportBoardReport, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
+import { exportBoardReport, watchScope, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
 import { boundaryTileUrl } from "./boundary-tiles.js";
 import { createWeatherFx } from "./weather-effects.js";
 import { osmRoadSpec } from "./road-layers.js";
@@ -659,10 +659,26 @@ export class DecisionBoardControl {
   /** Hours elapsed in the PKT day, as a fraction. The board's day indices are PKT calendar
    *  days (see decision_board._today), so a rolling window has to be measured from the same
    *  clock or it would select the wrong days twice a day. */
-  #pktHour() {
-    const now = new Date();
-    const pkt = new Date(now.getTime() + (now.getTimezoneOffset() + 300) * 60000);  // UTC+5, no DST
-    return pkt.getHours() + pkt.getMinutes() / 60;
+  /** Now, shifted so the ordinary local getters read Pakistan wall-clock. UTC+5, no DST. */
+  #pktNow() { const n = new Date(); return new Date(n.getTime() + (n.getTimezoneOffset() + 300) * 60000); }
+
+  #pktHour() { const pkt = this.#pktNow(); return pkt.getHours() + pkt.getMinutes() / 60; }
+
+  /** What the weather sheet would be right now. The Weekly button follows the timescale: with
+   *  a rolling window selected the same sheet is a 24, 48 or 72-hour outlook over the days
+   *  that window touches, so the button says so and the report matches what is on screen. */
+  #watchScope() {
+    const ui = this.#ui;
+    if (!ui.winH) return watchScope(null);
+    const from = Date.now();            // a true epoch: board-reports applies Pakistan time itself
+    return watchScope({ hours: ui.winH, days: ui.win + 1, from, to: from + ui.winH * 3600e3 });
+  }
+
+  /** Why the weather sheet is what it is, in the words the button carries. */
+  #watchTip(s) {
+    return s.hours
+      ? `${s.hours}-hour weather outlook \u2014 the Weekly Weather Watch in the same format, over the ${s.days} forecast day${s.days === 1 ? "" : "s"} the next ${s.hours} hours touch. Meteorological parameters only. Pick a calendar window for the full week.`
+      : REPORT_KINDS.weekly.title;
   }
 
   /** Turn a rolling hour window into the span of day buckets it touches.
@@ -983,11 +999,20 @@ export class DecisionBoardControl {
    *  whole session however many hazards were ticked. */
   #syncHeader() {
     const btn = this.#el?.querySelector('[data-db-act="report"][data-kind="alert"]');
-    if (!btn) return;
-    const noPick = this.#nothingPicked();
-    btn.disabled = noPick;
-    btn.toggleAttribute("data-nopick", noPick);
-    btn.title = this.#alertTip(noPick);
+    if (btn) {
+      const noPick = this.#nothingPicked();
+      btn.disabled = noPick;
+      btn.toggleAttribute("data-nopick", noPick);
+      btn.title = this.#alertTip(noPick);
+    }
+    // The weather sheet is named for the window, and the window is a control in the BODY, so
+    // this button changes without the header being rebuilt. Same trap as the Alert button.
+    const wk = this.#el?.querySelector('[data-db-act="report"][data-kind="weekly"]');
+    if (wk) {
+      const s = this.#watchScope();
+      wk.textContent = s.label;
+      wk.title = this.#watchTip(s);
+    }
   }
 
   #header() {
@@ -1005,7 +1030,7 @@ export class DecisionBoardControl {
             ${REPORT_FORMATS.map(([v, lab, tip]) => `<option value="${v}"${ui.rptFmt === v ? " selected" : ""} title="${esc(tip)}">${esc(lab)}</option>`).join("")}
           </select>
           <button type="button" data-db-act="report" data-kind="advisory" title="${esc(REPORT_KINDS.advisory.title)}">Advisory</button>
-          <button type="button" data-db-act="report" data-kind="weekly" title="${esc(REPORT_KINDS.weekly.title)}">Weekly</button>
+          <button type="button" data-db-act="report" data-kind="weekly" title="${esc(this.#watchTip(this.#watchScope()))}">${esc(this.#watchScope().label)}</button>
           <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${esc(this.#alertTip(!!noPick))}">Alert</button></span>` : ""}
         <button type="button" data-db-act="refresh" title="Refresh now">↻</button>
         <button type="button" data-db-act="reset" title="Reset size and position" aria-label="Reset size and position">⤢</button>
@@ -2953,7 +2978,11 @@ export class DecisionBoardControl {
   async #report(kind, fmt, btn) {
     if (!this.#doc) return;
     const ui = this.#ui;
-    const ctx = { doc: this.#doc };
+    // The weather sheet reads the timescale off the board, so the report always covers the
+    // window the operator is looking at rather than a week they did not select.
+    const now = Date.now();             // one reading, so the two edges cannot straddle a tick
+    const ctx = { doc: this.#doc, win: ui.winH
+      ? { hours: ui.winH, days: ui.win + 1, from: now, to: now + ui.winH * 3600e3 } : null };
     if (kind === "alert") {
       // The lead hazard of the current selection: worst level first, then the most districts.
       const want = [...ui.hazards];

@@ -78,22 +78,39 @@ HAZARDS = {
 # Background lane: slow-changing context shown in the district card, not used to rank
 # districts unless the operator switches it on.
 LANES = {"food": "background", "drought": "background", "intrusion": "background"}
-# Which sources a hazard is actually computed from, so the board can disable the
-# chips whose data is not in yet and leave the rest alone.  Read as "any one of
-# these GROUPS, all of whose sources are ready" - a list of alternatives, each a
-# list of requirements.  Thunderstorms is the reason the inner list exists:
-# _storm() returns early unless it has BOTH the CAPE doc and the rain doc,
-# because the rule is "fuel AND at least 10 mm of rain the same day".
+# Which sources a hazard needs before the board will let an operator pick it, so
+# the chips whose data is not in yet go dark and the rest are left alone.  Read as
+# "any one of these GROUPS, all of whose sources are ready" - a list of
+# alternatives, each a list of requirements.  Thunderstorms is the reason the inner
+# list exists: _storm() returns early unless it has BOTH the CAPE doc and the rain
+# doc, because the rule is "fuel AND at least 10 mm of rain the same day".
+#
+# This is a READINESS map, not a provenance map.  A source belongs here only if it
+# can carry the lane BY ITSELF - produce a level over the whole country, for every
+# day the lane forecasts.  Everything else a lane reads is listed in MAPPINGS
+# instead, where it is described to the room, and must not appear here: a chip that
+# stays lit on a support-only feed reads as "checked, nothing found" when the truth
+# is "the forecast has not arrived".  On an NDMA board that is a false all-clear.
 #
 # Derived by reading what actually appends an entry, not by guessing from names:
 #  - rain's "other models agree" path (_models) is gated on `L = ec.get(day)`,
-#    the ECMWF rain report, so GEFS/GDPS/WRF cannot stand in for ECMWF here;
-#    only PMD station rain can, and only for today.
+#    the ECMWF rain report, so GEFS/GDPS/WRF cannot stand in for ECMWF here.
+#    Neither can the observed feeds: PMD station rain, PMD's monsoon warnings and
+#    the NWFC station rain are day 0 only, cover the districts that happen to hold
+#    a reporting station, and each reports "answered, nothing added" as `check`
+#    (not a NOT_READY state), so they would hold the chip open over an empty lane
+#    while ECMWF is still being prepared.  Rain therefore needs ECMWF rain.
+#  - snow had ["meteoblue"] as an alternative and could not have: _mb_snow only
+#    walks entries that already carry src == "ECMWF IFS" and appends none of its
+#    own, by design - its centimetres-of-snow band rests on a density assumption,
+#    so it may support an ECMWF snow level and never set one (meteoblue_board.VARS).
+#    _mb_storm is the same shape, so ["meteoblue"] is gone from storm too.  Air
+#    keeps it: _mb_air DOES append, for districts and days NCOP has no entry for.
 #  - landslide and snow-slide come off ecmwf_total_precip / ecmwf_snowfall's
 #    `area_hazard`, with LHASA-2 as an independent second route for landslide.
 HAZARD_SOURCES = {
-    "rain":      [["ecmwf_total_precip"], ["stations"], ["pmd_monsoon"], ["nwfc_obs"]],
-    "snow":      [["ecmwf_snowfall"], ["meteoblue"]],
+    "rain":      [["ecmwf_total_precip"]],
+    "snow":      [["ecmwf_snowfall"]],
     "heat":      [["heat_index_fc"], ["heat_watch"]],
     # The day's LOWEST temperature is what a frost decision needs; the day's average is kept as
     # an alternative so the chip still has a source if the minimum report fails. See
@@ -109,7 +126,7 @@ HAZARD_SOURCES = {
     # false negatives: a confident "0 deg C, no frost" over a district at -6 deg C.
     "cold":      [["ecmwf_min_temp"], ["ecmwf_temp_2m"]],
     "wind":      [["ecmwf_cyclone"]],
-    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["meteoblue"], ["pmd_lightning"]],
+    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["pmd_lightning"]],
     "landslide": [["ecmwf_total_precip"], ["lhasa2"]],
     "avalanche": [["ecmwf_snowfall"]],
     # "aq_pollutants" is the same snapshot read for ozone, NO2, SO2, CO and PM10 - the EPA
@@ -733,7 +750,7 @@ def _ecmwf(entries, status):
                 if level:
                     entries.append((int(i), {"h": code, "lvl": level, "day": lead,
                                              "v": f"{hi:,.0f} km² high chance, {po:,.0f} km² possible",
-                                             "src": "NCOP rule on ECMWF", "conf": _conf_forecast(lead) * 0.9, "people": None}))
+                                             "src": "Board rule on ECMWF", "conf": _conf_forecast(lead) * 0.9, "people": None}))
     _air(entries, status, docs["hawanama_pm25_forecast"])
 
 
@@ -1032,7 +1049,7 @@ def _watches(entries, status, inbox):
             by = ", ".join((ews.get("pillars") or {}).get(p, p) for p in (d.get("by") or []))
             entries.append((i, {"h": "food", "lvl": lvl, "day": 0,
                                 "v": f"Food Security Watch: {foodsec_watch_level(ews, d)}" + (f" ({by.lower()})" if by else ""),
-                                "src": "Food Security Watch (NCOP overlay, not IPC)", "conf": conf_of.get(d.get("confidence"), 0.6) * (0.6 if stale else 1),
+                                "src": "Food Security Watch (board overlay, not IPC)", "conf": conf_of.get(d.get("confidence"), 0.6) * (0.6 if stale else 1),
                                 "people": None, "stale": stale}))
         ch = ews.get("changes") or {}
         if ch.get("raised_n"):
@@ -1776,7 +1793,7 @@ def _drought(entries, status):
         parts = [f"rain {v['pct']}% of normal over 90 days to {doc.get('rain_to')}" if v.get("pct") is not None else None,
                  f"vegetation condition {v['vci']:.2f} (0 = worst on record)" if v.get("vci") is not None else None]
         entries.append((int(k), {"h": "drought", "lvl": lvl, "day": 0, "v": "; ".join(p for p in parts if p),
-                                 "src": "CHIRPS v3 + MODIS NDVI (NCOP drought rule)", "conf": 0.6 if state == "ok" else 0.45,
+                                 "src": "CHIRPS v3 + MODIS NDVI (board drought rule)", "conf": 0.6 if state == "ok" else 0.45,
                                  "people": None, "stale": state != "ok"}))
 
 

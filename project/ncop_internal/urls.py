@@ -11,7 +11,9 @@ from .dew_proxy import DewExposuresView
 from .foodsec_watch import FoodSecurityWatchView
 from .flood_ews import FloodEwsView, FloodMapView
 from .ews_layers import EwsLayerFramesView, EwsLayerTileView
-from .district_reports import DistrictReportMapView, DistrictReportSnapshotView, DistrictReportView, EcmwfOutlookView
+from .district_reports import (DistrictReportLegendView, DistrictReportMapView,
+                               DistrictReportSnapshotView, DistrictReportView,
+                               EcmwfOutlookView, PmdPredictionSnapshotView)
 from .decision_board import (DecisionBoardHourlyView, DecisionBoardMeteogramView,
                              DecisionBoardProgressView,
                              DecisionBoardSusceptibilityView, DecisionBoardTehsilsView,
@@ -118,6 +120,11 @@ urlpatterns = [
     path("api/decision-board/susceptibility/", DecisionBoardSusceptibilityView.as_view(), name="decision-board-susceptibility"),
     path("api/district-reports/<slug:key>/", DistrictReportView.as_view(), name="district-report"),
     path("api/district-reports/<slug:key>/snapshot/<int:index>.png", DistrictReportSnapshotView.as_view(), name="district-report-snapshot"),
+    # PMD WRF sub-daily precipitation, drawn as a Watch panel. Kept ahead of nothing and
+    # behind nothing: the "pmd" segment cannot collide with a <slug:key> layer name because
+    # the path shape differs (a 29-character stamp, not an integer index).
+    path("api/district-reports/pmd/<slug:element>/snapshot/<str:stamp>.png", PmdPredictionSnapshotView.as_view(), name="pmd-prediction-snapshot"),
+    path("api/district-reports/<slug:key>/legend.json", DistrictReportLegendView.as_view(), name="district-report-legend"),
     path("api/district-reports/<slug:key>/map/<slug:name>.png", DistrictReportMapView.as_view(), name="district-report-map"),
     path("api/ews-layers/<slug:key>/", EwsLayerFramesView.as_view(), name="ews-layer-frames"),
     path("api/ews-layers/<slug:key>/tile/<int:z>/<int:x>/<int:y>", EwsLayerTileView.as_view(), name="ews-layer-tile"),

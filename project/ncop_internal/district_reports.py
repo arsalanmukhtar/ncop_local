@@ -28,6 +28,7 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -1338,6 +1339,30 @@ def _merc(lat):
     return np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
 
 
+def _box_token(box):
+    """A folder name for one view box, quantised to a quarter degree.
+
+    Quantised on purpose. A snapshot is an expensive render and a cached file, so the set of
+    boxes has to be SMALL and repeatable: the alert sheet asks for one of seven provinces or
+    the whole country, and rounding outwards means the same province always lands on the same
+    box and the same file, however the district boxes shift when boundaries are rebuilt.
+    Rounding OUTWARDS, never inwards, so quantising can only ever show more ground than was
+    asked for - never clip a district off the edge of its own alert.
+    """
+    w, e, s_, n = box
+    q = 0.25
+    w = max(_WIN["west"], math.floor(w / q) * q)
+    s_ = max(_WIN["south"], math.floor(s_ / q) * q)
+    e = min(_WIN["east"], math.ceil(e / q) * q)
+    n = min(_WIN["north"], math.ceil(n / q) * q)
+    return f"{w:.2f}_{s_:.2f}_{e:.2f}_{n:.2f}"
+
+
+def _box_from_token(tok):
+    w, s_, e, n = (float(x) for x in tok.split("_"))
+    return (w, e, s_, n)
+
+
 def _snap_grid(box=None):
     box = tuple(box or (_WIN["west"], _WIN["east"], _WIN["south"], _WIN["north"]))
     hit = _snap.setdefault("grids", {}).get(box)
@@ -1407,6 +1432,7 @@ SNAP_TITLES = {
     "ecmwf_precip_type": ("What is falling from the sky", ""),
     "ecmwf_cloud_cover": ("Which cloud layers are in the sky", ""),
     "ecmwf_temp_2m": ("Average air temperature over the day", "°C"),
+    "ecmwf_min_temp": ("Lowest air temperature of the day", "°C"),
     "ecmwf_cape": ("Energy available to a thunderstorm", "J/kg"),
     "ecmwf_runoff": ("Rain and melt running off the surface", "mm"),
     "ecmwf_soil_moisture": ("How wet the top of the soil is", "m³/m³"),
@@ -1445,6 +1471,34 @@ def _snap_legend(key):
         return [(c, n) for _, n, c in ews.PTYPE]
     if key == "ecmwf_cloud_cover":
         return [(c, n) for _, n, c in ews.CLOUD_TYPES]
+    # The five below had no legend at all, so every map of them - the district reports' as well
+    # as the alert sheet's - printed a coloured field with no key to read it by. Each is built
+    # from its own bounds in ews_layers, and each is banded the same way (_classes counts how
+    # many bounds a pixel is at or above, and masks anything under the first), so the bands can
+    # be written out of the same lists the image is drawn from rather than copied by hand.
+    if key == "ecmwf_runoff":
+        return ranges(ews.RUNOFF_BOUNDS, ews.RUNOFF_COLORS)
+    if key == "ecmwf_soil_moisture":
+        return ranges(ews.SOIL_BOUNDS, ews.SOIL_COLORS)
+    if key == "ecmwf_cape":
+        return list(zip(ews.CAPE_COLORS, ews.CAPE_LABELS))
+    if key == "ecmwf_min_temp":
+        # Cold runs DOWNWARDS, and the layer is banded on the negated temperature so that
+        # _classes can count upwards (ews_layers.build_cold). Written back out in the
+        # temperatures a reader sees: coldest band last, and the first band masked off above
+        # +4 °C, which is where the layer starts.
+        b = ews.COLD_BOUNDS                               # 4, 0, -5, -10, -15 downwards
+        out = [(ews.COLD_COLORS[k], f"{b[k + 1]:g} to {b[k]:g} {unit}") for k in range(len(b) - 1)]
+        out.append((ews.COLD_COLORS[len(b) - 1], f"{b[-1]:g} {unit} or below"))
+        return out
+    if key == "ecmwf_temp_2m":
+        # _all_classes, not _classes: class 0 is everything below the first bound, so the
+        # palette carries one more colour than there are bounds.
+        b, cols = ews.TEMP_BOUNDS, ews.TEMP_COLORS
+        out = [(cols[0], f"below {b[0]:g} {unit}")]
+        out += [(cols[k + 1], f"{b[k]:g}–{b[k + 1]:g} {unit}") for k in range(len(b) - 1)]
+        out.append((cols[len(b)], f"{b[-1]:g} {unit} or more"))
+        return out
     return []
 
 
@@ -1525,9 +1579,52 @@ SNAP_PALETTE = {
 }
 
 
-def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
+# The PMD WRF sub-daily precipitation fields, as /api/pmd/monitor/predictions/ publishes them.
+# They are the only sub-daily rain RASTER NCOP has: ECMWF's open precipitation field is one
+# frame a day, so an hour sheet drawn from it can only ever show whole days. These are hourly
+# steps of a rolling accumulation, which is what lets a 24-hour sheet show four six-hour maps.
+PMD_PRED_DIR = "pmd_predictions"
+PMD_PRED_ELEMENTS = {"hourtpe": 3, "sixtpe": 6, "twelvetpe": 12, "daytpe": 24}   # accumulation, hours
+_PMD_STAMP = re.compile(r"^\d{14}_\d{14}$")
+
+
+def snapshot_pmd_png(element, stamp, bare=True, dark=False, dlabels=False):
+    """One PMD WRF precipitation frame, rendered as a Weekly Watch panel.
+
+    `stamp` is the frame's "<run>_<validtime>" pair, exactly as the predictions API names the
+    file it already wrote. Nothing here downloads or renders a forecast: the PNG and its meta
+    sidecar were written by PmdMonitorPredictionsAPIView, and this reads them off disk.
+
+    The element and the stamp are both validated against a fixed pattern before they touch a
+    path, because they arrive from a query string and `..` in either would otherwise walk out
+    of the media directory.
+    """
+    if element not in PMD_PRED_ELEMENTS:
+        raise KeyError(element)
+    if not _PMD_STAMP.match(stamp or ""):
+        raise ValueError("bad frame stamp")
+    base = os.path.join(settings.MEDIA_ROOT, PMD_PRED_DIR, f"{element}_{stamp}")
+    png, meta = f"{base}.png", f"{base}.json"
+    if not (os.path.exists(png) and os.path.exists(meta)):
+        raise FileNotFoundError(f"{element} {stamp} has not been rendered")
+    with open(meta, encoding="utf-8") as fh:
+        m = json.load(fh)
+    return snapshot_png(None, 0, bare=bare, dark=dark, dlabels=dlabels, ext={
+        "src": png, "coordinates": m["coordinates"],
+        "folder": os.path.join(_root(), "snapshots", f"pmd_{element}"),
+        "stem": f"{element}_{stamp}"})
+
+
+def snapshot_png(key, index, bare=False, dark=False, dlabels=False, ext=None, box=None):
     """PNG of frame `index` of an ECMWF layer: shaded relief, the frame, boundaries, roads, cities,
     passes, title, legend (with units), scale bar and north arrow.
+
+    `ext` renders a frame that is NOT an ECMWF layer - a PMD WRF precipitation step, via
+    snapshot_pmd_png - from {src, coordinates, folder, stem}. Everything drawn AROUND the frame
+    is identical, which is the point: two panels from two models have to sit on one sheet and
+    differ only in the weather they show. An external frame is always bare, carries no road
+    impacts (those are scored against ECMWF lanes) and prunes nothing, because its folder holds
+    one model's frames and the ECMWF prune does not know about them.
 
     `bare` drops the navy title band and the whole legend block, leaving the map and the things
     drawn ON it - roads, place names, scale bar, north arrow. That is what a multi-panel sheet
@@ -1541,34 +1638,53 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
     1100 px map, so they are placed largest-district-first and any name whose box would touch
     something already on the map is left off: the map says fewer names legibly rather than
     more names on top of each other.
+
+    `box` is (west, east, south, north) and frames the map on part of the country instead of
+    all of it. It is a RE-RENDER, not a crop: the grid is rebuilt for that window at the same
+    1100 px width, so a province comes out at four or five times the detail a crop of the
+    national map would have, and the district names, roads and scale bar are drawn to the new
+    frame rather than scaled up with it. A boxed render keeps its own cache folder, because
+    the prune in a folder deletes everything that is not a current frame, and a national
+    render must not be able to delete the alert sheet's province maps.
     """
     from PIL import Image, ImageDraw
     from . import ews_layers as ews
-    if key not in ECMWF:
-        raise KeyError(key)
-    layer = ews.get(key)
-    frames = layer.get("frames") or []
-    if not 0 <= index < len(frames):
-        raise IndexError(index)
-    f = frames[index]
-    rel = f["url"][len(settings.MEDIA_URL):] if f["url"].startswith(settings.MEDIA_URL) else f["url"].lstrip("/")
-    src_path = os.path.join(settings.MEDIA_ROOT, *rel.split("/"))
-    folder = os.path.join(_root(), "snapshots", key)
+    if ext is None:
+        if key not in ECMWF:
+            raise KeyError(key)
+        layer = ews.get(key)
+        frames = layer.get("frames") or []
+        if not 0 <= index < len(frames):
+            raise IndexError(index)
+        f = frames[index]
+        rel = f["url"][len(settings.MEDIA_URL):] if f["url"].startswith(settings.MEDIA_URL) else f["url"].lstrip("/")
+        src_path = os.path.join(settings.MEDIA_ROOT, *rel.split("/"))
+        folder = os.path.join(_root(), "snapshots", key, *( [_box_token(box)] if box else []))
+        stem = os.path.splitext(os.path.basename(src_path))[0]
+    else:
+        bare, layer, frames, f = True, {"coordinates": ext["coordinates"]}, [], {}
+        src_path, folder, stem = ext["src"], ext["folder"], ext["stem"]
     os.makedirs(folder, exist_ok=True)
+    # What the prune may keep. An ECMWF folder is pruned against the layer's live frame list;
+    # an external folder has no such list, so it is pruned against the RUN its frames came from
+    # - "sixtpe_20261221000000_" - which drops yesterday's run and keeps today's whole series.
+    # Without this the prune would see an empty frame list and delete every panel but the one
+    # it had just written, so each export would re-render all of them.
+    keep_prefix = None if ext is None else "_".join(stem.split("_")[:2]) + "_"
     road_layer = None
-    if key in ROAD_SPECS:
+    if ext is None and key in ROAD_SPECS:
         hit = _cache.get(key)
         doc = hit[1] if hit else None
         if doc and doc.get("_road_levels") and len(doc["_road_levels"]) >= len(frames) and \
                 doc["frames"][index]["key"] == re.sub(r"[^0-9A-Za-z]", "", f.get("time") or f["date"]):
             road_layer = doc["_road_levels"][index]
     suffix = _snap_suffix(road_layer is not None, bare, dark, dlabels)
-    out_path = os.path.join(folder, f"{os.path.splitext(os.path.basename(src_path))[0]}_v{SNAP_VERSION}{suffix}.png")
+    out_path = os.path.join(folder, f"{stem}_v{SNAP_VERSION}{suffix}.png")
     if os.path.exists(out_path):
         with open(out_path, "rb") as fh:
             return fh.read()
 
-    g = _snap_grid()
+    g = _snap_grid(box)
     H = g["H"]
     (w, n), (e, _), (_, s_) = layer["coordinates"][0], layer["coordinates"][1], layer["coordinates"][2]
     with Image.open(src_path) as im:
@@ -1600,7 +1716,7 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
         rgb[mask] = rgb[mask] * (1 - k) + np.array(col, np.float32) * k
     mapimg = Image.fromarray(rgb.clip(0, 255).astype(np.uint8), "RGB")
 
-    legend = _snap_legend(key)
+    legend = [] if ext is not None else _snap_legend(key)
     per_row = 6
     title_h = 0 if bare else 64
     leg_rows = (len(legend) + per_row - 1) // per_row
@@ -1611,15 +1727,19 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
     # Title band.
     if not bare:
         d.rectangle([0, 0, SNAP_W, title_h], fill=(11, 46, 89))
-    when = f.get("time")
-    if when:
-        dt = datetime.fromisoformat(when)
-        pk = dt + timedelta(hours=5)
-        when_txt = f"{pk:%A %d %B %Y}, {pk:%I %p} Pakistan time".replace(" 0", " ")
-    else:
-        when_txt = datetime.fromisoformat(f["date"]).strftime("%A %d %B %Y")
-    title, unit = SNAP_TITLES.get(key, (ews.LAYERS[key]["label"], ""))
+    # Only the title band uses these, and only an ECMWF frame has a layer to read them from -
+    # an external frame carries no `date`, no `time` and no entry in ews.LAYERS, and is always
+    # bare. Computing them unconditionally is what made the first PMD panel raise KeyError.
+    title = unit = when_txt = ""
     if not bare:
+        when = f.get("time")
+        if when:
+            dt = datetime.fromisoformat(when)
+            pk = dt + timedelta(hours=5)
+            when_txt = f"{pk:%A %d %B %Y}, {pk:%I %p} Pakistan time".replace(" 0", " ")
+        else:
+            when_txt = datetime.fromisoformat(f["date"]).strftime("%A %d %B %Y")
+        title, unit = SNAP_TITLES.get(key, (ews.LAYERS[key]["label"], ""))
         d.text((14, 8), title, font=_font(22, True), fill=(255, 255, 255))
         d.text((14, 38), when_txt, font=_font(15), fill=(205, 222, 242))
         src_txt = f"Forecast: {layer.get('source') or 'ECMWF IFS'}"
@@ -1628,7 +1748,7 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
     # Roads: thin grey network on every map; coloured by impact where the layer has road impacts.
     P = road_points()
     if P is not None:
-        rx, ry = _xy(P["lon"], P["lat"], title_h, H)
+        rx, ry = _xy(P["lon"], P["lat"], title_h, H, box)
         if road_layer is not None:
             lv, adv = road_layer
             order = np.argsort(lv, kind="stable")
@@ -1648,39 +1768,45 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
         d.text((x - tw / 2, title_h + y - 7), name.upper(), font=_font(12, True),
                fill=PAL["prov"], stroke_width=3, stroke_fill=PAL["halo"])
         taken.append((x - tw / 2 - 2, title_h + y - 9, x + tw / 2 + 2, title_h + y + 9))
-    cx, cy = _xy([c[1] for c in SNAP_CITIES], [c[2] for c in SNAP_CITIES], title_h, H)
+    cx, cy = _xy([c[1] for c in SNAP_CITIES], [c[2] for c in SNAP_CITIES], title_h, H, box)
     for (name, _, _), x, y in zip(SNAP_CITIES, cx, cy):
         d.ellipse([x - 3.5, y - 3.5, x + 3.5, y + 3.5], fill=PAL["halo"], outline=PAL["ink"], width=2)
         d.text((x + 6, y - 8), name, font=_font(12, True), fill=PAL["ink"],
                stroke_width=2, stroke_fill=PAL["halo"])
         taken.append((x - 5, y - 10, x + 8 + d.textlength(name, font=_font(12, True)), y + 10))
-    qx, qy = _xy([p_[1] for p_ in SNAP_PASSES], [p_[2] for p_ in SNAP_PASSES], title_h, H)
+    qx, qy = _xy([p_[1] for p_ in SNAP_PASSES], [p_[2] for p_ in SNAP_PASSES], title_h, H, box)
     for (name, _, _, elev_m), x, y in zip(SNAP_PASSES, qx, qy):
         d.polygon([(x, y - 6), (x - 6, y + 5), (x + 6, y + 5)], fill=PAL["ink"], outline=PAL["halo"])
         lab = f"{name} ({elev_m:,} m)"
         d.text((x + 8, y - 6), lab, font=_font(11), fill=PAL["ink"], stroke_width=2, stroke_fill=PAL["halo"])
         taken.append((x - 7, y - 8, x + 10 + d.textlength(lab, font=_font(11)), y + 8))
     # Scale bar (at 30° N) and north arrow.
-    km_per_px = (_WIN["east"] - _WIN["west"]) * 111.32 * np.cos(np.radians(30)) / SNAP_W
-    bar_px = 200 / km_per_px
+    w_deg = (box[1] - box[0]) if box else (_WIN["east"] - _WIN["west"])
+    km_per_px = w_deg * 111.32 * np.cos(np.radians(30)) / SNAP_W
+    # The bar is a round number of kilometres that takes between a sixth and a third of the
+    # map. A fixed 200 km bar spans the whole width of a one-province frame and reads as a
+    # border; a bar chosen from the view always looks like a scale bar.
+    full_km = km_per_px * SNAP_W
+    bar_km = next((v for v in (10, 20, 25, 50, 100, 150, 200, 250, 300, 500) if v >= full_km / 5), 500)
+    bar_px = bar_km / km_per_px
     bx, by = 18, title_h + H - 26
     d.rectangle([bx - 6, by - 18, bx + bar_px + 46, by + 10], fill=PAL["halo"])
     d.rectangle([bx, by, bx + bar_px / 2, by + 5], fill=PAL["ink"])
     d.rectangle([bx + bar_px / 2, by, bx + bar_px, by + 5], fill=PAL["halo"], outline=PAL["ink"])
     d.text((bx, by - 16), "0", font=_font(11), fill=PAL["ink"])
-    d.text((bx + bar_px / 2 - 10, by - 16), "100", font=_font(11), fill=PAL["ink"])
-    d.text((bx + bar_px - 10, by - 16), "200 km", font=_font(11), fill=PAL["ink"])
+    d.text((bx + bar_px / 2 - 10, by - 16), f"{bar_km // 2}", font=_font(11), fill=PAL["ink"])
+    d.text((bx + bar_px - 10, by - 16), f"{bar_km} km", font=_font(11), fill=PAL["ink"])
     taken.append((bx - 8, by - 20, bx + bar_px + 48, by + 12))
     ax, ay = SNAP_W - 34, title_h + 18
     d.polygon([(ax, ay), (ax - 9, ay + 24), (ax, ay + 18), (ax + 9, ay + 24)], fill=PAL["ink"])
     d.text((ax - 5, ay + 26), "N", font=_font(13, True), fill=PAL["ink"])
     taken.append((ax - 12, ay - 2, ax + 12, ay + 42))
     if dlabels:
-        _district_labels(d, taken, title_h, H, PAL)
+        _district_labels(d, taken, title_h, H, PAL, view=box)
     # Legend. A bare panel has none: the sheet that embeds it prints one legend for all of them.
     y0 = title_h + H + 10
     if bare:
-        return _snap_encode(canvas, key, road_layer, out_path, folder, frames)
+        return _snap_encode(canvas, key, road_layer, out_path, folder, frames, keep_prefix)
     d.text((14, y0), f"{title}{f' ({unit})' if unit else ''}", font=_font(13, True), fill=(20, 28, 40))
     cw = (SNAP_W - 28) / per_row
     for k2, (col, lab) in enumerate(legend):
@@ -1709,7 +1835,7 @@ def snapshot_png(key, index, bare=False, dark=False, dlabels=False):
     d.text((14, yr + 4 if road_layer is None and P is None else yr + 4), "", font=_font(11))
     foot = "Map: NCOP · boundaries: NCOP district layer · relief: SRTM · roads: NHA (GCOP)"
     d.text((SNAP_W - 14 - d.textlength(foot, font=_font(10)), canvas.height - 18), foot, font=_font(10), fill=(140, 150, 165))
-    return _snap_encode(canvas, key, road_layer, out_path, folder, frames)
+    return _snap_encode(canvas, key, road_layer, out_path, folder, frames, keep_prefix)
 
 
 # The cached variants of one frame. Written in ONE place and read by both the cache key and
@@ -1735,7 +1861,7 @@ def _snap_all_suffixes():
     return sorted(set(out))
 
 
-def _snap_encode(canvas, key, road_layer, out_path, folder, frames):
+def _snap_encode(canvas, key, road_layer, out_path, folder, frames, keep_prefix=None):
     """Quantise, write and prune. Shared by the full snapshot and the bare one so the two can
     never drift apart on caching - and so the prune keeps EVERY variant of every live frame
     rather than deleting whichever one it was not asked for."""
@@ -1753,6 +1879,8 @@ def _snap_encode(canvas, key, road_layer, out_path, folder, frames):
                                            for x in frames
                                            for sfx in _snap_all_suffixes()}
     for old in os.listdir(folder):                   # drop frames of superseded runs
+        if keep_prefix is not None and old.startswith(keep_prefix):
+            continue                                 # same run: every step of it is still wanted
         if old.endswith(".png") and old not in keep:
             try:
                 os.remove(os.path.join(folder, old))
@@ -1783,7 +1911,7 @@ def _snap_encode(canvas, key, road_layer, out_path, folder, frames):
 DLABEL_PX = 11
 
 
-def _district_labels(draw, taken, title_h, H, P, font_px=DLABEL_PX):
+def _district_labels(draw, taken, title_h, H, P, font_px=DLABEL_PX, view=None):
     """District names, as many as will fit without touching anything already on the map.
 
     All 163 will not fit - the small districts of central Punjab are a few pixels across - so
@@ -1801,6 +1929,13 @@ def _district_labels(draw, taken, title_h, H, P, font_px=DLABEL_PX):
     counts = R.get("counts")
     if counts is None:
         return 0
+    # 11 px is the size measured for the NATIONAL frame, where 163 names compete for 1100 px.
+    # A one-province frame is the same 1100 px over a quarter of the ground, so the names can
+    # grow with it - otherwise the alert sheet prints a map with four times the room and the
+    # same unreadable 11 px labels. Capped at double: past that the names start colliding
+    # again and the placement rule simply drops more of them.
+    if view:
+        font_px = int(round(font_px * min(2.0, max(1.0, ((_WIN["east"] - _WIN["west"]) / (view[1] - view[0])) ** 0.5))))
     order = sorted(range(len(R["meta"])), key=lambda i: -int(counts[i]))
     font = _font(font_px)
     placed = 0
@@ -1809,7 +1944,7 @@ def _district_labels(draw, taken, title_h, H, P, font_px=DLABEL_PX):
         cen = m.get("centroid")
         if not cen:
             continue
-        x, y = _xy([cen[0]], [cen[1]], title_h, H)
+        x, y = _xy([cen[0]], [cen[1]], title_h, H, view)
         x, y = float(x[0]), float(y[0])
         name = m["name"]
         w = draw.textlength(name, font=font)
@@ -2555,12 +2690,39 @@ class DistrictReportMapView(View):
         return r
 
 
+class DistrictReportLegendView(View):
+    """GET /api/district-reports/<key>/legend.json - the colour key of one map layer.
+
+    The renderer draws a legend under every full snapshot, but a sheet that prints the map
+    SMALL cannot use it: scaled to a quarter, 12 px legend text is a line of grey. The alert
+    sheet therefore asks for a bare map and sets the key in its own type, which means it needs
+    the colours and the band labels as data. They come from `_snap_legend`, the same function
+    that draws the legend on the map, so the printed key and the drawn one can never disagree.
+    """
+
+    def get(self, request, key):
+        if key not in ECMWF:
+            return JsonResponse({"error": "unknown layer"}, status=404)
+        title, unit = SNAP_TITLES.get(key, ("", ""))
+        r = JsonResponse({"key": key, "title": title, "unit": unit,
+                          "legend": [[c, lab] for c, lab in _snap_legend(key)]})
+        r["Cache-Control"] = "private, max-age=86400"       # a palette does not change with a run
+        return r
+
+
 class DistrictReportSnapshotView(View):
     """GET /api/district-reports/<key>/snapshot/<index>.png - map snapshot of one ECMWF frame.
 
     ?bare=1 leaves off the title band and the legend block, for a sheet that prints six
     panels under one shared legend of its own. ?dark=1 renders in the Alidade Smooth Dark
     palette and ?dlabels=1 adds district names, both for the Weekly Weather Watch.
+
+    ?bbox=west,south,east,north frames the map on part of the country and RE-RENDERS it there
+    at full width, which is what the alert sheet asks for: a Gilgit-Baltistan alert on a map
+    of Pakistan shows the alert at a sixth of the page. The box is clamped to the district
+    window and quantised to a quarter degree, so a handful of province frames share a handful
+    of cache folders instead of a new render per request. A box smaller than half a degree is
+    refused: below that the relief and the district raster have nothing left to draw.
     """
 
     def get(self, request, key, index):
@@ -2571,12 +2733,58 @@ class DistrictReportSnapshotView(View):
         bare = request.GET.get("bare") in yes
         dark = request.GET.get("dark") in yes
         dlabels = request.GET.get("dlabels") in yes
+        box = None
+        raw = request.GET.get("bbox")
+        if raw:
+            try:
+                w, s_, e, n = (float(x) for x in raw.split(","))
+            except (TypeError, ValueError):
+                return JsonResponse({"error": "bbox must be west,south,east,north"}, status=400)
+            w = max(_WIN["west"], min(_WIN["east"], w)); e = max(_WIN["west"], min(_WIN["east"], e))
+            s_ = max(_WIN["south"], min(_WIN["north"], s_)); n = max(_WIN["south"], min(_WIN["north"], n))
+            if e - w < 0.5 or n - s_ < 0.5:
+                return JsonResponse({"error": "bbox is too small to draw"}, status=400)
+            box = _box_from_token(_box_token((w, e, s_, n)))
         try:
-            png = snapshot_png(key, int(index), bare=bare, dark=dark, dlabels=dlabels)
+            png = snapshot_png(key, int(index), bare=bare, dark=dark, dlabels=dlabels, box=box)
         except IndexError:
             return JsonResponse({"error": "no such frame"}, status=404)
         except Exception as e:
             log.warning("snapshot %s/%s failed: %s", key, index, e)
+            return JsonResponse({"error": "snapshot unavailable"}, status=503)
+        r = HttpResponse(png, content_type="image/png")
+        r["Cache-Control"] = "private, max-age=1800"
+        return r
+
+
+class PmdPredictionSnapshotView(View):
+    """GET /api/district-reports/pmd/<element>/snapshot/<stamp>.png - one PMD WRF
+    precipitation step, drawn as a Weekly Watch panel.
+
+    The hour sheets need SUB-DAILY rain maps and ECMWF's open precipitation raster is one
+    frame a day, so the 24 and 48-hour sheets draw their panels from this instead. Always
+    bare: it exists to be one panel of a multi-panel sheet. ?dark=1 and ?dlabels=1 match the
+    ECMWF endpoint, so the two models' panels differ only in the weather they show.
+
+    `stamp` is "<run>_<validtime>", both 14 digits, exactly as the predictions API names the
+    file. Nothing is rendered here - the PNG was written by PmdMonitorPredictionsAPIView.
+    """
+
+    def get(self, request, element, stamp):
+        from django.http import HttpResponse
+        yes = ("1", "true", "yes")
+        try:
+            png = snapshot_pmd_png(element, stamp, bare=True,
+                                   dark=request.GET.get("dark") in yes,
+                                   dlabels=request.GET.get("dlabels") in yes)
+        except (KeyError, ValueError):
+            return JsonResponse({"error": "unknown element or frame"}, status=404)
+        except FileNotFoundError:
+            # The run has not been rendered this far ahead. The sheet falls back to an ECMWF
+            # day panel, so this is a normal answer rather than a failure.
+            return JsonResponse({"error": "frame not rendered"}, status=404)
+        except Exception as e:
+            log.warning("pmd snapshot %s/%s failed: %s", element, stamp, e)
             return JsonResponse({"error": "snapshot unavailable"}, status=503)
         r = HttpResponse(png, content_type="image/png")
         r["Cache-Control"] = "private, max-age=1800"
