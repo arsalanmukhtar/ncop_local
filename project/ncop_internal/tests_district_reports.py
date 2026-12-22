@@ -561,3 +561,160 @@ class TheMapLegendIsAvailableAsData(SimpleTestCase):
         self.assertEqual(body["unit"], "mm")
         self.assertTrue(all(len(x) == 2 and x[0].startswith("#") for x in body["legend"]))
         self.assertEqual(c.get("/api/district-reports/nosuch/legend.json", HTTP_HOST="127.0.0.1").status_code, 404)
+
+class AMonthOldExposureFileIsStillUsed(SimpleTestCase):
+    """The outage this prevents, written down.
+
+    Most of the exposure classes - schools, health facilities, bridges, roads, built-up
+    land - come from the GeoServer at 172.18.7.35, which was unreachable through December
+    2026. The exposure file on this machine and on production was written on 3 December
+    2026, and EXPOSURE_MAX_AGE_S is thirty days, so on 2 January 2027 it goes stale.
+
+    The old code read NOTHING once it was stale: it started a rebuild that could not
+    finish without that host and returned None, so exposed() returned {} and
+    exposure_totals() returned None, and every "people affected", every school and every
+    kilometre of road fell off the board and out of every report - while a usable file
+    sat on disk. These tests pin the rule that replaced it: a file that exists is served,
+    however old, and the rebuild happens underneath it.
+    """
+
+    def setUp(self):
+        import os, tempfile
+        d = tempfile.mkdtemp()
+        self.path = os.path.join(d, "_district_exposure_test.npz")
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        p = mock.patch.object(dr, "_exposure_path", lambda: self.path)
+        p.start(); self.addCleanup(p.stop)
+        r = mock.patch.dict(dr._E, {"data": None, "building": False, "failed_at": 0.0,
+                                    "error": None, "stale": False, "mtime": None}, clear=False)
+        r.start(); self.addCleanup(r.stop)
+
+    def _file(self, age_days):
+        """A file on disk, aged by moving its mtime back."""
+        import os, time
+        open(self.path, "wb").write(b"not really an npz")
+        t = time.time() - age_days * 86400
+        os.utime(self.path, (t, t))
+
+    @staticmethod
+    def _reads(payload):
+        return mock.patch.object(dr, "_read_exposure", lambda _p: payload)
+
+    # ------------------------------------------------------------ the regression
+    def test_a_stale_file_is_served_rather_than_withheld(self):
+        self._file(40)
+        payload = {"population": (np.array([0]), np.array([1.0]))}
+        with self._reads(payload), mock.patch.object(dr, "_build_exposure",
+                                                     side_effect=OSError("172.18.7.35 unreachable")):
+            got = dr.exposure(block=True)
+        self.assertEqual(got, payload, "a 40-day-old exposure file must still be served")
+        self.assertTrue(dr._E["stale"])
+
+    def test_it_is_still_served_after_the_rebuild_has_failed(self):
+        """The second call is the one that used to matter: the board asks per layer."""
+        self._file(40)
+        payload = {"population": (np.array([0]), np.array([1.0]))}
+        with self._reads(payload), mock.patch.object(dr, "_build_exposure",
+                                                     side_effect=OSError("down")):
+            dr.exposure(block=True)
+            for _ in range(5):
+                self.assertEqual(dr.exposure(block=True), payload)
+        self.assertIsNotNone(dr._E["error"])
+
+    def test_exposed_and_totals_do_not_go_empty_on_a_stale_file(self):
+        """The symptom an operator would actually see: people and schools off the board."""
+        self._file(40)
+        payload = {"population": (np.array([0, 4]), np.array([10.0, 20.0]))}
+        with mock.patch.dict(dr._R, {"data": _fake_raster()}), self._reads(payload), \
+             mock.patch.object(dr, "_build_exposure", side_effect=OSError("down")):
+            level = np.full(8, 3)
+            out = dr.exposed(level, 2)
+            tot = dr.exposure_totals()
+        self.assertIn("population", out)
+        self.assertEqual(list(out["population"]), [10.0, 20.0])
+        self.assertIsNotNone(tot)
+
+    # ------------------------------------------------------------ still rebuilds
+    def test_a_stale_file_still_asks_for_a_new_one(self):
+        """Serving stale must not mean giving up on fresh."""
+        self._file(40)
+        with self._reads({"population": (np.array([0]), np.array([1.0]))}) , \
+             mock.patch.object(dr, "_build_exposure", side_effect=OSError("down")) as b:
+            dr.exposure(block=True)
+        self.assertEqual(b.call_count, 1)
+
+    def test_a_rebuild_that_succeeds_replaces_the_stale_data(self):
+        self._file(40)
+        old = {"population": (np.array([0]), np.array([1.0]))}
+        new = {"population": (np.array([1]), np.array([2.0]))}
+        seq = [old, new]
+
+        def build(_p):
+            import os, time
+            os.utime(self.path, None)              # a real build rewrites the file
+
+        with mock.patch.object(dr, "_read_exposure", lambda _p: seq.pop(0)), \
+             mock.patch.object(dr, "_build_exposure", build):
+            self.assertEqual(dr.exposure(block=True), new)
+        self.assertFalse(dr._E["stale"])
+        self.assertIsNone(dr._E["error"])
+
+    # ------------------------------------------------------------ unchanged behaviour
+    def test_a_fresh_file_is_served_and_nothing_is_rebuilt(self):
+        self._file(1)
+        payload = {"population": (np.array([0]), np.array([1.0]))}
+        with self._reads(payload), mock.patch.object(dr, "_build_exposure") as b:
+            self.assertEqual(dr.exposure(block=True), payload)
+            dr.exposure(block=True)
+        b.assert_not_called()
+        self.assertFalse(dr._E["stale"])
+
+    def test_with_no_file_at_all_it_still_returns_none_and_builds(self):
+        """Nothing on disk is a different situation from something old on disk."""
+        with mock.patch.object(dr, "_build_exposure", side_effect=OSError("down")) as b:
+            self.assertIsNone(dr.exposure(block=True))
+        self.assertEqual(b.call_count, 1)
+
+    def test_an_unreadable_file_does_not_raise_into_the_board_build(self):
+        """exposure() is called in the middle of building a report; it must not throw."""
+        self._file(1)
+        with mock.patch.object(dr, "_read_exposure", side_effect=ValueError("truncated npz")), \
+             mock.patch.object(dr, "_build_exposure", side_effect=OSError("down")):
+            self.assertIsNone(dr.exposure(block=True))
+
+    # ------------------------------------------------------------ it says so
+    def test_the_age_is_published_rather_than_hidden(self):
+        self._file(40)
+        with self._reads({"population": (np.array([0]), np.array([1.0]))}), \
+             mock.patch.object(dr, "_build_exposure", side_effect=OSError("down")):
+            info = dr.exposure_info()
+        self.assertTrue(info["ready"])
+        self.assertTrue(info["stale"])
+        self.assertAlmostEqual(info["age_days"], 40.0, delta=0.2)
+        self.assertEqual(info["max_age_days"], 30)
+
+    def test_a_fresh_store_reports_itself_fresh(self):
+        self._file(1)
+        with self._reads({"population": (np.array([0]), np.array([1.0]))}):
+            info = dr.exposure_info()
+        self.assertFalse(info["stale"])
+        self.assertAlmostEqual(info["age_days"], 1.0, delta=0.2)
+
+    # ------------------------------------------------------------ the knobs
+    def test_a_failed_rebuild_is_retried_less_often_when_we_already_have_data(self):
+        """With usable data in hand nothing is broken, so do not sit on a dead host's
+        timeout every five minutes for weeks."""
+        self.assertGreater(dr.STALE_RETRY_S, dr.FAIL_S)
+        self._file(40)
+        payload = {"population": (np.array([0]), np.array([1.0]))}
+        with self._reads(payload), mock.patch.object(dr, "_build_exposure",
+                                                     side_effect=OSError("down")) as b:
+            dr.exposure(block=True)
+            dr._E["failed_at"] = __import__("time").time() - (dr.FAIL_S + 30)
+            dr.exposure(block=True)                 # past FAIL_S, inside STALE_RETRY_S
+        self.assertEqual(b.call_count, 1, "a stale-but-usable store must not retry on the FAIL_S clock")
+
+    def test_the_thirty_day_clock_itself_is_unchanged(self):
+        """The fix is what is SERVED past the deadline, not moving the deadline. Stretching
+        the window would only hide how old the file is."""
+        self.assertEqual(dr.EXPOSURE_MAX_AGE_S, 30 * 86400)
