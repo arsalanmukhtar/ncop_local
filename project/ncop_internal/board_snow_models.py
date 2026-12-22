@@ -371,6 +371,14 @@ CENTRES_AGREE = 0.08            # two or more of the five other centres also hav
 CENTRES_STRONG = 0.04           # four or five of them do: 17.9% where ECMWF snows, 0.0% where dry
 CENTRES_QUIET = -0.12           # none of the five has any snow at this district's centre
 STRONG_AT = 4
+# Snow slides are read off the SAME ECMWF snowfall field as snow, so the five centres say
+# something about them too - at zero extra cost, since the answer is already fetched. But
+# they are sampled at the DISTRICT CENTRE, and avalanche terrain is by definition steep high
+# ground, which the centre of a district almost never is. A quiet centre is therefore weak
+# evidence that no new snow fell on the slopes above it, and the level is built from three
+# days of accumulation while the check is for one day. Both reasons point the same way, so
+# the term is applied at half weight and the note says why.
+AVALANCHE_SCALE = 0.5
 
 
 def _day_iso(today, lead):
@@ -400,7 +408,12 @@ def _centres_row(state, doc):
 
 
 def second_opinion(entries, status, today, note, form=None, cent=None):
-    """Annotate the board's SNOW entries with the form check and the occurrence check.
+    """Annotate the board's SNOW and SNOW-SLIDE entries with the form and occurrence checks.
+
+    Snow slides are read off the same ECMWF snowfall field as snow, so the answers already
+    fetched for snow apply to them as well and cost nothing more. They are applied at
+    AVALANCHE_SCALE there, because the check samples the district centre rather than the steep
+    ground a slide starts on, and covers one day where the slide level is built from three.
 
     Sets no level, changes no number and adds no entry - see the module docstring for the
     measurements behind each of those refusals. Returns how many entries were touched.
@@ -418,8 +431,9 @@ def second_opinion(entries, status, today, note, form=None, cent=None):
         return 0
     touched = 0
     for i, e in entries:
-        if e.get("h") != "snow" or e.get("day") is None:
+        if e.get("h") not in ("snow", "avalanche") or e.get("day") is None:
             continue
+        scale = AVALANCHE_SCALE if e["h"] == "avalanche" else 1.0
         day = _day_iso(today, e["day"])
         delta, words = 0.0, []
         tot = (f_total.get(day) or [None] * 0)
@@ -452,6 +466,11 @@ def second_opinion(entries, status, today, note, form=None, cent=None):
                              "expects snow here")
         if not words:
             continue
+        if scale != 1.0:
+            delta *= scale
+            words.append("read at the district centre, which is not the steep ground a slide "
+                         "starts on, and for one day where the level is built from three - so "
+                         "this counts for half what it would on the snow lane")
         from . import board_models as bmo
         e["conf"] = round(min(bmo.CONF_MAX, max(bmo.CONF_MIN, float(e["conf"]) * (1.0 + delta))), 2)
         note(e, "; ".join(w.strip() for w in words))

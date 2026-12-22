@@ -385,12 +385,15 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
         stop puts the map back where it started, not on whatever frame it died on."""
         js = self._board()
         self.assertIn('if (t.dataset.dbAct === "playstop") return this.#playStop(true);', js)
-        self.assertRegex(js, r"#playStop\(reset = true\) \{[\s\S]{0,220}?if \(reset\) this\.#setMapDay\(\"win\"\);")
+        self.assertRegex(js, r"#playStop\(reset = true\) \{[\s\S]{0,220}?if \(reset\) this\.#posSet\(\"win\"\);")
         self.assertRegex(js, r"#playStep\(by\) \{[\s\S]{0,320}?this\.#playPause\(\);")
         self.assertRegex(js, r"#playGo\(k\) \{[\s\S]{0,160}?this\.#playPause\(\);")
         # Dragging the slider, and choosing a day from the dropdown, both stop playback.
-        self.assertIn('dbUi === "playday") { this.#playPause(); this.#setMapDay(Number(e.target.value), true); return; }', js)
+        self.assertIn('dbUi === "playday") { this.#playPause(); this.#posSet(Number(e.target.value), true); return; }', js)
         self.assertIn('if (k === "mapday") { this.#playPause();', js)
+        # Leaving the player by hand must also leave the 3-hourly step behind, or the map
+        # stays frozen on a step the player is no longer on.
+        self.assertIn('if (k === "mapday") { this.#playPause(); this.#ui.mapStep = null;', js)
 
     def test_a_frame_is_the_document_already_in_the_browser(self):
         """No fetch per day. Every frame is the same board document, so the player cannot cost
@@ -406,7 +409,7 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
         """Hazard and ladder colours are never themed anywhere in NCOP, so the ticks under the
         slider take theirs from the server document inline, not from a CSS variable."""
         js = self._board()
-        self.assertRegex(js, r'db-pseg[\s\S]{0,200}?style="--c:\$\{d\.worst \? doc\.colors\[d\.worst\] : "transparent"\}"')
+        self.assertRegex(js, r'db-pseg[\s\S]{0,200}?style="--c:\$\{f\.worst \? doc\.colors\[f\.worst\] : "transparent"\}"')
         css = io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                    "frontend", "src", "styles", "dashboard", "_decision-board.css"),
                       encoding="utf-8").read()
@@ -467,3 +470,494 @@ class TheTourExplainsTheBoardOnTheBoard(SimpleTestCase):
         self.assertRegex(js, r"function waitForBoardReady\(timeoutMs = 15000\)")
         self.assertIn('getBoardEl()?.querySelector(".db-tabs")', js)
         self.assertIn("await waitForBoardReady();", js)
+
+
+class TheWeeklyWatchSheet(SimpleTestCase):
+    """The Weekly Weather Watch is a one-page bulletin sheet: a navy masthead, six day maps in
+    a 3x2 grid, one rain key, and the provinces down the side. Three things make it fragile in
+    ways a reader would not notice, so they are pinned here.
+
+    THE KEY MUST DESCRIBE THE MAPS. The panels used to carry the renderer's own legend, one
+    copy each. Six copies of the same key at a sixth of the size is unreadable, so the sheet
+    now asks for BARE panels and prints the key once itself. That trade only holds while the
+    key's stops are the renderer's stops: if the ramp moved and the sheet's copy did not, the
+    sheet would be a map of one scale under the key of another, and nobody reading it could
+    tell. The test compares the two lists directly.
+
+    IT HAS TO SURVIVE WORD. The same markup is printed to PDF, saved as a web page and packed
+    into a .doc, and Word's renderer supports neither CSS grid nor flexbox nor absolute
+    positioning. A grid would stack the six maps into one column and throw the sheet away.
+    So the layout is tables, and the test fails if grid or flex is reintroduced.
+
+    IT IS ONE PAGE OF A FIXED SIZE. 297 x 142 mm, clipped. Anything inserted into the sheet
+    pushes the masthead off the top, which is how the 'this file is editable' note has to sit
+    OUTSIDE it rather than at the top of it."""
+
+    def setUp(self):
+        self.src = io.open(_JS, encoding="utf-8").read()
+
+    def _watch_css(self):
+        m = re.search(r"const WATCH_CSS = `(.*?)`;", self.src, re.S)
+        self.assertIsNotNone(m, "WATCH_CSS is gone")
+        return m.group(1)
+
+    def test_the_rain_key_is_the_renderers_own_ramp(self):
+        from .gefs_client import COLORSCALES
+        m = re.search(r"function rainKey\(foot[^)]*\) \{(.*?)\n\}", self.src, re.S)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        bounds = [float(x) for x in re.search(r"const EB = \[(.*?)\];", body).group(1).split(",")]
+        colors = re.findall(r'"(#[0-9a-fA-F]{6})"', re.search(r"const EC = \[(.*?)\];", body, re.S).group(1))
+        ramp = COLORSCALES["precip"]
+        self.assertEqual(bounds, [float(b) for b in ramp["bounds"]],
+                         "the sheet's key no longer matches the ramp the maps are drawn with")
+        # the ramp's first colour is None: below the first bound nothing is painted at all
+        self.assertEqual(colors, [c for c in ramp["colors"] if c],
+                         "the sheet's key colours no longer match the ramp's")
+        self.assertEqual(len(colors), len(bounds), "one colour per band, and no band unnamed")
+
+    def test_the_panels_are_asked_for_bare(self):
+        """A shared key is only honest if the panels carry no key of their own. The PMD
+        endpoint takes no flag: it serves nothing but bare panels."""
+        self.assertIn("snapshot/${p.day}.png?bare=1", self.src)
+        self.assertIn("/api/district-reports/pmd/${p.el}/snapshot/${p.stamp}.png", self.src)
+
+    def test_the_sheet_is_laid_out_in_tables_because_word_has_to_read_it(self):
+        css = self._watch_css()
+        for banned in ("display:grid", "display: grid", "display:flex", "display: flex",
+                       "position:absolute", "position: absolute"):
+            self.assertNotIn(banned, css, f"{banned} in the Watch sheet: Word drops it")
+        self.assertIn('<table class="b-grid"', self.src)
+        self.assertIn('<table class="b-head"', self.src)
+
+    def test_the_page_is_declared_for_the_browser_and_for_word(self):
+        css = self._watch_css()
+        self.assertIn("@page { size:297mm 142mm; margin:0; }", css)
+        self.assertIn("@page WordSection1 { size:297mm 142mm;", css)
+        # Word only applies that paper to content that claims the section
+        self.assertIn('<div class="WordSection1">', self.src)
+
+    def test_the_editable_note_sits_outside_the_sheet(self):
+        """The sheet is a fixed 142 mm and clips what overflows. A note pushed in at the top
+        would shove the masthead off it in the saved file."""
+        m = re.search(r"\.replace\(/\(<div class=\"rpt\[\^\"\]\*\">\)/, `(.*?)`\)", self.src)
+        self.assertIsNotNone(m, "the note is no longer inserted at the sheet div")
+        self.assertEqual(m.group(1), "${note}$1", "the note is being inserted INSIDE the sheet")
+
+    def test_the_maps_are_measured_rather_than_assumed(self):
+        """Two rows of near-square maps in a 142 mm page: height binds, not width. The panel
+        ratio is read off the real picture, because a guess would either squash the maps or
+        push the second row off the bottom."""
+        self.assertIn("panels[0]?.w && panels[0]?.h ? panels[0].w / panels[0].h", self.src)
+
+
+class TheAlertButtonFollowsTheSelection(SimpleTestCase):
+    """The Alert report is written about ONE hazard, so it is disabled until one is picked.
+
+    The trap it fell into is worth a test of its own. The board renders its header once, in
+    #drawAll(); every later redraw (#draw) rewrites only the controls and the body. So anything
+    in the header that depends on the selection is frozen at the moment the board opened - and
+    the board opens with nothing picked. The button was therefore born disabled and STAYED
+    disabled for the whole session however many hazards were ticked, while its tooltip went on
+    telling the operator to pick a hazard they had already picked.
+    """
+
+    def setUp(self):
+        self.js = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"),
+                          encoding="utf-8").read()
+
+    def test_the_header_is_patched_on_every_draw(self):
+        self.assertIn("#syncHeader() {", self.js)
+        self.assertRegex(self.js, r"this\.#syncHeader\(\);[\s\S]{0,400}?this\.#syncMap\(\);")
+
+    def test_it_is_the_selection_that_decides_and_the_button_is_really_enabled(self):
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,420}?const noPick = this\.#nothingPicked\(\);")
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,520}?btn\.disabled = noPick;")
+        self.assertRegex(self.js, r"#syncHeader\(\) \{[\s\S]{0,560}?btn\.toggleAttribute\(\"data-nopick\", noPick\);")
+
+    def test_the_tooltip_cannot_drift_from_the_state(self):
+        """One helper writes the tooltip for the first render and for every patch, so the
+        button can never say 'pick a hazard first' while being enabled, or the reverse."""
+        self.assertIn("#alertTip(noPick) {", self.js)
+        self.assertIn("btn.title = this.#alertTip(noPick);", self.js)
+        self.assertIn('title="${esc(this.#alertTip(!!noPick))}"', self.js)
+
+class TheWatchAsksForDarkLabelledPanels(SimpleTestCase):
+    """The sheet is navy, so a white panel sits on it like a hole, and the panels are the only
+    place the sheet names a district on a map. Both are server-side flags, so the sheet has to
+    ask for them: without the query the export silently goes back to white, unlabelled maps."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+
+    def test_the_weekly_panel_request_carries_all_three_flags(self):
+        m = re.search(r"snapshot/\$\{p\.day\}\.png\?([^`'\"]+)", self.src)
+        self.assertIsNotNone(m, "the weekly no longer fetches panels by day")
+        q = m.group(1)
+        for flag in ("bare=1", "dark=1", "dlabels=1"):
+            self.assertIn(flag, q, "the weekly panel request dropped %s" % flag)
+
+
+class TheWeatherSheetFollowsTheTimescale(SimpleTestCase):
+    """Pick 24, 48 or 72 hours on the board and the Weekly Weather Watch comes out as a
+    24/48/72-Hour Weather Watch over the days that window touches, in the same format. Every
+    calendar window keeps the week. These pin the parts that fail SILENTLY: a sheet that
+    quietly reverts to a week still prints, and still looks right."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+        with open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8") as fh:
+            self.board = fh.read()
+
+    def test_a_calendar_window_is_still_the_week(self):
+        m = re.search(r"export function watchScope\(win\) \{(.+?)\n\}", self.src, re.S)
+        self.assertIsNotNone(m, "watchScope is gone")
+        self.assertIn('days: 6, label: "Weekly", title: "Weekly Weather Watch", slug: "weekly"', m.group(1))
+
+    def test_an_hour_window_is_named_for_its_hours(self):
+        m = re.search(r"export function watchScope\(win\) \{(.+?)\n\}", self.src, re.S)
+        body = m.group(1)
+        self.assertIn('title: `${hours}-Hour Weather Watch`', body)
+        self.assertIn('slug: `${hours}h`', body)          # the file is not named "weekly"
+        self.assertIn("Math.min(6, Math.max(1,", body)    # the day span is clamped, never 0 or 20
+
+    def test_the_board_hands_the_window_to_the_report(self):
+        self.assertIn("win: ui.winH", self.board)
+        self.assertIn("hours: ui.winH, days: ui.win + 1", self.board)
+        # a TRUE epoch, not one pre-shifted to Pakistan time: board-reports shifts it itself,
+        # and shifting twice would move every printed time five hours
+        self.assertIn("const now = Date.now();", self.board)
+        self.assertNotIn("from: +this.#pktNow()", self.board)
+
+    def test_the_button_is_renamed_when_the_window_changes(self):
+        # the header is rendered ONCE, so this has to be patched on every draw - the same trap
+        # that left the Alert button disabled for a whole session
+        m = re.search(r"#syncHeader\(\) \{(.+?)\n  \}", self.board, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn('data-kind="weekly"', m.group(1))
+        self.assertIn("wk.textContent = s.label", m.group(1))
+
+    def test_only_an_hour_sheet_pays_for_the_hourly_lanes(self):
+        # the payload is 266 kB and a week has nothing to time to the hour
+        self.assertIn("scope.hours ? fetchHourly() : Promise.resolve(null)", self.src)
+
+
+class TheHourSheetTalksInHours(SimpleTestCase):
+    """The whole point of picking 24 hours is that the answer is not three day names. The
+    sheet times its clauses off the board's own 3-hourly lanes, and labels each panel with the
+    hours of its day that the window actually covers."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+
+    def test_a_step_is_the_end_of_its_period_so_a_run_starts_earlier(self):
+        m = re.search(r"export function hourRanges\(hourly, scope\) \{(.+?)\n\}\n", self.src, re.S)
+        self.assertIsNotNone(m, "hourRanges is gone")
+        body = m.group(1)
+        self.assertIn("const a = Math.max(t0, lo - stepMs);", body)   # back one step, never before t0
+        self.assertIn("if (!Number.isFinite(t) || t > t1) continue;", body)   # nothing past the window
+
+    def test_a_group_of_hazards_is_timed_all_or_nothing(self):
+        # one member without a 3-hourly lane must not have an hour invented for it
+        m = re.search(r"export function hourRanges\(hourly, scope\) \{(.+?)\n\}\n", self.src, re.S)
+        self.assertIn("lanes.some((l) => !l?.levels)) return null", m.group(1))
+
+    def test_the_level_a_sentence_is_written_about_is_advisory(self):
+        self.assertRegex(self.src, r"const HOUR_LEVEL = 2;")
+
+    def test_a_clause_falls_back_to_its_day_when_there_is_no_lane(self):
+        m = re.search(r"const when = \(hs\) => \{(.+?)\n  \};", self.src, re.S)
+        self.assertIsNotNone(m, "when() no longer chooses between hours and days")
+        self.assertIn("if (r) return r;", m.group(1))
+        self.assertIn("return dayRuns(", m.group(1))
+
+    def test_the_panel_chip_states_the_period_and_the_model(self):
+        """On an hour sheet a panel is six, twelve or twenty-four hours of one model, and the
+        caption has to say WHICH - two models sit on the 72-hour sheet."""
+        m = re.search(r"export function planPanels\(doc, scope, pmd\) \{(.+?)\n\}", self.src, re.S)
+        body = m.group(1)
+        self.assertIn("${span} \\u00b7 PMD", body)                     # period, then the model
+        self.assertIn("whole day \\u00b7 ECMWF", body)
+        self.assertIn("${clock(from)}\\u2013${clock(to)}", body)        # hours, not just a day
+        # and a period crossing midnight names both days
+        self.assertIn("${plainDay(a)} ${clock(from)} \\u2013 ${plainDay(b)} ${clock(to)}", body)
+
+    def test_markup_never_reaches_the_escaped_caveat(self):
+        """pktStamp superscripts its ordinal. The caveat is printed through esc(), so using it
+        there put a literal <sup>st</sup> on the sheet."""
+        m = re.search(r"const caveat = scope\.hours\n(.+?)\n    : \"\";", self.src, re.S)
+        self.assertIsNotNone(m, "the caveat line is gone")
+        self.assertIn("pktPlain(", m.group(1))
+        self.assertNotIn("pktStamp(", m.group(1))
+
+    def test_the_sheet_prints_what_the_panels_actually_are(self):
+        self.assertIn("WHOLE forecast day overlapping the window", self.src)
+        self.assertIn("PMD WRF totals for the period printed on each", self.src)
+
+
+class TheSheetReshapesItselfForFewerDays(SimpleTestCase):
+    """Two maps held in a three-column grid would print small beside an empty cell. The
+    column count is costed rather than fixed, so a 24-hour outlook prints two large maps and
+    the week still prints its 3 x 2."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+
+    def test_the_layout_is_searched_not_hardcoded(self):
+        self.assertNotIn("const COLS = 3, GAP", self.src)
+        self.assertIn("const best = (keyMm) =>", self.src)
+        self.assertIn("Array.from({ length: N }, (_, i) => fit(i + 1, keyMm))", self.src)
+
+    def test_ties_go_to_the_grid_without_a_hole_in_it(self):
+        m = re.search(r"const best = \(keyMm\) =>(.+?);\n", self.src, re.S)
+        self.assertIn("(b.pw - a.pw) || (a.empty - b.empty) || (a.cols - b.cols)", m.group(1))
+
+    def test_the_caveats_height_is_measured_not_guessed(self):
+        """It wraps against a column whose width depends on the layout, which depends on this
+        height. A guess pushed the credit line off the 72-hour sheet."""
+        self.assertIn("for (let i = 0; i < 3; i++)", self.src)
+        self.assertIn("CAVEAT_MM_PER_CH", self.src)
+        self.assertIn("keyMm = keyBase + Math.max(1, Math.ceil(caveat.length * CAVEAT_MM_PER_CH / leftW))", self.src)
+
+    def test_the_province_text_is_budgeted_against_the_column_it_gets(self):
+        # 78 mm beside two maps, about 133 beside six: one budget would overflow one of them
+        self.assertIn("Math.round(WATCH_BUDGET * sideW / 126)", self.src)
+
+
+class TheHourSheetDrawsSubDailyMaps(SimpleTestCase):
+    """ECMWF publishes its rain raster once a day. PMD WRF publishes rolling totals hourly, so
+    the hour sheets draw those where the run reaches and fall back to ECMWF days where it does
+    not - per PANEL, not per sheet, because the run ages and reaches less each hour."""
+
+    def setUp(self):
+        with open(_JS, encoding="utf-8") as fh:
+            self.src = fh.read()
+
+    def test_each_window_gets_three_or_four_panels(self):
+        m = re.search(r"const PMD_FOR = \{(.+?)\};", self.src)
+        self.assertIsNotNone(m, "the accumulation table is gone")
+        body = m.group(1)
+        for win, el, acc in ((24, "sixtpe", 6), (48, "twelvetpe", 12), (72, "daytpe", 24)):
+            self.assertIn('%d: ["%s", %d]' % (win, el, acc), body)
+            self.assertEqual(win // acc, 4 if win < 72 else 3)   # the readable range on one sheet
+
+    def test_the_fallback_is_per_panel_not_per_sheet(self):
+        m = re.search(r"export function planPanels\(doc, scope, pmd\) \{(.+?)\n\}", self.src, re.S)
+        self.assertIsNotNone(m, "planPanels is gone")
+        body = m.group(1)
+        self.assertIn("const stamp = byEnd.get(to);", body)      # asked per period
+        self.assertIn('out.push({ kind: "ecmwf"', body)          # and answered per period
+        self.assertIn('kind: "pmd"', body)
+
+    def test_a_calendar_window_never_asks_pmd_for_anything(self):
+        m = re.search(r"export function planPanels\(doc, scope, pmd\) \{(.+?)\n\}", self.src, re.S)
+        self.assertIn('if (!scope.hours) {', m.group(1))
+
+    def test_the_grid_is_aligned_to_a_whole_hour_before_the_window_opens(self):
+        """So the panels together cover the window and a little before it, never a little
+        after: the board's rule throughout is that it reads early, never late."""
+        self.assertIn("const t0 = Math.floor(scope.from / 36e5) * 36e5;", self.src)
+
+    def test_the_caption_is_decided_with_the_picture(self):
+        """A caption built anywhere else could describe a different model or period from the
+        panel it sits on, and nothing on the sheet would reveal it."""
+        self.assertIn('<div class="chip" style="width:${pw.toFixed(1)}mm">${p.chip || ""}</div>', self.src)
+
+    def test_one_colour_key_per_ramp_actually_on_the_sheet(self):
+        m = re.search(r"function rainKey\(foot[^)]*\) \{(.+?)\n\}", self.src, re.S)
+        body = m.group(1)
+        self.assertIn('const hasP = panels.some((p) => p.kind === "pmd") && pmd?.stops?.length;', body)
+        self.assertIn('const hasE = !panels.length || panels.some((p) => p.kind !== "pmd");', body)
+
+    def test_the_pmd_key_is_read_from_the_server_not_copied(self):
+        """A second copy of the stops would drift from the PNGs with nothing revealing it."""
+        self.assertIn("pmd.stops.map((x) => x[0])", self.src)
+
+    def test_the_pmd_key_says_millimetres_and_never_probability(self):
+        """unit is "mm" and the stops are millimetre thresholds up to 100+. Called a
+        probability, an operator reads the top band as a percentage."""
+        self.assertIn("PMD WRF expected rain in ${acc} hours (mm)", self.src)
+        self.assertNotRegex(self.src, r"(?i)PMD WRF[^`\n]*probability")
+
+    def test_the_caveat_describes_the_panels_the_sheet_actually_has(self):
+        """"Each panel is a whole forecast day" over four six-hour PMD maps is a plain
+        untruth, and saying nothing over an ECMWF fallback panel hides what it is."""
+        self.assertIn('const anyEc = panels.some((p) => p.kind !== "pmd");', self.src)
+        self.assertIn('anyPmd ?', self.src)
+        self.assertIn('anyEc ?', self.src)
+
+    def test_the_foot_names_both_runs_when_both_models_are_on_the_sheet(self):
+        self.assertIn("maps marked PMD: PMD WRF, run ${esc(wrfStamp(ctx.pmd.run))}", self.src)
+
+    def test_a_mixed_sheet_pays_for_its_second_key(self):
+        self.assertIn("const keyBase = KEY_MM + (twoKeys ? KEY_ROW_MM : 0);", self.src)
+
+    def test_the_caption_bar_height_is_measured_from_the_longest_caption(self):
+        """A caption that wraps where one line was assumed takes that height off every map."""
+        self.assertIn("CHIP = CHIP1 * Math.max(1, Math.ceil(longest * CHIP_MM_PER_CH", self.src)
+
+    def test_a_clause_with_no_sub_daily_series_still_gets_hours(self):
+        """Fog and glacial-lake outburst flooding are held by the day, so the most that can be
+        said is which hours of the WINDOW their days occupy - not a bare day name, which is
+        what the operator already picked."""
+        self.assertIn("clipDays(dates) {", self.src)
+        self.assertIn("const c = hours.clipDays(dates);", self.src)
+        m = re.search(r"clipDays\(dates\) \{(.+?)\n    \},", self.src, re.S)
+        self.assertIn("Math.max(t0, Math.min(...ts))", m.group(1))     # never before the window
+        self.assertIn("Math.min(t1, Math.max(...ts) + 864e5)", m.group(1))   # never after it
+
+
+class TheAlertSheetTalksAboutTheHazardItIsAbout(SimpleTestCase):
+    """The Alert report is NDMA's DEW one-pager, and a DEW sheet is named for its hazard.
+
+    Three things are pinned here, all of them things a new hazard can break silently.
+
+    EVERY HAZARD HAS ITS OWN HEADING AND ITS OWN FIRST SENTENCE. "Landslides alert of KP" is
+    not what a landslide alert is called, and an opening line reading "Dense fog is expected"
+    has to be written somewhere. `ALERT_COPY` is where; the sheet still falls back to the
+    hazard's own name if a lane is missing from it, so this test fails loudly rather than the
+    product failing quietly.
+
+    THE LEVEL IS PRINTED IN PLAIN WORDS. The board's ladder - Watch, Advisory, Warning,
+    Severe - says what a duty office should DO. A district administration reading an alert
+    needs to know HOW BAD, so the sheet prints Low / Medium / High / Very high, one-to-one
+    with the board's levels, and states the mapping at the foot. The board's own ladder word
+    must not appear as the level on this sheet.
+
+    THE MAP IS THE HAZARD'S OWN FIELD. An alert about rain and an alert about cold should not
+    print the same picture. `ALERT_MAP` says which layer each hazard draws, and every entry
+    has to be a layer the renderer can actually draw, by the board's DAY number, with a colour
+    key to read it by - otherwise the sheet prints a blank, a wrong frame, or a field with no
+    legend.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        with io.open(_JS, encoding="utf-8") as fh:
+            cls.src = fh.read()
+        cls.alert = re.search(r"export function buildAlertHtml\(ctx\) \{(.+?)\n/\* -", cls.src, re.S).group(1)
+
+    def _keys(self, name):
+        m = re.search(r"export const %s = \{(.+?)\n\};" % name, self.src, re.S)
+        self.assertIsNotNone(m, f"{name} is gone")
+        return set(re.findall(r"^\s{2}\"?([a-z_]+)\"?:", m.group(1), re.M))
+
+    def test_every_hazard_the_board_carries_has_a_heading_and_a_lead_sentence(self):
+        want = {h for h in HAZARDS if h != "pmd"}       # the PMD lane is never reported
+        missing = sorted(want - self._keys("ALERT_COPY"))
+        self.assertEqual(missing, [], "these hazards would print a heading built from their "
+                                      "board label: add them to ALERT_COPY in board-reports.js")
+
+    def test_each_entry_carries_a_heading_a_lead_phrase_and_a_noun(self):
+        body = re.search(r"export const ALERT_COPY = \{(.+?)\n\};", self.src, re.S).group(1)
+        for line in [l_ for l_ in body.splitlines() if re.match(r"\s{2}\"?[a-z_]+\"?:", l_)]:
+            self.assertEqual(line.count('", "'), 2, f"ALERT_COPY needs three strings: {line.strip()}")
+            self.assertRegex(line, r'\["[A-Z][A-Z \-]*ALERT"', f"the heading is not a heading: {line.strip()}")
+
+    def test_the_sheet_prints_plain_level_words_not_the_boards_ladder(self):
+        self.assertIn('export const ALERT_LEVEL = ["None", "Low", "Medium", "High", "Very high"];', self.src)
+        self.assertIn("const word = alertLevel(s.lvl);", self.alert)
+        self.assertNotIn("doc.ladder[s.lvl]", self.alert)
+
+    def test_the_mapping_back_to_the_boards_ladder_is_printed(self):
+        """Plain words instead of the ladder is a RENAMING, so the sheet says what it renamed."""
+        self.assertIn("Low = Watch, Medium = Advisory,", self.alert)
+        self.assertIn("High = Warning, Very high = Severe.", self.alert)
+
+    def test_every_hazard_map_is_a_layer_the_renderer_can_draw(self):
+        for key in self._keys("ALERT_MAP"):
+            self.assertIn(key, {h for h in HAZARDS}, f"{key} is not a board hazard")
+        for layer in re.findall(r'\[\"(ecmwf_[a-z_0-9]+|heat_index_fc)\"', 
+                                re.search(r"export const ALERT_MAP = \{(.+?)\n\};", self.src, re.S).group(1)):
+            self.assertIn(layer, dr.ECMWF, f"{layer} is not a renderable snapshot layer")
+            # The sheet asks for a frame by the board's DAY number. A sub-daily layer's frame 3
+            # is not day 3, so only whole-day layers may be listed.
+            self.assertIn(layer, dr.DAILY_KEYS, f"{layer} frames are not whole days")
+            self.assertTrue(dr._snap_legend(layer), f"{layer} has no colour key to print")
+
+    def test_the_map_is_asked_for_bare_and_framed_on_the_region(self):
+        self.assertIn("/snapshot/${day}.png?bare=1&dlabels=1&bbox=${bbox}", self.src)
+        self.assertIn("const key = await fetch(`${base}/legend.json`)", self.src)
+
+    def test_a_map_without_a_key_is_not_printed(self):
+        """A coloured field with no legend cannot be read, so the sheet takes the board's own
+        map instead, where the reader at least knows the five levels."""
+        self.assertIn("if (!key?.legend?.length) return shot();", self.src)
+
+    def test_the_region_is_the_provinces_the_hazard_reaches(self):
+        """Heading "of Pakistan" over four Gilgit-Baltistan districts overstates the alert."""
+        self.assertIn("const provs = filter || (reach.length && reach.length <= 3 ? new Set(reach) : null);", self.src)
+
+    def test_every_province_in_the_data_has_a_short_name(self):
+        short = re.search(r"export const PROV_SHORT = \{(.+?)\n\};", self.src, re.S).group(1)
+        for m in dr.raster()["meta"]:
+            p = (m.get("province") or "").replace("_", " ")
+            if p.lower().startswith("indian illegally"):
+                continue
+            self.assertIn(f'"{p}"' if " " in p else p, short, f"{p} has no heading name")
+
+    def test_the_worked_example_cannot_come_from_another_province(self):
+        """A record spans the country; a sheet filtered to one province was quoting Loralai."""
+        self.assertIn('if (out.eg && !out.d.has(String(out.eg).split(":")[0].trim())) out.eg = null;', self.src)
+
+class TheProductsCarryNdmasNameAndNotTheSystems(SimpleTestCase):
+    """A sheet printed from the board goes out under NDMA's letterhead.
+
+    "NCOP" is the system that built it, not the authority that issues it, and the room an
+    alert lands in has never heard the name. So nothing a product PRINTS may say NCOP -
+    neither the letterhead and the document titles, which say NDMA, nor the provenance and
+    caveat sentences, which refer to "the board".
+
+    Those caveats are the reason the board does not simply say NDMA everywhere: sentences
+    like "the consequence wording is the board's own drafting" and "the level ladder has not
+    been approved by NDMA" exist to DISCLAIM NDMA's authorship. Swapping NDMA's name into
+    them would assert the opposite of what they are for, so the system's name comes out and
+    the board refers to itself instead. Both halves are checked here.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.js = io.open(_JS, encoding="utf-8").read()
+
+    def test_no_printed_line_of_a_product_says_ncop(self):
+        """Code comments may; printed text may not. A comment line is one that starts //, * or /*."""
+        bad = []
+        for n, line in enumerate(self.js.splitlines(), 1):
+            if "NCOP" not in line:
+                continue
+            if line.lstrip().startswith(("//", "*", "/*")):
+                continue
+            bad.append(f"{n}: {line.strip()[:110]}")
+        self.assertFalse(bad, "board-reports.js prints NCOP:\n" + "\n".join(bad))
+
+    def test_the_letterhead_is_ndmas(self):
+        self.assertIn("<div class=\"o1\">Government of Pakistan</div>", self.js)
+        self.assertIn("<div class=\"o2\">National Disaster Management Authority</div>", self.js)
+
+    def test_the_text_the_backend_supplies_says_ncop_nowhere_either(self):
+        """methodNote prints accuracy.lanes[].says/gap and outlook.copy[h].gap verbatim, and
+        the alert's Early Warning line prints an entry's `src`. They are backend strings, so
+        the frontend check above cannot see them."""
+        from . import board_accuracy as ba, board_outlook as bo
+        bad = []
+        for lane in ba.report()["lanes"]:
+            for k in ("says", "gap", "on"):
+                if "NCOP" in str(lane.get(k) or ""):
+                    bad.append(f"accuracy[{lane.get('h')}].{k}")
+        if "NCOP" in ba.report()["headline"]:
+            bad.append("accuracy.headline")
+        for h, c in bo.COPY.items():
+            for k, v in c.items():
+                if "NCOP" in str(v):
+                    bad.append(f"outlook.copy[{h}].{k}")
+        self.assertFalse(bad, "these printed fields still say NCOP: " + ", ".join(bad))
+
+    def test_the_board_never_claims_ndma_approved_its_ladder(self):
+        """The one sentence that must survive every rebrand."""
+        self.assertIn("has not been approved by NDMA", self.js)

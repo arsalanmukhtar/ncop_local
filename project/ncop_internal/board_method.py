@@ -294,7 +294,11 @@ CATALOG = [
                         "30 cm is critical. Possible gives Advisory, high chance gives Warning.",
              "limits": "Avalanche danger depends on the layering inside the snowpack, which needs snow-pit "
                        "observations Pakistan does not collect routinely. New-snow amount alone cannot see "
-                       "a buried weak layer, which is what kills.",
+                       "a buried weak layer, which is what kills. The level comes from ECMWF alone; the "
+                       "five other centres already fetched for the snow lane are now read here too, but "
+                       "they move confidence only and at half weight, because they are sampled at the "
+                       "district centre rather than on the steep ground a slide starts on, and for one "
+                       "day where this level is built from three.",
              "cites": ["EAWS (2022) European Avalanche Danger Scale and the Bavarian Matrix",
                        "Schweizer, Jamieson & Schneebeli (2003) Snow Avalanche Formation, "
                        "Rev. Geophys. 41, 1016",
@@ -1301,6 +1305,101 @@ CATALOG = [
         ],
     },
     {
+        "group": "Blowing dust",
+        "note": "Dust is the coarse half of air pollution, and the board's air lane grades the AQI of "
+                "PM2.5, which is the fine half. Measured on 21 December 2026, Gwadar carried 2,384 "
+                "ug/m3 of dust and 1,632 ug/m3 of PM10 while its PM2.5 AQI said little. PMD issues "
+                "its own dust-storm warnings, so without this lane the board could show a PMD dust "
+                "warning while its own air lane stayed quiet.",
+        "rows": [
+            {"what": "How much dust is in the air",
+             "data": "CAMS global atmospheric composition forecast through Open-Meteo's air-quality "
+                     "API, about 45 km, one point per district centroid",
+             "refresh": "Every board build, cached for an hour; one request for all 163 districts, "
+                        "measured at 506 KB in 1.9 s",
+             "formula": "The dust concentration averaged over the PKT day. 45 ug/m3 gives Watch, 150 "
+                        "Advisory, 350 Warning and 700 Severe. The day MEAN is used rather than the "
+                        "peak hour because the WHO figures the first two come from are 24-hour values.",
+             "limits": "Graded on an absolute concentration, not on how unusual the day is for that "
+                       "district. Local percentile bands were tried first and MEASURED to flag a fixed "
+                       "share of days by construction - 63 to 73 of 163 districts whatever the weather "
+                       "was doing - so they were rejected; the fire lane can be graded that way "
+                       "because 'dangerous for this place and season' is its actual question, and for "
+                       "a dust storm it is not. The WHO figures are for PM10 as a whole and are "
+                       "applied here to the dust part of it, which makes an exceedance a stronger "
+                       "statement than the guideline's, not a weaker one. Nothing in Pakistan measures "
+                       "dust to check this against: the PM10 stations are in cities, far from the "
+                       "Sistan corridor. At 45 km one centroid speaks for a whole district. In western "
+                       "Balochistan dust is CHRONIC rather than episodic - Washuk was above the "
+                       "guideline on 78 of 92 days - so those districts should be read as a standing "
+                       "condition. And this is a concentration, not the visibility that actually "
+                       "closes a road or an airstrip; the link between the two is not published here. "
+                       "CAMS dust reaches about four whole days, not the week.",
+             "cites": ["WHO (2021) Global Air Quality Guidelines: particulate matter, ozone, nitrogen "
+                       "dioxide, sulfur dioxide and carbon monoxide - PM10 24-hour AQG level 45 ug/m3 "
+                       "and Interim Target 1 of 150 ug/m3",
+                       "Copernicus Atmosphere Monitoring Service (CAMS) global composition forecast, "
+                       "via Open-Meteo (CC BY 4.0)",
+                       "NCOP rule (the 350 and 700 ug/m3 steps, and the choice of an absolute band "
+                       "over a local percentile, measured on 21 December 2026)"]},
+        ],
+    },
+    {
+        "group": "Earthquakes, and the tsunami screen",
+        "note": "NCOP has read the USGS realtime earthquake feed since the alert inbox was built, and "
+                "it carries long-term seismic hazard in MHVRA. Neither of those tells an operator "
+                "which districts were shaken on a given morning, how hard, or who lives there. That "
+                "is what these two rows add. They introduce no new feed and no Earth Engine call: "
+                "the same USGS client, cache and backoff the inbox already uses, and one vectorised "
+                "pass over the district raster NCOP already holds.",
+        "rows": [
+            {"what": "How hard a district was shaken",
+             "data": "USGS realtime earthquakes (magnitude, depth, epicentre) near Pakistan, magnitude "
+                     "5.0 and above, last 24 hours; shaking computed on NCOP's own 0.025 deg district grid",
+             "refresh": "Every board build; the USGS answer is cached for 10 minutes",
+             "formula": "Modified Mercalli intensity per pixel from the Allen, Wald & Worden (2012) "
+                        "hypocentral-distance equation, MMI = c0 + c1*M + c2*ln(sqrt(Rhyp^2 + r_m^2)), "
+                        "r_m = m1 + m2*exp(M-5), plus an anelastic term beyond 50 km. The district's "
+                        "level is then the board's usual rule: the worst band covering at least a tenth "
+                        "of its area. MMI V-VI gives Watch, VI-VII Advisory, VII-VIII Warning, VIII+ Severe.",
+             "limits": "The equation's own standard deviation is 0.82 to 1.19 MMI units - most of a whole "
+                       "degree - and it is reported as confidence rather than hidden. It has no site term, "
+                       "so a district on soft valley fill and one on rock at the same distance get the same "
+                       "answer. It treats the rupture as a point, so it reads LOW for a long fault: the "
+                       "2005 Kashmir earthquake, which broke about 75 km, comes out at Warning rather than "
+                       "Severe. Below magnitude 5.0 no level is set at all, because that is outside the "
+                       "published range. Hindu Kush earthquakes at 150-250 km depth are a subducting slab, "
+                       "not active shallow crust, so the model is outside its class there; those are marked "
+                       "and their confidence cut, and a proper slab model is the right fix. Above all, "
+                       "intensity is what the ground did, not what the buildings did - Pakistan's building "
+                       "stock is the missing half and NCOP does not hold it per district.",
+             "cites": ["Allen, T. I., Wald, D. J. and Worden, C. B. (2012) Intensity attenuation for "
+                       "active crustal regions, Journal of Seismology 16: 409-433 (MMI, hypocentral form)",
+                       "USGS Earthquake Hazards Program realtime feed (public domain, no key)",
+                       "NCOP rule (the MMI band edges, placed on the whole degrees of the scale and "
+                       "checked against the 2005 Kashmir and 2013 Awaran earthquakes)"]},
+            {"what": "Whether to go and ask about a tsunami",
+             "data": "The same USGS records: magnitude, depth, position, and the oceanic tsunami flag",
+             "refresh": "Every board build",
+             "formula": "A magnitude 7.0+ earthquake no deeper than 70 km that either carries USGS's "
+                        "oceanic tsunami flag or lies in the Makran subduction zone puts the districts "
+                        "whose shoreline fronts the sea on Advisory, or Warning from magnitude 7.5. "
+                        "Never Severe.",
+             "limits": "This is a screen and not a forecast. No source model, no wave propagation, no "
+                       "arrival time, no run-up and no inundation mapping - NCOP holds none of those. "
+                       "USGS states in its own documentation that the flag 'does not indicate if a "
+                       "tsunami actually did or will exist', so this can raise on an event that produces "
+                       "none. Only PMD and the national tsunami warning arrangements may issue a warning, "
+                       "which is why the lane is capped below Severe, the same refusal the drought lane "
+                       "makes for an official declaration. On the Makran coast the warning time is "
+                       "minutes to about an hour, so natural warning - long or strong shaking felt on the "
+                       "coast, or the sea withdrawing - stands on its own and does not wait for this.",
+             "cites": ["USGS ComCat documentation, `tsunami` event term",
+                       "Makran subduction zone: the destructive tsunami of 28 November 1945",
+                       "NCOP rule (the magnitude, depth and zone screen, and the cap below Severe)"]},
+        ],
+    },
+    {
         "group": "Pakistan's coast",
         "note": "Pakistan has about 1,050 km of coastline and the Karachi divisions alone hold "
                 "roughly 24 million people, but until December 2026 the board watched no coastal "
@@ -1822,6 +1921,69 @@ CATALOG = [
                         "Agreement between models raises it, disagreement lowers it.",
              "limits": "Confidence here is about the source, not a calibrated probability of the event.",
              "cites": ["NCOP rule"]},
+            {"what": "The time window the board is ranking over",
+             "data": "The per-day levels already in the document, plus the Pakistan Standard Time clock",
+             "refresh": "Re-resolved every time the board redraws, so it follows the clock across midnight",
+             "formula": "Two kinds of window. A CALENDAR window (Today, Next 3/7/10/15 days) covers whole "
+                        "PKT calendar days. A ROLLING window (24, 48, 72 hours) is measured from now: it "
+                        "covers every forecast day that OVERLAPS the next N hours, which is "
+                        "ceil((hour_now + N) / 24) days. The 24/48/72 h set is the WMO short-range "
+                        "forecast band, which runs from beyond 12 hours out to 72 hours.",
+             "limits": "Every hazard on this board is bucketed by whole days, so a rolling window can only "
+                       "say that a day at this level OVERLAPS the next N hours - not that the level occurs "
+                       "inside them. The part of a day that earned the level may fall outside the window, "
+                       "so a rolling window reads EARLY, never late. It also means a rolling and a calendar "
+                       "window can select the same days: at 10:35 PKT, '48 hours' and '3 days' are "
+                       "both days 0-2. That is arithmetic, not a fault. Hazards with no forecast day "
+                       "(drought, food insecurity, GLOF, salt-water intrusion and the susceptibility lanes) "
+                       "sit on day 0 and are therefore present in every window, including 24 hours.",
+             "cites": ["WMO-No. 485, Manual on the Global Data-processing and Forecasting System, "
+                       "Appendix I-4 (definitions of forecast ranges: nowcasting up to 2 h; very "
+                       "short-range up to 12 h; short-range beyond 12 h to 72 h; medium-range beyond "
+                       "72 h to 240 h)",
+                       "NCOP rule (WINDOW_HOURS = [24, 48, 72]; the mapping from hours to day span)"]},
+            {"what": "Playing a rolling hour window three hours at a time",
+             "data": "ECMWF IFS open forecast, the same run the daily lanes use, read at its own "
+                     "3-hourly steps; plus the run 24 h earlier to complete a rolling accumulation "
+                     "that reaches back before this run began",
+             "refresh": "Built on the first request for an hour window and cached for the run "
+                        "(/api/decision-board/hourly/)",
+             "formula": "Inside a 24, 48 or 72 hour window the day player steps every 3 HOURS "
+                        "instead of every day, because a day is the wrong unit for a window that "
+                        "may be shorter than one. Three hours is the IFS's own output step: ECMWF "
+                        "publishes the open forecast at steps 0-144 h by 3, then by 6, so every "
+                        "rolling window sits inside the 3-hourly part. NO THRESHOLD CHANGES. Lanes "
+                        "whose bands are an intensity - cold (lowest 2 m temperature), wind "
+                        "(strongest 10 m gust), storm (most-unstable CAPE), heat (heat index) - are "
+                        "read from the IFS's own 3-hour window fields and graded on the SAME bounds "
+                        "and the same 10% area-share rule as the daily lane, because a gale is "
+                        "62 km/h whether it is a 3-hour maximum or a daily one. Lanes whose bands "
+                        "are millimetres IN A DAY - rain and snow - are graded on a ROLLING 24-HOUR "
+                        "total ending at each step, so the published band keeps its published "
+                        "meaning while the window slides every three hours. Measured 21 Dec 2026 "
+                        "against the live 00Z run: the rolling 24 h total at step 24 h gives the "
+                        "same level as the daily lane for that day in 163 of 163 districts.",
+             "limits": "Only six lanes have a sub-daily series; every other hazard keeps the level "
+                       "of the day the step falls in, and the player says so on screen, because "
+                       "nothing sub-daily is published for them and repeating a day's level every "
+                       "three hours would look like a finer forecast than there is. A rolling "
+                       "24-hour window ending in the first day of the run reaches back before the "
+                       "run started, and those hours are taken from the run 24 h earlier: both "
+                       "halves are IFS forecasts but the earlier half is a staler one, and such "
+                       "steps are marked `blended`. Nothing here is hourly: an hourly slider would "
+                       "have to interpolate between published steps and would draw a curve ECMWF "
+                       "never issued. The calendar windows (3, 7, 10 and 15 days) are untouched and "
+                       "still step a day at a time.",
+             "cites": ["ECMWF, 'ECMWF open data: real-time forecasts from IFS and AIFS', dataset "
+                       "documentation (HRES steps 0 to 144 by 3, 150 to 360 by 6), "
+                       "https://www.ecmwf.int/en/forecasts/datasets/open-data",
+                       "WMO-No. 1072, Manual on Flood Forecasting and Warning (2011), section on "
+                       "threshold alarms: an accumulation exceeding a figure within a given period",
+                       "Hong Kong Observatory, Rainstorm Warning System (warnings defined on "
+                       "rainfall in the preceding 24 hours - a rolling 24 h accumulation in "
+                       "operational use), https://www.hko.gov.hk/en/wservice/warning/rainstor.htm",
+                       "NCOP rule (STEP_H = 3, ROLL_H = 24, PREV_BACK_H = 24 in board_hourly.py; "
+                       "which lanes are intensity and which are accumulation)"]},
         ],
     },
 ]

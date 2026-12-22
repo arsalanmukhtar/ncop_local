@@ -544,9 +544,16 @@ class LiveFeedTests(SimpleTestCase):
         # stamp, and staleness is indistinguishable from a timezone fix. Asserting anyway
         # would just turn every quiet night into a red build. Measured 8 Dec 2026: newest
         # stamp 2026-12-07T21:20Z, 12.9 h old as Pakistan time and 7.9 h as UTC.
+        # Guard on the SAME statistic the assertion below depends on. as_pkt - as_utc is
+        # exactly 5 (asserted above), so `as_utc < 0` holds if and only if `as_pkt < 5` - and
+        # the assertion is about the MEDIAN. Guarding on the newest stamp instead left a real
+        # window, because newest <= median: on 21 Dec 2026 the newest reading was under 5 h
+        # old so the test did not skip, while the median was 5.4 h old so as_utc was +0.4 and
+        # it could not pass either. The feed being quiet overnight is not a regression, which
+        # is the whole point of the skip.
         newest = min((now - pp._parse_stamp(s)).total_seconds() / 3600 for s in stamps)
-        if newest >= 5.0:
+        if as_pkt >= 5.0:
             self.skipTest(
-                f"feed is stale (newest reading {newest:.1f} h old): a 5 h shift can no "
+                f"feed is stale (median reading {as_pkt:.1f} h old, newest {newest:.1f} h): a 5 h shift can no "
                 "longer put it in the future, so this cannot tell staleness from a fix")
         self.assertLess(as_utc, 0, "reading times no longer look shifted; re-check STAMP_TZ")

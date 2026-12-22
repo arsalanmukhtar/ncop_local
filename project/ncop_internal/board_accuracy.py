@@ -60,7 +60,7 @@ VERSION = "board-accuracy-1"
 MEASURED_ON = "2026-12-09"
 MEASURED_HOW = (
     "Archived ECMWF IFS runs scored against ERA5-Land hourly reanalysis over Pakistan "
-    "(60.8-77.9 E, 23.6-37.1 N) at 0.25 deg, on NCOP's own level bands. 12 runs per variable, "
+    "(60.8-77.9 E, 23.6-37.1 N) at 0.25 deg, on the board's own level bands. 12 runs per variable, "
     "7 lead days each, 00Z runs only."
 )
 TRUTH_NOTE = (
@@ -143,13 +143,13 @@ LANES = [
             "and the index cannot know that."},
     {"h": "snow", "status": "published",
      "on": "ECMWF IFS daily snowfall",
-     "says": "No NCOP measurement. GDPS was tested as a second opinion and REJECTED: r of only "
+     "says": "Not measured. GDPS was tested as a second opinion and REJECTED: r of only "
              "0.15-0.40 against ECMWF with a 1.5-3.2x scale mismatch.",
      "gap": "Snow depth is not published in the Earth Engine IFS copy at all, so lying snow is "
             "read from MODIS instead of forecast. Not verified."},
     {"h": "heat", "status": "published",
      "on": "NOAA heat index computed from IFS temperature and dewpoint",
-     "says": "The Rothfusz regression is published and widely used; NCOP has not scored its "
+     "says": "The Rothfusz regression is published and widely used; the board has not scored its "
              "own heat levels against Pakistani observations.",
      "gap": "The index assumes shade and light wind. It says nothing about humidity extremes "
             "outside the regression's fitted range."},
@@ -161,7 +161,7 @@ LANES = [
     {"h": "storm", "status": "not-checked",
      "on": "IFS CAPE with at least 10 mm of rain the same day; observed lightning",
      "says": "No verification. The lane is deliberately capped below Severe.",
-     "gap": "What makes a storm damaging is deep-layer wind shear, which NCOP does not carry, "
+     "gap": "What makes a storm damaging is deep-layer wind shear, which the board does not carry, "
             "so the worst case cannot be told from the ordinary one."},
     {"h": "fog", "status": "measured",
      "on": "Station visibility; the Fog Stability Index behind a 94% humidity gate",
@@ -170,11 +170,11 @@ LANES = [
      "gap": "The gate was fixed from one day's measurement, not a season's. Station visibility "
             "is trustworthy but sparse; between stations the board is guessing."},
     {"h": "landslide", "status": "published",
-     "on": "NCOP rain-threshold rule; NASA LHASA-2 as a second opinion",
+     "on": "Board rain-threshold rule; NASA LHASA-2 as a second opinion",
      "says": "LHASA-2 is published but has NO validation for Pakistan, which is why it is held "
              "to Advisory at most and given low confidence.",
      "gap": "The Nepal rainfall-threshold study once cited here was removed in the 8 December "
-            "2026 audit as not transferable. The rule is NCOP's own and unvalidated."},
+            "2026 audit as not transferable. The rule is the board's own and unvalidated."},
     {"h": "avalanche", "status": "not-checked",
      "on": "New snow over three days on steep snowy ground",
      "says": "No verification. The European new-snow tables once cited were removed in the "
@@ -182,9 +182,38 @@ LANES = [
      "gap": "No Pakistani avalanche record exists to score against. The weakest lane on the board."},
     {"h": "flood", "status": "published",
      "on": "The National Flood Watch, which follows the Flood Forecasting Division",
-     "says": "FFD bulletins are the official product; NCOP repeats rather than re-forecasts.",
-     "gap": "Only 27% of observed historical flooding fell inside the river envelopes NCOP "
+     "says": "FFD bulletins are the official product; the board repeats rather than re-forecasts.",
+     "gap": "Only 27% of observed historical flooding fell inside the river envelopes the board "
             "uses for exposure, so flooding away from the main rivers is under-counted."},
+    {"h": "dust", "status": "published",
+     "on": "The dust component of CAMS global composition forecasts, as a daily mean per district",
+     "says": "CAMS is an operational, peer-reviewed assimilation system and the band edges are "
+             "WHO's own PM10 24-hour guideline and first interim target. The choice of an "
+             "absolute band over a local percentile was measured: percentile bands flagged 63 to "
+             "73 of 163 districts whatever the weather was doing, and were rejected for that.",
+     "gap": "Nothing in Pakistan measures dust to check it against - the PM10 stations are in "
+            "cities, far from the Sistan corridor where the dust is. The WHO figures are for PM10 "
+            "as a whole and are applied here to the dust part of it. At 45 km one centroid speaks "
+            "for a whole district. And in western Balochistan dust is chronic: Washuk exceeded the "
+            "guideline on 78 of 92 days, so the lane is a standing condition there, not an event."},
+    {"h": "quake", "status": "published",
+     "on": "The Allen, Wald & Worden (2012) intensity model, on USGS magnitude, depth and epicentre",
+     "says": "A peer-reviewed intensity equation applied as published; its own standard deviation "
+             "is 0.82 to 1.19 MMI units, which is most of a whole degree. The band cut points were "
+             "checked against the 2005 Kashmir and 2013 Awaran earthquakes and reproduce which "
+             "districts were worst hit; no skill score has been computed for Pakistan.",
+     "gap": "No site term and a point source, so it reads low for a long rupture - 2005 Kashmir "
+            "comes out at Warning, not Severe. Hindu Kush earthquakes at 150-250 km depth are "
+            "outside the shallow-crust class the model was fitted for. Intensity is not damage: "
+            "building stock is the missing half and the board does not hold it per district."},
+    {"h": "tsunami", "status": "not-checked",
+     "on": "A magnitude, depth and location screen on the USGS feed",
+     "says": "Nothing is modelled and no skill figure exists, because there is nothing here to "
+             "score: it reports that a tsunami-capable earthquake has happened offshore, which is "
+             "a trigger to ask the warning agency.",
+     "gap": "No wave, no arrival time, no run-up and no inundation. USGS states its own oceanic "
+            "flag does not mean a tsunami exists, so this can raise on an event that produces "
+            "none, and it is capped below Severe for that reason."},
     {"h": "glof", "status": "not-checked",
      "on": "PMD's own alert state at a glacier-lake gauge",
      "says": "Official state repeated, not modelled. No skill figure exists.",
@@ -192,27 +221,27 @@ LANES = [
             "at all. A lake can burst above a gauge that never sees it coming."},
     {"h": "drought", "status": "published",
      "on": "CHIRPS rain against normal, plus MODIS vegetation condition",
-     "says": "Both inputs are peer-reviewed products; the combination rule is NCOP's own and "
+     "says": "Both inputs are peer-reviewed products; the combination rule is the board's own and "
              "unscored.",
      "gap": "CHIRPS arrives about a month late, so the lane is never current."},
     {"h": "food", "status": "published",
      "on": "The Food Security Watch, built on IPC classification",
-     "says": "IPC is the international standard; NCOP repeats it.",
+     "says": "IPC is the international standard; the board repeats it.",
      "gap": "Thresholds were never approved locally and the hand-entered register expires."},
     {"h": "pmd", "status": "not-checked",
      "on": "PMD's own warning colours",
-     "says": "An official warning repeated as issued. Scoring it is not NCOP's business.",
-     "gap": "None applicable - but note NCOP does not know PMD's own hit rate either."},
+     "says": "An official warning repeated as issued. Scoring it is not the board's business.",
+     "gap": "None applicable - but note the board does not know PMD's own hit rate either."},
     {"h": "coastal", "status": "published",
      "on": "Open-Meteo Marine wave forecast, on the WMO sea state code",
      "says": "The bands are a published international standard (WMO-No. 306, table 3700). The "
              "wave forecast itself has not been scored off Pakistan.",
-     "gap": "No wave buoy off Pakistan is available to NCOP, so there is nothing to verify "
+     "gap": "No wave buoy off Pakistan is available to the board, so there is nothing to verify "
             "against. December readings of 0.2-1.3 m are plausible but unconfirmed."},
     {"h": "intrusion", "status": "not-checked",
      "on": "Kotri barrage outflow as a stand-in for how far salt has moved up the delta",
      "says": "No verification: this is a FLOW measurement standing in for a SALT measurement.",
-     "gap": "NCOP has no salinity gauge in the delta, so it reports the cause and not the "
+     "gap": "The board has no salinity gauge in the delta, so it reports the cause and not the "
             "effect. The benchmark it is judged against is itself disputed, from 8.7 to 35 "
             "MAF a year, with the 1991 Accord fixing no figure."},
 ]
@@ -225,8 +254,8 @@ def headline():
     return (f"Two lanes have been verified end to end against reanalysis. Cold is strong and "
             f"holds its skill for a full week. Rain finds only about half of the wet days and "
             f"roughly half of its alerts do not verify. Of {len(LANES)} lanes in all, "
-            f"{c['measured']} have been measured by NCOP, {c['published']} rest on published "
-            f"work about the underlying product rather than on NCOP's use of it, and "
+            f"{c['measured']} have been measured here, {c['published']} rest on published "
+            f"work about the underlying product rather than on the board's use of it, and "
             f"{c['not-checked']} have never been scored at all. Avalanche and glacial lakes "
             f"are the thinnest: there is no Pakistani record to score them against.")
 

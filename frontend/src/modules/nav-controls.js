@@ -892,7 +892,7 @@ const TOUR_STEPS = [
 
     title: "Reports \u2014 NDMA\u2019s own three documents",
     content:
-      "These write a finished document from exactly what is on screen. <b>Advisory</b> is NDMA letter format covering every hazard the board carries. <b>Weekly</b> is the weekly weather report \u2014 the meteorological parameters alone. <b>Alert</b> is the DEW one-pager about a single hazard in a single region, so it stays disabled until you have picked a hazard. The dropdown chooses the format: PDF opens the print dialogue and is final; Word gives a .doc you can edit with the maps inside the file; Web page gives one self-contained .html you can edit in any editor and print. Each carries the live map image, the tables, the exposure figures and the sources.",
+      "These write a finished document from exactly what is on screen. <b>Advisory</b> is NDMA letter format covering every hazard the board carries. <b>Weekly</b> is the weekly weather report \u2014 the meteorological parameters alone. <b>Alert</b> is an NDMA District Early Warning sheet about a single hazard in a single region - its heading, wording and map layer follow the hazard you picked, and it frames the map on the provinces that hazard reaches - so it stays disabled until you have picked a hazard. The dropdown chooses the format: PDF opens the print dialogue and is final; Word gives a .doc you can edit with the maps inside the file; Web page gives one self-contained .html you can edit in any editor and print. Each carries the live map image, the tables, the exposure figures and the sources.",
     position: "left",
     action: "openDecisionBoard",
   },

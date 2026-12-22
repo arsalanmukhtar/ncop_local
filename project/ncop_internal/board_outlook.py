@@ -84,6 +84,96 @@ PROVINCE_ORDER = ["Gilgit Baltistan", "Azad Kashmir", "Khyber Pakhtunkhwa", "Isl
 # chain:  the standing physical link to other hazards on the board.
 # cites:  published sources for the wording. Where there is none, `gap` says whose words these are.
 COPY = {
+    "dust": {
+        "impact": {
+            1: "Hazy air with coarse dust above the WHO 24-hour guideline. Noticeable to people "
+               "with asthma or heart conditions.",
+            2: "Thick dust. Visibility drops on open roads, outdoor work becomes unpleasant, and "
+               "people with lung or heart conditions are affected.",
+            3: "Heavy dust. Expect poor visibility on highways and at airstrips, grit in machinery "
+               "and water, and a clear rise in breathing complaints.",
+            4: "A dust storm. Visibility can fall to a few hundred metres, roads and airstrips "
+               "become dangerous or unusable, and everyone outdoors is affected, not only the "
+               "vulnerable.",
+        },
+        "action_by_level": {
+            1: "Note it. Advise people with asthma or heart conditions to keep medication to hand.",
+            2: "Advise masks and closed windows, and warn drivers on open highways.",
+            3: "Warn road and airport operators. Keep outdoor workers, schoolchildren and "
+               "livestock under cover where possible.",
+            4: "Treat as a transport hazard first: warn highway and airstrip operators to expect "
+               "closures, and keep people off open roads. Keep clinics ready for breathing cases.",
+        },
+        "chain": "Blowing dust is driven by strong wind over dry ground, so it follows the Strong "
+                 "wind lane and the dry end of the Drought lane. It also pushes the coarse half of "
+                 "air pollution up without moving the PM2.5 AQI much, which is why it is its own "
+                 "lane - read Air pollution beside it, not instead of it.",
+        "gap": "The concentrations are CAMS; the consequence wording is the board's own drafting. No "
+               "NDMA or PDMA dust impact table was found to check it against, and the link from a "
+               "concentration to a visibility in metres is not published here.",
+    },
+    "quake": {
+        # Worded off the Modified Mercalli degrees each level is cut at: Watch is MMI V-VI,
+        # Advisory VI-VII, Warning VII-VIII, Severe VIII and up.
+        "impact": {
+            1: "Shaking felt by nearly everyone indoors. Crockery and windows rattle, loose objects "
+               "fall. Damage is unlikely.",
+            2: "Strong shaking. Plaster cracks, weak chimneys and parapets fall, and poorly built "
+               "mud-brick (kutcha) walls crack. Well-built houses are mostly unharmed.",
+            3: "Very strong shaking. Kutcha and unreinforced masonry houses are likely to be damaged "
+               "and some will collapse. Expect fallen walls, blocked lanes and people trapped.",
+            4: "Severe shaking. Widespread collapse of kutcha and unreinforced masonry buildings, "
+               "damage even to engineered structures, and landslides on steep slopes. Treat as a "
+               "mass-casualty event until proven otherwise.",
+        },
+        "action_by_level": {
+            1: "No action beyond noting it. Expect calls from the public asking what happened.",
+            2: "Ask district administrations to check schools, hospitals and older masonry for "
+               "cracks before reoccupation. Watch for aftershocks.",
+            3: "Send assessment teams now and check hospitals, schools and bridges first. Keep "
+               "people out of damaged buildings - aftershocks bring down what the first shock "
+               "cracked. Open the district control room.",
+            4: "Treat as a mass-casualty event: search and rescue, field medical, and route "
+               "clearance in parallel. Assume roads and phones are cut and verify rather than "
+               "assume. Aftershocks will continue for days.",
+        },
+        "chain": "Strong shaking triggers landslides and rockfall on steep ground, can dam or "
+                 "breach streams, and damages the canals, roads and bridges every other response "
+                 "depends on. In the north it can destabilise glacial-lake moraines. Read the same "
+                 "districts under Landslides and Glacial-lake floods.",
+        "gap": "The intensity is the published Allen, Wald & Worden (2012) equation. The "
+               "consequence wording is the board's own drafting against the Modified Mercalli damage "
+               "descriptions - no NDMA or PDMA earthquake impact table was found to check it "
+               "against, and it is not calibrated to Pakistan's building stock.",
+    },
+    "tsunami": {
+        "impact": {
+            1: "An offshore earthquake large enough to be worth asking about. Nothing is known "
+               "about a wave.",
+            2: "A tsunami-capable earthquake has happened offshore. If a wave is generated, the "
+               "Makran coast has little warning time - minutes to about an hour, not hours.",
+            3: "A large, shallow offshore earthquake in the zone that has produced a destructive "
+               "tsunami before. Low-lying fishing settlements, harbours and the delta are the "
+               "exposed ground.",
+            4: "Not used by this lane.",
+        },
+        "action_by_level": {
+            1: "Note it and check the warning agency.",
+            2: "Contact PMD and the national tsunami warning arrangements NOW and act on what they "
+               "say, not on this screen. Alert district administrations along the coast to stand by.",
+            3: "Contact PMD immediately and, pending their word, move people off beaches, harbours "
+               "and low-lying shoreline to higher ground. Natural warning stands on its own: anyone "
+               "on the coast who felt long or strong shaking, or sees the sea withdraw, should go "
+               "inland and uphill without waiting to be told.",
+            4: "Not used by this lane.",
+        },
+        "chain": "The earthquake that raises this screen is itself on the Earthquake shaking lane, "
+                 "and the coastal districts it names are the same ones the Rough seas lane covers.",
+        "gap": "This is a magnitude-depth-location screen, not a tsunami model. The board holds no "
+               "source model, no propagation model and no inundation mapping, and USGS states its "
+               "own oceanic flag does not mean a tsunami exists. Only PMD and the national tsunami "
+               "warning arrangements can issue a warning; this lane cannot and does not.",
+    },
     "rain": {
         "impact": {
             1: "Enough rain to wet the ground and slow traffic. Water stands in low spots.",
@@ -99,7 +189,7 @@ COPY = {
         "chain": "Heavy rain is the common cause behind landslides, flash floods in hill torrents, "
                  "water over roads and, days later, river flood. Read the same days under "
                  "Landslides and River floods.",
-        "gap": "The rain bands are ECMWF readings; the consequence wording is NCOP's own drafting. "
+        "gap": "The rain bands are ECMWF readings; the consequence wording is the board's own drafting. "
                "No NDMA or PDMA impact table for rainfall amounts was found to check it against.",
     },
     "snow": {
@@ -117,7 +207,7 @@ COPY = {
         "chain": "New snow feeds snow slides on steep ground within days, and melts into the "
                  "streams later. Read the same days under Snow slides, and the snowmelt lines in "
                  "the district card.",
-        "gap": "The snow bands are ECMWF readings; the consequence wording is NCOP's own drafting.",
+        "gap": "The snow bands are ECMWF readings; the consequence wording is the board's own drafting.",
     },
     "heat": {
         "impact": {
@@ -139,7 +229,7 @@ COPY = {
                   "WMO-No. 1150 Part I (2015), Guidelines on Multi-hazard Impact-based Forecast "
                   "and Warning Services - the impact-based framing"],
         "gap": "NWS offices do not all use the same category boundaries: one published set runs "
-               "90-103 degF and 103-124 instead. NCOP uses the 90-105/105-130/130+ set, which is "
+               "90-103 degF and 103-124 instead. The board uses the 90-105/105-130/130+ set, which is "
                "what its degC bands match. The effects are for shade - in full sun the heat index "
                "runs several degrees higher.",
     },
@@ -160,7 +250,7 @@ COPY = {
         "chain": "Cold nights and dense fog come from the same clear, still air over the plains, so "
                  "they usually fall on the same districts. Read Dense fog with it.",
         "gap": "This is the daily MEAN free-air temperature, not a frost forecast for a particular "
-               "field, and the consequence wording is NCOP's own drafting.",
+               "field, and the consequence wording is the board's own drafting.",
     },
     "wind": {
         "impact": {
@@ -179,7 +269,7 @@ COPY = {
                  "brings the rain. Read Thunderstorms and Heavy rain for the same days.",
         "cites": ["WMO (1970) The Beaufort Scale of Wind Force - the effects observed on land, "
                   "which is what the wording describes"],
-        "gap": "NCOP's gust bands sit on the gale / storm / cyclone-force steps; the damage "
+        "gap": "The board's gust bands sit on the gale / storm / cyclone-force steps; the damage "
                "wording is the Beaufort scale's own, but it describes open country, not a "
                "particular Pakistani building stock.",
     },
@@ -198,7 +288,7 @@ COPY = {
         "chain": "Thunderstorms are where Heavy rain, Strong wind and flash flooding arrive "
                  "together within an hour. Read all three for the same day.",
         "gap": "What makes a thunderstorm damaging rather than ordinary is deep-layer wind shear, "
-               "which NCOP does not carry. A squall line therefore cannot be told apart from "
+               "which the board does not carry. A squall line therefore cannot be told apart from "
                "ordinary storms here, which is why Thunderstorms never reaches Severe.",
     },
     "landslide": {
@@ -215,7 +305,7 @@ COPY = {
                   "park or shelter below cut slopes. Expect to reopen the same stretch twice.",
         "chain": "Landslides are triggered by rain over one to three days, so they follow Heavy "
                  "rain by hours to days - read the rain for the days BEFORE, not only this one.",
-        "gap": "NCOP drafting. The levels come from the rainfall-threshold rule and NASA LHASA2, "
+        "gap": "Board drafting. The levels come from the rainfall-threshold rule and NASA LHASA2, "
                "but no published landslide impact table for Pakistan was found, and neither source "
                "predicts WHICH slope fails - only that the conditions for failure are met.",
     },
@@ -232,7 +322,7 @@ COPY = {
                   "parties off steep open slopes until the snow settles.",
         "chain": "Snow slides follow new snow over about three days. Read Snow for the days before "
                  "this one.",
-        "gap": "NCOP drafting. The new-snow amounts follow European avalanche-warning practice, "
+        "gap": "Board drafting. The new-snow amounts follow European avalanche-warning practice, "
                "which was developed for the Alps; Pakistan has no national avalanche danger scale "
                "to word these consequences against, and the level says nothing about which gully "
                "will run.",
@@ -246,7 +336,7 @@ COPY = {
         "cites": ["US EPA (2024) Technical Assistance Document for the Reporting of Daily Air "
                   "Quality (AQI), EPA-454/B-24-002, Table 5 PM2.5 column - the health statements "
                   "are EPA's, quoted as written"],
-        "gap": "The AQI standard and its health advice are not yet approved for NCOP use by NDMA, "
+        "gap": "The AQI standard and its health advice are not yet approved for use by NDMA, "
                "and only PM2.5 is actually measured across Pakistan.",
     },
     "fog": {
@@ -305,8 +395,8 @@ COPY = {
         "chain": "River flood follows rain in the catchment by one to several days, so the rain that "
                  "causes it may have fallen upstream and outside the district. Read the barrage and "
                  "reservoir lines in the district card.",
-        "gap": "NCOP drafting. The levels are the National Flood Watch's own; the consequence "
-               "wording is NCOP's and is not the Federal Flood Commission's or a PDMA's. A "
+        "gap": "Board drafting. The levels are the National Flood Watch's own; the consequence "
+               "wording is the board's own and is not the Federal Flood Commission's or a PDMA's. A "
                "district carries the level of the reach that touches it, which does not mean the "
                "whole district floods.",
     },
@@ -365,12 +455,12 @@ COPY = {
             4: "PMD has its most serious warning out for this district.",
         },
         "action": "Follow PMD's own wording in the warning. PMD is the national authority for "
-                  "weather warnings; NCOP shows what it issued and does not re-grade it.",
+                  "weather warnings; the board shows what it issued and does not re-grade it.",
         "chain": "A PMD warning normally names the same hazard the forecast lanes are showing. "
                  "Where they disagree, PMD's wording is the official position.",
-        "gap": "There is deliberately no NCOP impact or advice text for this lane beyond pointing "
+        "gap": "There is deliberately no board impact or advice text for this lane beyond pointing "
                "at PMD's own. PMD is the national authority for weather warnings, and putting "
-               "NCOP wording next to an official warning would invite the two to be read as "
+               "board wording next to an official warning would invite the two to be read as "
                "equals.",
     },
 }
@@ -429,7 +519,7 @@ REFS = [
      "text": "WMO-No. 1150, WMO Guidelines on Multi-hazard Impact-based Forecast and Warning "
              "Services, Part I (2015) and Part II (December 2021).",
      "use": "Say what the weather will do to people and infrastructure, not only what it will be. "
-            "NCOP can do this because it measures who and what is inside each hazard area."},
+            "The board can do this because it measures who and what is inside each hazard area."},
     {"id": "cap12",
      "text": "OASIS Common Alerting Protocol (CAP) Version 1.2.",
      "use": "The headline / description / instruction shape each record renders in, so a record "
@@ -445,7 +535,7 @@ NOTES = [
     "Impact leads each paragraph on purpose. In Sutton's 2026 content-mapping experiment, hazard "
     "impact mattered more to whether people understood and acted than the hazard's name or even "
     "the protective action.",
-    "The impact and action sentences are NCOP's drafting unless they carry a citation, and NDMA "
+    "The impact and action sentences are the board's drafting unless they carry a citation, and NDMA "
     "has not approved them. Where there is no published impact table to check against, the hazard "
     "says so in its own gap note.",
     "This is not PMD's outlook. PMD is the national authority for weather warnings; where a PMD "
@@ -778,7 +868,7 @@ def paragraph(rec, hazards, ladder, copy=None, infra_labels=None) -> str:
 def narrative(doc, hazards, ladder, picked=None, infra_labels=None) -> str:
     """The whole week as plain text, for a brief or a paste into a bulletin."""
     copy = doc.get("copy") or {}
-    lines = [f"NCOP weekly outlook - issued {doc.get('issued')}", ""]
+    lines = [f"NDMA weekly outlook - issued {doc.get('issued')}", ""]
     for day in doc.get("days") or []:
         recs = [r for r in day.get("recs") or [] if not picked or r["h"] in picked]
         lines.append(f"{day['label']} ({day['when']})")

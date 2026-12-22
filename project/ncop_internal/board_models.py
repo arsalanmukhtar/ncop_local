@@ -805,7 +805,8 @@ def meteogram(lat, lon, name=None, session=None):
             doc["stale_note"] = ("The point service is out of free allowance for today, so this is "
                                  "the last reading NCOP took rather than a fresh one.")
             return doc
-        raise MeteoQuotaExceeded(retry_after=_until_utc_midnight())
+        return _metno_or_raise(lat, lon, name, session,
+                               MeteoQuotaExceeded(retry_after=_until_utc_midnight()))
     get = (session or requests).get
     r = get(METEO_URL, timeout=METEO_TIMEOUT,
             headers={"User-Agent": "ncop-early-warning/1.0"},
@@ -834,7 +835,8 @@ def meteogram(lat, lon, name=None, session=None):
             wait = int(r.headers.get("Retry-After") or 0)
         except (TypeError, ValueError):
             wait = 0
-        raise MeteoQuotaExceeded(retry_after=wait or _until_utc_midnight())
+        return _metno_or_raise(lat, lon, name, session,
+                               MeteoQuotaExceeded(retry_after=wait or _until_utc_midnight()))
     r.raise_for_status()
     js = r.json()
     if isinstance(js, list):
@@ -884,6 +886,133 @@ def meteogram(lat, lon, name=None, session=None):
     _bounded(_METEO, METEO_MAX_CACHE)
     _METEO[ckey] = (time.time(), doc)
     return doc
+
+
+
+# --------------------------------------------------------------- the keyless fallback
+# WHY. The meteogram's six centres come from Open-Meteo, whose free allowance is 10,000 units
+# a day and is shared by every part of NCOP. When it is spent, every district card in the
+# board answered HTTP 503 and drew nothing at all for the rest of the day - which is a blank
+# chart where there is in fact a perfectly good forecast to be had.
+#
+# WHAT IT CAN HONESTLY SAY. MET Norway's Locationforecast is keyless, open-licence and has no
+# daily allowance, but it is ONE deterministic model, not six, so the spread - which is the
+# whole point of a meteogram - is gone and the card says so. Measured 21 Dec 2026 at a
+# Pakistani point (33.9 N, 73.9 E): 89 steps reaching 9 days, carrying air_temperature and
+# precipitation_amount, and NO wind_speed_of_gust at all (0 of 89 steps). So the fallback
+# publishes lowest temperature, highest temperature and total precipitation, and leaves the
+# gust, snow and CAPE panels out rather than filling them from something they do not measure.
+# Mean wind is NOT a gust and would read a whole band low against the board's gale thresholds.
+METNO_FC_URL = "https://api.met.no/weatherapi/locationforecast/2.0/complete"
+METNO_FC_UA = "NCOP/1.0 (National Common Operating Picture; operational multi-hazard monitoring)"
+METNO_FC_ATTRIB = "MET Norway Locationforecast 2.0 (api.met.no), NLOD / CC BY 4.0"
+METNO_FC_TIMEOUT = 20
+METNO_FC_VARS = (("tmin", "Lowest temperature"), ("tmax", "Highest temperature"),
+                 ("rain", "Total precipitation"))
+
+
+def _metno_days(series):
+    """Daily lowest, highest and total precipitation, by UTC date.
+
+    The meteogram asks Open-Meteo for UTC days, so these are bucketed the same way or the two
+    could not be compared. Precipitation is taken from the window each step actually covers -
+    next_1_hours while the series is hourly, next_6_hours once it goes six-hourly - chosen by
+    the gap to the NEXT step, so no hour is counted twice and none is missed.
+    """
+    out = {}
+    for i, st in enumerate(series):
+        try:
+            t = datetime.fromisoformat(st["time"].replace("Z", "+00:00"))
+        except Exception:                                # noqa: BLE001
+            continue
+        day = out.setdefault(t.date().isoformat(), {"t": [], "p": 0.0, "seen": False})
+        det = ((st.get("data") or {}).get("instant") or {}).get("details") or {}
+        if det.get("air_temperature") is not None:
+            day["t"].append(float(det["air_temperature"]))
+        gap = None
+        if i + 1 < len(series):
+            try:
+                nxt = datetime.fromisoformat(series[i + 1]["time"].replace("Z", "+00:00"))
+                gap = round((nxt - t).total_seconds() / 3600)
+            except Exception:                            # noqa: BLE001
+                gap = None
+        blk = {1: "next_1_hours", 6: "next_6_hours"}.get(gap)
+        amt = (((st.get("data") or {}).get(blk) or {}).get("details") or {}).get("precipitation_amount") if blk else None
+        if amt is not None:
+            day["p"] += float(amt)
+            day["seen"] = True
+    return out
+
+
+def metno_meteogram(lat, lon, name=None, session=None):
+    """One centre's meteogram from MET Norway, for when Open-Meteo has nothing left to give."""
+    get = (session or requests).get
+    r = get(METNO_FC_URL, timeout=METNO_FC_TIMEOUT,
+            headers={"User-Agent": METNO_FC_UA, "Accept": "application/json"},
+            params={"lat": round(float(lat), 4), "lon": round(float(lon), 4)})
+    r.raise_for_status()
+    series = ((r.json().get("properties") or {}).get("timeseries") or [])
+    if not series:
+        raise RuntimeError("MET Norway returned no steps")
+    by_day = _metno_days(series)
+    # A part-day at either end would read as a cold day or a dry one. Only days with a full
+    # set of readings are published; the first step is usually mid-morning, so today goes.
+    days = [d for d in sorted(by_day) if len(by_day[d]["t"]) >= 4]
+    if not days:
+        raise RuntimeError("MET Norway returned no whole days")
+    rows = {"tmin": [], "tmax": [], "rain": []}
+    for d in days:
+        rows["tmin"].append(round(min(by_day[d]["t"]), 1))
+        rows["tmax"].append(round(max(by_day[d]["t"]), 1))
+        rows["rain"].append(round(by_day[d]["p"], 1) if by_day[d]["seen"] else None)
+    today = datetime.now(timezone.utc).date().isoformat()
+    doc = {"days": days, "today": today,
+           "first_forecast": days.index(today) if today in days else 0,
+           "name": name, "lat": float(lat), "lon": float(lon), "elevation_m": None,
+           "centres": [{"m": "MET", "about": "MET Norway Locationforecast (the only centre "
+                                             "available while the point service is out of "
+                                             "allowance)"}],
+           "vars": [], "series": {}, "chance": None, "detail": None, "normals": None,
+           "fallback": "met_no", "attribution": METNO_FC_ATTRIB,
+           "fallback_note": ("Open-Meteo is out of free allowance for today, so this is ONE "
+                             "model (MET Norway) instead of six. There is no spread to read "
+                             "here, and gusts, snow and thunderstorm energy are missing "
+                             "because MET Norway does not publish them for this point. The "
+                             "board's own lanes are unaffected."),
+           "past_note": PAST_NOTE, "point_note": POINT_NOTE,
+           "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    for vname, label in METNO_FC_VARS:
+        if all(x is None for x in rows[vname]):
+            continue
+        sp = _spec(vname)
+        doc["series"][vname] = {"MET": rows[vname]}
+        doc["vars"].append({
+            "k": vname, "label": label,
+            "h": {"tmin": "cold", "tmax": "heat", "rain": "rain"}[vname],
+            "unit": (sp or {}).get("unit") or "\u00b0C",
+            "bounds": ([-b for b in sp["bounds"]] if sp and sp.get("cold")
+                       else list((sp or {}).get("bounds") or [])),
+            "colors": list((sp or {}).get("colors") or []),
+            "labels": list((sp or {}).get("labels") or []),
+            "cold": bool(sp and sp.get("cold")),
+            "floor": SAMPLING_FLOOR.get(vname), "note": None})
+    if not doc["vars"]:
+        raise RuntimeError("MET Norway gave no usable series")
+    return doc
+
+
+def _metno_or_raise(lat, lon, name, session, exc):
+    """MET Norway, or the original failure if it cannot answer either.
+
+    Reached only once Open-Meteo has nothing left. One keyless model is a long way short of
+    six, but it is a forecast, and a card that draws one labelled curve is worth more to a
+    duty officer than a card that draws nothing until midnight UTC.
+    """
+    try:
+        return metno_meteogram(lat, lon, name=name, session=session)
+    except Exception:                                    # noqa: BLE001 - the fallback is a bonus
+        log.info("board models: MET Norway fallback unavailable too", exc_info=True)
+        raise exc
 
 
 def _observed_means(doc):

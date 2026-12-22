@@ -73,26 +73,44 @@ HAZARDS = {
     "flood": "River floods", "glof": "Glacial-lake floods",
     "food": "Food insecurity", "drought": "Drought", "pmd": "PMD warning",
     "coastal": "Rough seas", "intrusion": "Seawater in the delta",
+    "quake": "Earthquake shaking", "tsunami": "Tsunami threat", "dust": "Blowing dust",
 }
 # Background lane: slow-changing context shown in the district card, not used to rank
 # districts unless the operator switches it on.
 LANES = {"food": "background", "drought": "background", "intrusion": "background"}
-# Which sources a hazard is actually computed from, so the board can disable the
-# chips whose data is not in yet and leave the rest alone.  Read as "any one of
-# these GROUPS, all of whose sources are ready" - a list of alternatives, each a
-# list of requirements.  Thunderstorms is the reason the inner list exists:
-# _storm() returns early unless it has BOTH the CAPE doc and the rain doc,
-# because the rule is "fuel AND at least 10 mm of rain the same day".
+# Which sources a hazard needs before the board will let an operator pick it, so
+# the chips whose data is not in yet go dark and the rest are left alone.  Read as
+# "any one of these GROUPS, all of whose sources are ready" - a list of
+# alternatives, each a list of requirements.  Thunderstorms is the reason the inner
+# list exists: _storm() returns early unless it has BOTH the CAPE doc and the rain
+# doc, because the rule is "fuel AND at least 10 mm of rain the same day".
+#
+# This is a READINESS map, not a provenance map.  A source belongs here only if it
+# can carry the lane BY ITSELF - produce a level over the whole country, for every
+# day the lane forecasts.  Everything else a lane reads is listed in MAPPINGS
+# instead, where it is described to the room, and must not appear here: a chip that
+# stays lit on a support-only feed reads as "checked, nothing found" when the truth
+# is "the forecast has not arrived".  On an NDMA board that is a false all-clear.
 #
 # Derived by reading what actually appends an entry, not by guessing from names:
 #  - rain's "other models agree" path (_models) is gated on `L = ec.get(day)`,
-#    the ECMWF rain report, so GEFS/GDPS/WRF cannot stand in for ECMWF here;
-#    only PMD station rain can, and only for today.
+#    the ECMWF rain report, so GEFS/GDPS/WRF cannot stand in for ECMWF here.
+#    Neither can the observed feeds: PMD station rain, PMD's monsoon warnings and
+#    the NWFC station rain are day 0 only, cover the districts that happen to hold
+#    a reporting station, and each reports "answered, nothing added" as `check`
+#    (not a NOT_READY state), so they would hold the chip open over an empty lane
+#    while ECMWF is still being prepared.  Rain therefore needs ECMWF rain.
+#  - snow had ["meteoblue"] as an alternative and could not have: _mb_snow only
+#    walks entries that already carry src == "ECMWF IFS" and appends none of its
+#    own, by design - its centimetres-of-snow band rests on a density assumption,
+#    so it may support an ECMWF snow level and never set one (meteoblue_board.VARS).
+#    _mb_storm is the same shape, so ["meteoblue"] is gone from storm too.  Air
+#    keeps it: _mb_air DOES append, for districts and days NCOP has no entry for.
 #  - landslide and snow-slide come off ecmwf_total_precip / ecmwf_snowfall's
 #    `area_hazard`, with LHASA-2 as an independent second route for landslide.
 HAZARD_SOURCES = {
-    "rain":      [["ecmwf_total_precip"], ["stations"], ["pmd_monsoon"], ["nwfc_obs"]],
-    "snow":      [["ecmwf_snowfall"], ["meteoblue"]],
+    "rain":      [["ecmwf_total_precip"]],
+    "snow":      [["ecmwf_snowfall"]],
     "heat":      [["heat_index_fc"], ["heat_watch"]],
     # The day's LOWEST temperature is what a frost decision needs; the day's average is kept as
     # an alternative so the chip still has a source if the minimum report fails. See
@@ -108,7 +126,7 @@ HAZARD_SOURCES = {
     # false negatives: a confident "0 deg C, no frost" over a district at -6 deg C.
     "cold":      [["ecmwf_min_temp"], ["ecmwf_temp_2m"]],
     "wind":      [["ecmwf_cyclone"]],
-    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["meteoblue"], ["pmd_lightning"]],
+    "storm":     [["ecmwf_cape", "ecmwf_total_precip"], ["pmd_lightning"]],
     "landslide": [["ecmwf_total_precip"], ["lhasa2"]],
     "avalanche": [["ecmwf_snowfall"]],
     # "aq_pollutants" is the same snapshot read for ozone, NO2, SO2, CO and PM10 - the EPA
@@ -130,6 +148,13 @@ HAZARD_SOURCES = {
     # threshold, so an SST level would warn almost every day of the year. See board_coastal.
     "coastal":   [["sea_state"]],
     "intrusion": [["intrusion"]],
+    # Both read the SAME USGS realtime feed board_inbox already fetches, so one source
+    # answers for both and neither adds a request. See board_quake.
+    "quake":     [["quake"]],
+    "tsunami":   [["quake"]],
+    # Dust is the coarse fraction the PM2.5 air lane cannot see. Same CAMS service the air
+    # lane reads, its own request so aqi_watch's AQI path is untouched. See board_dust.
+    "dust":      [["dust"]],
 }
 # A source in one of these states cannot produce entries yet.  "stale" is NOT
 # here: stale data exists and the board uses it, marking the entry instead.
@@ -170,6 +195,35 @@ MAPPINGS = {
             "From the National Air Quality Watch where a Watch city lies in the district (today: stations' 24-hour mean; days 1-4: its station-corrected "
             "forecast, right category 71/65/61/61% in its backtest); elsewhere from the Hawanama gridded forecast (beta, low confidence, not counted in people totals)"),
     "flood": "National Flood Watch level: Elevated → Watch · Alert → Advisory · Warning → Warning · Severe → Severe",
+    "quake": ("Shaking actually felt, not long-term risk: the Modified Mercalli intensity at every pixel of the "
+              "district from the Allen, Wald & Worden (2012) intensity model, for each magnitude 5.0+ earthquake "
+              "USGS has reported near Pakistan in the last 24 hours, then the board's usual rule - the worst band "
+              "covering at least a tenth of the district. MMI V-VI → Watch · VI-VII → Advisory (the degree at which "
+              "the scale starts describing damage) · VII-VIII → Warning · VIII+ → Severe. Below magnitude 5.0 no level "
+              "is set, because that is outside the model's published range; those earthquakes still reach the Inbox. "
+              "The model has no site term and treats the rupture as a point, so it reads LOW for a long fault - the "
+              "2005 Kashmir earthquake comes out at Warning, not Severe. Intensity is what the ground did, not what "
+              "the buildings did: Pakistan's building stock is the missing half and NCOP does not hold it per district. "
+              "An earthquake at Hindu Kush depths is marked and its confidence cut, because the model is fitted for "
+              "shallow crust and a subducting slab is not that. Long-term seismic risk stays where it was, in MHVRA"),
+    "dust": ("The dust component of the air, averaged over the day, from the CAMS global composition "
+             "forecast: 45 \u00b5g/m\u00b3 \u2192 Watch (the WHO 2021 24-hour guideline for coarse particles, PM10) \u00b7 "
+             "150 \u2192 Advisory (WHO's first interim target) \u00b7 350 \u2192 Warning \u00b7 700 \u2192 Severe, the last two "
+             "being NCOP's own steps. The day MEAN is used, not the peak hour, because the WHO figures are "
+             "24-hour values. Graded on an absolute concentration rather than on how unusual it is locally: "
+             "percentile bands were tried first and rejected, because they flag a fixed share of days by "
+             "construction and put 63-73 of 163 districts on the board whatever the weather was doing. This is "
+             "the coarse dust the PM2.5 air lane cannot see - measured on 21 December 2026, Gwadar had 2,384 "
+             "\u00b5g/m\u00b3 of dust while its PM2.5 AQI said little. In western Balochistan dust is chronic rather "
+             "than episodic - Washuk was above the WHO guideline on 78 of 92 days - so read those districts as a "
+             "standing condition. It is a 45 km model with nothing in Pakistan to check it against, and it is a "
+             "concentration, not the visibility that actually closes a road. CAMS dust reaches about four whole days, not the week: measured on 21 December 2026 the fifth day came back part-filled and the sixth and seventh empty"),
+    "tsunami": ("A SCREEN, never a warning. A magnitude 7.0+ earthquake no deeper than 70 km, either carrying USGS's "
+                "own oceanic tsunami flag or inside the Makran subduction zone, puts the districts that front the sea "
+                "on Advisory, or Warning from magnitude 7.5. Never Severe: only PMD and the national tsunami warning "
+                "arrangements may say a wave is coming, and USGS states plainly that its flag does not mean one exists. "
+                "Pakistan's exposure is Makran, which generated a destructive tsunami on 28 November 1945. This lane "
+                "says 'go and ask now', nothing more - it models no wave, no arrival time and no run-up"),
     "food": "Food Security Watch level: Watch → Watch · Warning → Warning · Alert → Severe",
     "drought": ("Rain over the last 90 days as % of normal (CHIRPS v3) and vegetation condition (MODIS VCI, 0 = worst on record): "
                 "rain under 75% alone → Watch · plus vegetation stress (VCI under 0.35) → Advisory · rain under 50% and VCI under 0.2 → Warning. "
@@ -241,13 +295,15 @@ TASKS = [
     ("pmd_layers", "PMD city forecast, heat watch, monsoon warnings, lightning, NWFC stations"),
     ("inbox", "World Natural Disasters alert inbox"),
     ("coastal", "Coast: offshore wave forecast and the Indus below Kotri"),
+    ("quake", "Earthquake shaking (USGS realtime) and the tsunami screen"),
+    ("dust", "Blowing dust (CAMS)"),
     ("mhvra", "District risk profile (MHVRA)"),
     ("situation", "Situation awareness: knock-on effects"),
     ("rank", "Ranking districts, comparing with yesterday"),
 ]
 _TASK_OF = {"_ecmwf": "ecmwf", "_second_model": "second_model", "_snow_model": "snow_model", "_models": "models", "_lhasa2": "lhasa2", "_drought": "drought",
             "_stations": "stations", "_glof": "glof", "_glof_and_lakes": "glof",
-            "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire",
+            "_meteoblue": "meteoblue", "_fog": "fog", "_fire": "fire", "_quake": "quake", "_dust": "dust",
             "_watches": "watches", "_pmd": "pmd",
             "_pmd_layers": "pmd_layers", "_coastal": "coastal"}
 
@@ -410,7 +466,7 @@ LEVEL_HORIZON_DEFAULT = 6          # everything else: the week it already had
 # PMD warnings were already landing on day 7 and would have been drawn in a column the board
 # had just labelled "past the horizon".
 SOURCE_SETS_OWN_HORIZON = ("pmd", "glof", "flood", "coastal", "food", "drought", "intrusion",
-                           "fog", "fire")
+                           "fog", "fire", "quake", "tsunami")
 
 
 def hazard_horizon(h):
@@ -694,7 +750,7 @@ def _ecmwf(entries, status):
                 if level:
                     entries.append((int(i), {"h": code, "lvl": level, "day": lead,
                                              "v": f"{hi:,.0f} km² high chance, {po:,.0f} km² possible",
-                                             "src": "NCOP rule on ECMWF", "conf": _conf_forecast(lead) * 0.9, "people": None}))
+                                             "src": "Board rule on ECMWF", "conf": _conf_forecast(lead) * 0.9, "people": None}))
     _air(entries, status, docs["hawanama_pm25_forecast"])
 
 
@@ -993,7 +1049,7 @@ def _watches(entries, status, inbox):
             by = ", ".join((ews.get("pillars") or {}).get(p, p) for p in (d.get("by") or []))
             entries.append((i, {"h": "food", "lvl": lvl, "day": 0,
                                 "v": f"Food Security Watch: {foodsec_watch_level(ews, d)}" + (f" ({by.lower()})" if by else ""),
-                                "src": "Food Security Watch (NCOP overlay, not IPC)", "conf": conf_of.get(d.get("confidence"), 0.6) * (0.6 if stale else 1),
+                                "src": "Food Security Watch (board overlay, not IPC)", "conf": conf_of.get(d.get("confidence"), 0.6) * (0.6 if stale else 1),
                                 "people": None, "stale": stale}))
         ch = ews.get("changes") or {}
         if ch.get("raised_n"):
@@ -1737,7 +1793,7 @@ def _drought(entries, status):
         parts = [f"rain {v['pct']}% of normal over 90 days to {doc.get('rain_to')}" if v.get("pct") is not None else None,
                  f"vegetation condition {v['vci']:.2f} (0 = worst on record)" if v.get("vci") is not None else None]
         entries.append((int(k), {"h": "drought", "lvl": lvl, "day": 0, "v": "; ".join(p for p in parts if p),
-                                 "src": "CHIRPS v3 + MODIS NDVI (NCOP drought rule)", "conf": 0.6 if state == "ok" else 0.45,
+                                 "src": "CHIRPS v3 + MODIS NDVI (board drought rule)", "conf": 0.6 if state == "ok" else 0.45,
                                  "people": None, "stale": state != "ok"}))
 
 
@@ -2251,6 +2307,33 @@ def _known_station_points():
         return set()
 
 
+def _dust(entries, status):
+    """Blowing dust per district, from CAMS. One request, about a second, no Earth Engine."""
+    from . import board_dust as bd
+    out, rows = bd.entries()
+    status.extend(rows)
+    for i, e in out:
+        if _ranks(e["h"], e.get("day"), e.get("lvl")):
+            entries.append((i, e))
+
+
+def _quake(entries, status):
+    """Earthquake shaking per district, and the tsunami screen that rides on the same feed.
+
+    Adds no request of its own: board_quake reuses board_inbox's USGS client and cache. The
+    shaking is computed on NCOP's district raster, so it costs one vectorised pass over 145,032
+    pixels per earthquake - about 30 ms - and no Earth Engine call.
+    """
+    from . import board_quake as bq
+    out, rows, diag = bq.entries()
+    status.extend(rows)
+    for i, e in out:
+        if _ranks(e["h"], e.get("day"), e.get("lvl")):
+            entries.append((i, e))
+    if diag.get("tsunami"):
+        log.info("decision board: tsunami screen raised by %d event(s)", diag["tsunami"])
+
+
 def _glof_and_lakes(entries, status):
     """The GLOF task: the live gauges first, then the inventory's view of what they miss."""
     _glof(entries, status)
@@ -2355,7 +2438,7 @@ def build():
           else "exposure not built yet: people and infrastructure totals are missing", t)
     entries, status, inbox = [], [], []
     for part in (_ecmwf, _models, _second_model, _snow_model, _lhasa2, _drought, _stations, _glof_and_lakes,
-                 _meteoblue, _fog, _fire, _watches, _pmd, _pmd_layers, _coastal):
+                 _meteoblue, _fog, _fire, _watches, _pmd, _pmd_layers, _coastal, _quake, _dust):
         tid, t, before = _TASK_OF[part.__name__], time.time(), len(status)
         _task(tid, "run")
         try:
@@ -2643,6 +2726,33 @@ class DecisionBoardTehsilsView(View):
         r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})
         r["ETag"] = etag
         r["Cache-Control"] = "private, max-age=86400"
+        return r
+
+
+class DecisionBoardHourlyView(View):
+    """GET /api/decision-board/hourly/ - three-hourly district levels for the rolling windows.
+
+    Kept OUT of the board document, like the tehsil profiles and for the same reason twice
+    over. It is about 200 kB, which would be paid on every ten-minute poll by every operator,
+    and it costs ~10 s of Earth Engine to build, which would be added to every board rebuild.
+    Most sessions never pick an hour window. So it is built on the first request that needs it
+    and cached for the run, and the daily board is untouched whether or not anyone asks.
+
+    ?force=1 rebuilds rather than serving the cache.
+    """
+
+    def get(self, request):
+        from . import board_hourly as bh
+
+        try:
+            body = bh.build(force=request.GET.get("force") in ("1", "true", "yes"))
+        except Exception as e:                       # noqa: BLE001 - any failure is "not available"
+            log.warning("hourly series unavailable", exc_info=True)
+            return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})
+        # keyed to the run, so a new run is picked up without anyone clearing anything
+        r["ETag"] = f'"hrly-{body.get("run", "")}-{body.get("step_h")}"'
+        r["Cache-Control"] = "private, max-age=900"
         return r
 
 

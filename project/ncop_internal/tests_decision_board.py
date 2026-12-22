@@ -407,7 +407,8 @@ class HazardSourceDependencies(SimpleTestCase):
         helper, so their ids are declared there as SOURCE_IDS rather than being visible to
         this scan; tests_board_pmd_layers keeps that declaration honest.
         """
-        from . import board_coastal as bc, board_pmd_layers as bpl
+        from . import (board_coastal as bc, board_dust as bdu, board_pmd_layers as bpl,
+                       board_quake as bq)
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "decision_board.py"), encoding="utf-8").read()
         tree = ast.parse(src)
@@ -428,7 +429,8 @@ class HazardSourceDependencies(SimpleTestCase):
                 vals = [e.value for e in node.elts if isinstance(e, ast.Constant)]
                 if "ecmwf_total_precip" in vals and "hawanama_pm25_forecast" in vals:
                     ids.update(vals)
-        return ids | set(bpl.SOURCE_IDS) | set(bc.SOURCE_IDS)
+        return (ids | set(bpl.SOURCE_IDS) | set(bc.SOURCE_IDS) | set(bq.SOURCE_IDS)
+                | set(bdu.SOURCE_IDS))
 
     def test_every_hazard_declares_where_it_comes_from(self):
         missing = sorted(set(db.HAZARDS) - set(db.HAZARD_SOURCES))
@@ -462,13 +464,83 @@ class HazardSourceDependencies(SimpleTestCase):
     def test_rain_cannot_fall_back_to_the_other_models_alone(self):
         # _models()'s "ECMWF quiet, two others agree" path is gated on
         # `L = ec.get(day)` - the ECMWF rain report - so GEFS/GDPS/WRF cannot
-        # stand in for it. Only PMD station rain can, and only for today.
+        # stand in for it.
         flat = {i for g in db.HAZARD_SOURCES["rain"] for i in g}
         self.assertNotIn("model_gefs", flat)
         self.assertNotIn("model_gdps", flat)
         self.assertNotIn("model_wrf", flat)
         self.assertIn("ecmwf_total_precip", flat)
-        self.assertIn("stations", flat)
+
+    def test_rain_cannot_fall_back_to_the_observed_feeds_either(self):
+        """The three observed rain feeds held the chip open over an empty lane.
+
+        PMD station rain, PMD's monsoon warnings and the NWFC station rain each append
+        day 0 only, over whichever districts happen to hold a reporting station, and each
+        reports "answered, added nothing" as `check` - which is NOT one of
+        NOT_READY_STATES. So with the ECMWF rain report still being prepared the rain chip
+        stayed lit and empty: an operator reads that as "checked, no rain", when the truth
+        is that the forecast had not arrived. Rain needs the ECMWF rain report.
+        """
+        flat = {i for g in db.HAZARD_SOURCES["rain"] for i in g}
+        for observed in ("stations", "pmd_monsoon", "nwfc_obs"):
+            self.assertNotIn(observed, flat,
+                             f"{observed} is day 0 and station-sparse; it supports the rain lane "
+                             f"but cannot carry it, so it must not keep the chip pickable")
+        self.assertEqual(db.HAZARD_SOURCES["rain"], [["ecmwf_total_precip"]])
+
+    def test_a_feed_that_only_supports_an_ecmwf_entry_is_not_an_alternative(self):
+        """_mb_snow and _mb_storm walk entries that already carry src == "ECMWF IFS" and
+        append none of their own - deliberately, because Meteoblue's snow band rests on a
+        density assumption and its measured detection was 0.0%. Listing "meteoblue" as an
+        alternative for snow or storm therefore promised a lane it can never fill.
+        _mb_air is the opposite shape: it appends for districts and days NCOP has no air
+        entry of its own, so air keeps it.
+        """
+        for h in ("snow", "storm"):
+            flat = {i for g in db.HAZARD_SOURCES[h] for i in g}
+            self.assertNotIn("meteoblue", flat, f"{h} cannot be produced from Meteoblue alone")
+        self.assertIn("meteoblue", {i for g in db.HAZARD_SOURCES["air"] for i in g})
+
+    def test_snow_and_avalanche_need_the_ecmwf_snow_report(self):
+        self.assertEqual(db.HAZARD_SOURCES["snow"], [["ecmwf_snowfall"]])
+        self.assertEqual(db.HAZARD_SOURCES["avalanche"], [["ecmwf_snowfall"]])
+
+    def _ready(self, states):
+        """The browser's rule (decision-board.js #hzReady), in one line.
+
+        Ready if ANY group has no source in a not-ready state. A hazard with no declared
+        sources is ready, so a missing mapping cannot silently take a chip off the board.
+        """
+        bad = set(db.NOT_READY_STATES)
+        out = {}
+        for h, groups in db.HAZARD_SOURCES.items():
+            out[h] = (not groups) or any(not any(states.get(i) in bad for i in g) for g in groups)
+        return out
+
+    def test_while_the_ecmwf_reports_are_being_prepared_their_chips_go_dark(self):
+        """The reported bug, as data.
+
+        With every ECMWF district report at "preparing" and every other feed answering
+        normally, these lanes have nothing to say and must not look checked. Cold is in
+        the list because BOTH of its sources are ECMWF temperature reports.
+        """
+        ecmwf = [i for groups in db.HAZARD_SOURCES.values() for g in groups for i in g
+                 if i.startswith("ecmwf") or i == "heat_index_fc"]
+        states = {i: "ok" for groups in db.HAZARD_SOURCES.values() for g in groups for i in g}
+        states.update({i: "preparing" for i in ecmwf})
+        # The observed rain feeds answer, and answer empty - the real state during a build.
+        states.update({"stations": "check", "pmd_monsoon": "check", "nwfc_obs": "check"})
+        ready = self._ready(states)
+        for h in ("rain", "snow", "cold", "avalanche", "wind"):
+            self.assertFalse(ready[h], f"{h} must go dark while its ECMWF report is being prepared")
+        # And the lanes that owe ECMWF nothing stay pickable, which is the whole point
+        # of doing this per hazard instead of greying the board out.
+        for h in ("pmd", "food", "drought", "flood", "glof", "fire", "fog", "air", "quake", "dust"):
+            self.assertTrue(ready[h], f"{h} does not come from ECMWF and must stay pickable")
+
+    def test_once_the_reports_land_every_chip_comes_back(self):
+        states = {i: "ok" for groups in db.HAZARD_SOURCES.values() for g in groups for i in g}
+        self.assertTrue(all(self._ready(states).values()))
 
     def test_hazards_that_do_not_depend_on_ecmwf_say_so(self):
         # The point of the whole mapping: an ECMWF report being prepared must
@@ -490,6 +562,29 @@ class HazardSourceDependencies(SimpleTestCase):
                                 "decision_board.py"), encoding="utf-8").read()
         self.assertIn('"hazard_sources": HAZARD_SOURCES', src)
         self.assertIn('"not_ready_states": list(NOT_READY_STATES)', src)
+
+    def _board_js(self):
+        return open(os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..",
+            "frontend", "src", "modules", "decision-board.js")), encoding="utf-8").read()
+
+    def test_the_browser_actually_blocks_a_chip_that_is_not_ready(self):
+        """The mapping only matters if the chip it describes is really unpickable.
+
+        An already-ticked chip stays clickable on purpose - otherwise a hazard whose source
+        went away mid-shift could never be taken off - but it is still marked.
+        """
+        js = self._board_js()
+        self.assertIn('${r.ready || on ? "" : " disabled"}', js)
+        self.assertIn('${r.ready ? "" : " waiting"}', js)
+        self.assertIn('" <small>preparing</small>"', js)
+
+    def test_a_blocked_chip_says_what_it_is_waiting_for(self):
+        """"Not available" with no reason sends the room looking for a fault that is not
+        there. #hzReady returns the source LABELS, and the tooltip prints them."""
+        js = self._board_js()
+        self.assertIn("Not available yet \u2014 waiting on ${r.waiting.join(\", \")}", js)
+        self.assertIn('const bad = new Set(this.#doc.not_ready_states', js)
 
 
 class GaugePositionSourceTests(SimpleTestCase):
