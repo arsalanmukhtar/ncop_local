@@ -195,3 +195,369 @@ class OutlookFallbackTests(SimpleTestCase):
         self.assertIn("Snowfall is expected over the hills of Gilgit-Baltistan (Astore)", t)
         self.assertIn("Heavy snowfall (10 cm or more) is likely in Astore", t)
         self.assertIn("Strong gusty winds (62 km/h or more) are expected in Astore", t)
+
+
+class BareSnapshotTests(SimpleTestCase):
+    """The Weekly Weather Watch puts six rain maps in one 3x2 grid. A full snapshot carries its
+    own title band and its own legend block, and six copies of those at a sixth of the size are
+    six unreadable duplicates, so the sheet asks for BARE panels and prints one key itself.
+
+    What has to stay true is that 'bare' takes away ONLY the furniture around the map. The
+    things drawn ON the map - roads, place names, the scale bar, the north arrow - are all
+    positioned from `title_h`, so dropping the title band without moving them would slide every
+    label 64 px off the ground it describes. The map must also be byte-for-byte the same height
+    it is inside a full snapshot, and the two must not share a cache file.
+
+    These render for real against the frames already on disk. Where a machine has none (a fresh
+    clone, CI without media) there is nothing to render and the test says so rather than
+    inventing a picture to pass against."""
+
+    KEY = "ecmwf_total_precip"
+
+    def _have_frames(self):
+        try:
+            from . import ews_layers as ews
+            return bool((ews.get(self.KEY) or {}).get("frames"))
+        except Exception:
+            return False
+
+    def setUp(self):
+        if not self._have_frames():
+            self.skipTest("no rendered ECMWF frames on this machine: nothing to snapshot")
+
+    def test_bare_drops_the_furniture_and_keeps_the_map(self):
+        from PIL import Image
+        import io as _io
+        bare = Image.open(_io.BytesIO(dr.snapshot_png(self.KEY, 0, bare=True)))
+        full = Image.open(_io.BytesIO(dr.snapshot_png(self.KEY, 0, bare=False)))
+        self.assertEqual(bare.size[0], full.size[0], "bare must not change the width")
+        self.assertLess(bare.size[1], full.size[1], "bare still carries the title band or a legend")
+        # the map itself is untouched: a bare panel is exactly the map, nothing above or below
+        self.assertEqual(bare.size[1], dr._snap_grid()["H"],
+                         "a bare panel is the map and only the map")
+
+    def test_the_scale_bar_moves_up_with_the_map(self):
+        """Everything drawn on the map is placed from `title_h`. If that offset were dropped for
+        the canvas but not for the drawing, the furniture would land off the map entirely."""
+        from PIL import Image
+        import io as _io
+        bare = Image.open(_io.BytesIO(dr.snapshot_png(self.KEY, 0, bare=True))).convert("RGB")
+        H = bare.size[1]
+        # The scale bar is dark ink in a white box at the foot of the map, bottom left. The PNG
+        # is written through a 256-colour quantiser, so the white is near-white, not exact.
+        px = list(bare.crop((10, H - 44, 190, H - 10)).getdata())
+        self.assertGreater(sum(1 for p in px if min(p) > 240), 2000,
+                           "no white scale-bar box at the foot of the bare map")
+        self.assertGreater(sum(1 for p in px if max(p) < 60), 100,
+                           "the box is there but the bar and its numbers are not")
+
+    def test_no_two_variants_share_a_cache_file(self):
+        """Each is a different picture of the same frame, so one cache name for two of them
+        would serve whichever was asked for first for the rest of the run."""
+        import inspect, itertools
+        combos = list(itertools.product((False, True), repeat=4))
+        names = [dr._snap_suffix(*c) for c in combos]
+        self.assertEqual(len(set(names)), len(combos), "two variants share a cache name")
+        self.assertIn("_snap_suffix(", inspect.getsource(dr.snapshot_png))
+        # and the prune must keep them all, or each render would delete the others
+        self.assertIn("_snap_all_suffixes()", inspect.getsource(dr._snap_encode))
+
+
+class TheWatchPanelsAreDark(SimpleTestCase):
+    """The Weekly Watch is printed on a navy sheet, so a white map panel sits on it like a
+    hole. The panels are rendered in the Alidade Smooth Dark palette the board already offers
+    as a basemap, and they carry district names, because the panels are the only place on the
+    sheet that names a district on a map."""
+
+    def test_both_palettes_are_complete_and_different(self):
+        light, dark = dr.SNAP_PALETTE["light"], dr.SNAP_PALETTE["dark"]
+        self.assertEqual(set(light), set(dark))            # no key readable in one theme only
+        for k in light:
+            self.assertNotEqual(light[k], dark[k], "%s is the same in both palettes" % k)
+
+    def test_dark_land_is_darker_than_its_ink(self):
+        # the whole point: if the fill were lighter than the text the panel would be unreadable
+        P = dr.SNAP_PALETTE["dark"]
+        for band in ("land_in", "land_out", "halo"):
+            self.assertLess(sum(P[band]), sum(P["ink"]), "%s is not darker than the ink" % band)
+        self.assertLess(sum(P["land_out"]), sum(P["land_in"]))      # outside Pakistan recedes
+
+    def test_district_names_sit_below_the_cities_in_the_hierarchy(self):
+        # cities and province names are drawn at 12 px; district names must not shout over them
+        self.assertLess(dr.DLABEL_PX, 12)
+
+    def test_no_label_overlaps_another_or_anything_already_placed(self):
+        from PIL import Image, ImageDraw
+        H = 1033
+        # something already on the map, the way the scale bar and the cities are
+        taken = [(0.0, H - 40.0, 260.0, float(H)), (900.0, 0.0, 1100.0, 60.0)]
+        before = list(taken)
+        im = Image.new("RGB", (dr.SNAP_W, H))
+        n = dr._district_labels(ImageDraw.Draw(im), taken, 0, H, dr.SNAP_PALETTE["dark"])
+        self.assertGreater(n, 50)                          # it must actually label the map
+        self.assertEqual(len(taken), len(before) + n)      # every name placed was recorded
+        for i, a in enumerate(taken):                      # nothing touches anything else
+            for b in taken[i + 1:]:
+                self.assertFalse(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3],
+                                 "two labels overlap: %s %s" % (a, b))
+        for box in taken[len(before):]:                    # and all of it is on the canvas
+            self.assertGreaterEqual(box[0], 0)
+            self.assertLessEqual(box[2], dr.SNAP_W)
+            self.assertGreaterEqual(box[1], 0)
+            self.assertLessEqual(box[3], H)
+
+    def test_a_crowded_map_simply_drops_the_names_that_do_not_fit(self):
+        from PIL import Image, ImageDraw
+        H = 1033
+        im = Image.new("RGB", (dr.SNAP_W, H))
+        full = [(0.0, 0.0, float(dr.SNAP_W), float(H))]    # every pixel already spoken for
+        self.assertEqual(dr._district_labels(ImageDraw.Draw(im), full, 0, H,
+                                             dr.SNAP_PALETTE["dark"]), 0)
+
+
+class TheSnapshotCacheKeepsEveryVariant(SimpleTestCase):
+    """A suffix the prune does not know about is deleted by the next ordinary render, so the
+    variant is never cached and is rebuilt on every export. That is what happened to the dark
+    Watch panels on 21 Dec 2026, and it is silent - the only symptom is that it is slow."""
+
+    def test_the_suffix_is_ordered_and_empty_when_nothing_is_on(self):
+        self.assertEqual(dr._snap_suffix(False, False, False, False), "")
+        self.assertEqual(dr._snap_suffix(True, True, False, False), "_roads_bare")
+        self.assertEqual(dr._snap_suffix(True, True, True, True), "_roads_bare_dark_dl")
+
+    def test_the_prune_keeps_every_suffix_the_cache_key_can_produce(self):
+        import itertools
+        every = set(dr._snap_all_suffixes())
+        for combo in itertools.product((False, True), repeat=4):
+            self.assertIn(dr._snap_suffix(*combo), every,
+                          "the prune would delete %r" % (combo,))
+
+    def test_the_variants_that_were_cached_before_are_still_cached(self):
+        # renaming a suffix would silently throw away every snapshot on every server
+        every = set(dr._snap_all_suffixes())
+        for old in ("", "_roads", "_bare", "_roads_bare"):
+            self.assertIn(old, every)
+
+    def test_the_weekly_watch_panel_is_one_of_them(self):
+        self.assertIn(dr._snap_suffix(True, True, True, True), dr._snap_all_suffixes())
+
+
+class TheSnapshotViewTakesTheWatchFlags(SimpleTestCase):
+    def test_dark_and_dlabels_reach_the_renderer(self):
+        import inspect
+        src = inspect.getsource(dr.DistrictReportSnapshotView)
+        for flag in ("bare", "dark", "dlabels"):
+            self.assertIn('request.GET.get("%s")' % flag, src)
+        self.assertIn("bare=bare, dark=dark, dlabels=dlabels", src)
+
+
+class ThePmdPanelPath(SimpleTestCase):
+    """ECMWF publishes its open precipitation raster once a day, so an hour sheet drawn from
+    it can only ever show whole days. PMD WRF publishes rolling 3/6/12/24-hour totals at
+    hourly steps, and those are what the 24 and 48-hour Watch sheets draw. This renders them
+    through the SAME code as an ECMWF panel, so two models' maps can sit on one sheet and
+    differ only in the weather they show."""
+
+    def test_the_accumulations_offered_are_the_ones_the_api_serves(self):
+        self.assertEqual(sorted(dr.PMD_PRED_ELEMENTS), ["daytpe", "hourtpe", "sixtpe", "twelvetpe"])
+        self.assertEqual(dr.PMD_PRED_ELEMENTS["sixtpe"], 6)
+        self.assertEqual(dr.PMD_PRED_ELEMENTS["daytpe"], 24)
+
+    def test_an_unknown_element_never_reaches_a_path(self):
+        with self.assertRaises(KeyError):
+            dr.snapshot_pmd_png("../../etc", "20261221000000_20261221060000")
+
+    def test_a_stamp_that_is_not_two_timestamps_is_refused(self):
+        """It arrives from a query string, so `..` in it would walk out of the media folder."""
+        for bad in ("", "..", "../../secret", "20261221000000", "2026_2026",
+                    "20261221000000_20261221060000.png", "../20261221000000_20261221060000"):
+            with self.assertRaises(ValueError, msg="accepted %r" % bad):
+                dr.snapshot_pmd_png("sixtpe", bad)
+
+    def test_a_frame_that_was_never_rendered_is_not_an_error_page(self):
+        # the sheet falls back to an ECMWF day panel, so this is a normal answer
+        with self.assertRaises(FileNotFoundError):
+            dr.snapshot_pmd_png("sixtpe", "19990101000000_19990101060000")
+
+    def test_an_external_frame_is_always_bare_and_carries_no_road_impacts(self):
+        import inspect
+        src = inspect.getsource(dr.snapshot_png)
+        self.assertIn('bare, layer, frames, f = True,', src)      # bare is forced, not requested
+        self.assertIn("if ext is None and key in ROAD_SPECS:", src)
+        self.assertIn("legend = [] if ext is not None else _snap_legend(key)", src)
+
+    def test_the_title_block_is_not_computed_for_a_frame_that_has_no_layer(self):
+        """It reads f["date"] and ews.LAYERS[key], and an external frame has neither. Computing
+        it unconditionally is what made the first PMD panel raise KeyError."""
+        import inspect
+        src = inspect.getsource(dr.snapshot_png)
+        i = src.index('title = unit = when_txt = ""')
+        self.assertLess(i, src.index('when = f.get("time")'), "the title block is outside the guard")
+
+    def test_an_external_folder_is_pruned_by_run_not_by_a_frame_list(self):
+        """Its frame list is empty, so the ordinary prune would delete every panel but the one
+        it had just written and each export would re-render all of them."""
+        import inspect
+        self.assertIn('keep_prefix = None if ext is None else "_".join(stem.split("_")[:2]) + "_"',
+                      inspect.getsource(dr.snapshot_png))
+        enc = inspect.getsource(dr._snap_encode)
+        self.assertIn("if keep_prefix is not None and old.startswith(keep_prefix):", enc)
+
+    def test_the_keep_prefix_is_the_run_so_one_run_survives_whole(self):
+        stem = "sixtpe_20261221000000_20261222050000"
+        self.assertEqual("_".join(stem.split("_")[:2]) + "_", "sixtpe_20261221000000_")
+
+
+class ThePmdSnapshotEndpoint(SimpleTestCase):
+    def test_bad_input_is_404_and_never_a_traceback(self):
+        from django.test import Client
+        c = Client()
+        for url in ("/api/district-reports/pmd/nosuch/snapshot/20261221000000_20261221060000.png",
+                    "/api/district-reports/pmd/sixtpe/snapshot/19990101000000_19990101060000.png"):
+            r = c.get(url, HTTP_HOST="127.0.0.1")
+            self.assertEqual(r.status_code, 404, url)
+
+    def test_the_predictions_api_publishes_the_ramp_its_pngs_were_coloured_with(self):
+        """The Watch prints a colour key under PMD panels. A second copy of these stops would
+        drift from the maps with nothing on the page revealing it."""
+        import inspect
+        from . import views
+        src = inspect.getsource(views.PmdMonitorPredictionsAPIView)
+        self.assertIn('"stops":   [[v, list(rgb)] for v, rgb in cfg.get("stops", [])]', src)
+
+
+class TheSnapshotCanBeFramedOnPartOfTheCountry(SimpleTestCase):
+    """`?bbox=` re-renders a map over one region instead of cropping the national one.
+
+    It is a RE-RENDER on purpose. A Gilgit-Baltistan alert on a map of Pakistan shows the
+    hazard at a sixth of the page, and a crop of that map would be the same few hundred
+    pixels blown up. Rebuilding the grid for the region gives the full 1,100 px to that
+    region, so the district names, the roads and the scale bar are drawn to the frame rather
+    than scaled with it.
+
+    The cache is the thing worth pinning. Boxes are quantised, so one province always reuses
+    one folder rather than rendering afresh on every pixel of difference in a bbox; and a
+    boxed render lives in its OWN folder, because the prune inside a folder deletes anything
+    that is not a current frame and a national render must not be able to delete the alert
+    sheet's province maps - exactly the bug the dark Weekly Watch panels hit.
+    """
+
+    def test_a_box_is_rounded_outwards_so_quantising_never_clips(self):
+        w, e, s, n = dr._box_from_token(dr._box_token((70.61, 74.19, 33.31, 36.92)))
+        self.assertLessEqual(w, 70.61)
+        self.assertLessEqual(s, 33.31)
+        self.assertGreaterEqual(e, 74.19)
+        self.assertGreaterEqual(n, 36.92)
+
+    def test_two_nearby_boxes_share_one_cache_folder(self):
+        """Otherwise every rebuild of the district boundaries is a fresh render of every map."""
+        self.assertEqual(dr._box_token((70.61, 74.19, 33.31, 36.92)),
+                         dr._box_token((70.70, 74.11, 33.40, 36.88)))
+
+    def test_a_box_is_never_allowed_outside_the_district_window(self):
+        w, e, s, n = dr._box_from_token(dr._box_token((-10, 400, -90, 90)))
+        self.assertGreaterEqual(w, dr._WIN["west"])
+        self.assertLessEqual(e, dr._WIN["east"])
+        self.assertGreaterEqual(s, dr._WIN["south"])
+        self.assertLessEqual(n, dr._WIN["north"])
+
+    def test_a_boxed_render_keeps_its_own_cache_folder(self):
+        """A national render prunes its folder down to the current frames. If a boxed map sat
+        in the same folder it would be deleted the next time anyone opened the layer."""
+        import inspect
+        src = inspect.getsource(dr.snapshot_png)
+        self.assertIn('folder = os.path.join(_root(), "snapshots", key, *( [_box_token(box)] if box else []))', src)
+
+    def test_the_grid_the_roads_and_the_scale_bar_all_follow_the_box(self):
+        """A map drawn for one window with roads projected for another is not a map."""
+        import inspect
+        src = inspect.getsource(dr.snapshot_png)
+        self.assertIn("g = _snap_grid(box)", src)
+        self.assertIn('rx, ry = _xy(P["lon"], P["lat"], title_h, H, box)', src)
+        self.assertIn('w_deg = (box[1] - box[0]) if box else (_WIN["east"] - _WIN["west"])', src)
+        self.assertIn("_district_labels(d, taken, title_h, H, PAL, view=box)", src)
+
+    def test_the_scale_bar_is_a_round_number_chosen_from_the_view(self):
+        """A fixed 200 km bar spans the whole width of a one-province frame and reads as a
+        border rather than a scale."""
+        import inspect
+        self.assertIn("bar_km = next((v for v in (10, 20, 25, 50, 100, 150, 200, 250, 300, 500)",
+                      inspect.getsource(dr.snapshot_png))
+
+    def test_district_names_grow_with_a_tighter_frame(self):
+        """11 px was measured for the NATIONAL map, where 163 names compete for 1,100 px. The
+        same 11 px on a one-province frame wastes the room the frame bought."""
+        import inspect
+        self.assertIn("min(2.0, max(1.0, ((_WIN[\"east\"] - _WIN[\"west\"]) / (view[1] - view[0])) ** 0.5))",
+                      inspect.getsource(dr._district_labels))
+
+    def test_the_view_box_does_not_shadow_the_label_box(self):
+        """Both were called `box`, so the second label placed fed its own text rectangle back
+        in as the map window and every coordinate after it came out NaN."""
+        import inspect
+        sig = inspect.signature(dr._district_labels)
+        self.assertIn("view", sig.parameters)
+        self.assertNotIn("box", sig.parameters)
+
+
+class TheSnapshotViewTakesABox(SimpleTestCase):
+    def setUp(self):
+        from django.test import Client
+        self.c = Client()
+
+    def _get(self, q):
+        return self.c.get(f"/api/district-reports/ecmwf_total_precip/snapshot/0.png?{q}", HTTP_HOST="127.0.0.1")
+
+    def test_a_malformed_box_is_refused_rather_than_ignored(self):
+        """Ignoring it would quietly send a national map where a province was asked for."""
+        for q in ("bbox=1,2,3", "bbox=a,b,c,d", "bbox=70,34,x,37"):
+            self.assertEqual(self._get(q).status_code, 400, q)
+        # An EMPTY bbox is "not asked for", not "asked for badly": the national map is right.
+        self.assertIn(self._get("bbox=").status_code, (200, 503))
+
+    def test_a_box_too_small_to_draw_is_refused(self):
+        """Below about half a degree the relief and the district raster have nothing left."""
+        self.assertEqual(self._get("bbox=70.0,34.0,70.2,34.1").status_code, 400)
+
+
+class TheMapLegendIsAvailableAsData(SimpleTestCase):
+    """A sheet that prints the map small cannot use the legend drawn on it: scaled to a
+    quarter, 12 px legend text is a grey line. The alert sheet sets the key in its own type,
+    which means it needs the colours as data - from the same function the renderer draws
+    from, so the printed key and the drawn one cannot disagree."""
+
+    def test_every_renderable_layer_has_a_colour_key(self):
+        """Five of them had none, so their maps printed a coloured field with nothing to read
+        it by - in the district reports as well as on the alert sheet."""
+        for key in dr.ECMWF:
+            self.assertTrue(dr._snap_legend(key), f"{key} has no legend")
+
+    def test_the_cold_key_is_written_in_the_temperatures_a_reader_sees(self):
+        """The layer is banded on the NEGATED temperature so the class counter can count up
+        (ews_layers.build_cold). Printing those numbers would put +15 °C on the coldest band."""
+        labs = [lab for _, lab in dr._snap_legend("ecmwf_min_temp")]
+        self.assertEqual(labs[0], "0 to 4 \u00b0C")
+        self.assertEqual(labs[-1], "-15 \u00b0C or below")
+
+    def test_every_band_of_a_layer_gets_one_colour_and_one_label(self):
+        from . import ews_layers as ews
+        self.assertEqual(len(dr._snap_legend("ecmwf_runoff")), len(ews.RUNOFF_COLORS))
+        self.assertEqual(len(dr._snap_legend("ecmwf_soil_moisture")), len(ews.SOIL_COLORS))
+        self.assertEqual(len(dr._snap_legend("ecmwf_cape")), len(ews.CAPE_COLORS))
+        self.assertEqual(len(dr._snap_legend("ecmwf_temp_2m")), len(ews.TEMP_COLORS))
+
+    def test_the_lowest_temperature_layer_has_a_title_and_a_unit(self):
+        """It was the one ECMWF key with no entry, and the unit in the legend labels is read
+        from that table - so its bands came out as bare numbers."""
+        self.assertEqual(dr.SNAP_TITLES["ecmwf_min_temp"], ("Lowest air temperature of the day", "\u00b0C"))
+
+    def test_the_endpoint_serves_the_key_and_refuses_an_unknown_layer(self):
+        import json
+        from django.test import Client
+        c = Client()
+        r = c.get("/api/district-reports/ecmwf_total_precip/legend.json", HTTP_HOST="127.0.0.1")
+        self.assertEqual(r.status_code, 200)
+        body = json.loads(r.content)
+        self.assertEqual(body["unit"], "mm")
+        self.assertTrue(all(len(x) == 2 and x[0].startswith("#") for x in body["legend"]))
+        self.assertEqual(c.get("/api/district-reports/nosuch/legend.json", HTTP_HOST="127.0.0.1").status_code, 404)

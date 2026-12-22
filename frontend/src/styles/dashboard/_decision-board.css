@@ -151,6 +151,11 @@
     font-style: normal; font-weight: 500; text-transform: uppercase;
     letter-spacing: .06em; font-size: 11px; color: var(--text-muted); margin-right: 4px;
 }
+/* A rolling window hides its dates behind "next 48 h", so the badge spells out how far it
+   actually reaches. Quieter than the window itself, which is the headline. */
+.decision-board .db-title .db-daybadge .db-winto {
+    font-size: 12px; font-weight: 600; color: var(--text-secondary); white-space: nowrap;
+}
 /* No single day selected: the span stays in the DOM for the slider to patch, but it must
    not leave a gap next to the dates. */
 .decision-board .db-title .db-daybadge .db-mapday:empty { display: none; }

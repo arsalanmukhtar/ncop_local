@@ -9843,6 +9843,11 @@ class PmdMonitorPredictionsAPIView(APIView):
             "label":   cfg["label"],
             "unit":    cfg.get("unit", ""),
             "run":     run,
+            # The ramp these PNGs were coloured with. Published so that anything printing a
+            # KEY for them reads the same table the pixels came from: the Weekly Watch puts a
+            # colour key under its panels, and a key drawn from a second copy of these stops
+            # would drift from the maps with nothing on the page revealing it.
+            "stops":   [[v, list(rgb)] for v, rgb in cfg.get("stops", [])],
             "steps":   steps,
         })
 
