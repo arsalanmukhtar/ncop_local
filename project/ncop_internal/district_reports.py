@@ -52,9 +52,19 @@ log = logging.getLogger(__name__)
 VERSION = 1
 _FINE = gd._FINE
 _WIN = gd._WIN
+# How old an exposure file may be before the board tries to build a new one. It is NOT a
+# use-by date: past it the existing file is still served (see exposure()), because the
+# classes in it - schools, health facilities, bridges, roads, built-up land - do not change
+# in a month, and a board with no exposure cannot answer the only question an operator
+# actually asks, which is who and what is inside the hazard area.
 EXPOSURE_MAX_AGE_S = 30 * 86400
 CACHE_S = 1800
 FAIL_S = 300
+# How long to wait before trying the rebuild again when it fails. Two speeds, because the
+# two situations are not equally urgent: with NO exposure at all the board is degraded and
+# should keep trying; with a stale file in hand nothing is broken, so retry hourly instead
+# of spawning a thread every five minutes to sit on a timeout against a host that is down.
+STALE_RETRY_S = 3600
 
 GEOSERVER_GCOP = "http://172.18.7.35:8080/geoserver/wfs"
 GEOSERVER_INFRA = "http://172.18.7.21:8080/geoserver/wfs"
@@ -248,7 +258,8 @@ def district_level_share(level, L):
 
 
 # ============================================================ exposure store
-_E = {"data": None, "building": False, "failed_at": 0.0, "error": None}
+_E = {"data": None, "building": False, "failed_at": 0.0, "error": None,
+      "stale": False, "mtime": None}
 _e_lock = threading.Lock()
 
 
@@ -493,23 +504,56 @@ def _read_exposure(path):
 
 
 def exposure(block=False):
-    """{key: (pixels, weights)} or None while it is being prepared (built in the background)."""
-    if _E["data"] is not None:
-        return _E["data"]
+    """{key: (pixels, weights)}, or None only when there is no file to read at all.
+
+    AN EXPOSURE FILE THAT EXISTS IS ALWAYS SERVED, however old it is. Past
+    EXPOSURE_MAX_AGE_S the board asks for a new one in the background and goes on
+    answering from the one it has until that arrives.
+
+    This is the same rule the board already applies to every other source: stale data
+    exists and is used, marked rather than withheld, which is why "stale" is not one of
+    decision_board.NOT_READY_STATES. Exposure was the exception, and the exception was a
+    silent outage waiting to happen. Most of the classes in this file - schools, health
+    facilities, bridges, roads, built-up land - come from the GeoServer at 172.18.7.35,
+    which was unreachable through December 2026. On the thirty-first day after the file
+    was written, the old code read nothing, started a rebuild that could not finish, and
+    returned None; exposed() then returned {} and exposure_totals() None, so every
+    "people affected", every school and every kilometre of road fell off the board and
+    out of every report - while a perfectly usable file sat on disk. A month-old count of
+    schools is not perfect. No count at all is worse, and it is worse silently.
+
+    What is NOT changed: when the file is built, when a rebuild is triggered, what the
+    build does, or the thirty-day clock. Only what is served while a rebuild is owed.
+
+    exposure_info() publishes `stale` and `age_days` so the staleness is stated rather
+    than hidden.
+    """
+    if _E["data"] is not None and not _E["stale"]:
+        return _E["data"]                       # fresh and already in memory: nothing to do
     path = _exposure_path()
-    fresh = os.path.exists(path) and time.time() - os.path.getmtime(path) < EXPOSURE_MAX_AGE_S
-    if os.path.exists(path) and (fresh or _E["building"]):
-        _E["data"] = _read_exposure(path)
-        if fresh:
+    if _E["data"] is None and os.path.exists(path):
+        try:
+            _E["mtime"] = os.path.getmtime(path)
+            _E["data"] = _read_exposure(path)
+            _E["stale"] = time.time() - _E["mtime"] >= EXPOSURE_MAX_AGE_S
+        except Exception:
+            # Unreadable or half-written. Fall through to a rebuild rather than raising
+            # into a board build, which is what the caller is in the middle of.
+            _E["data"], _E["mtime"], _E["stale"] = None, None, False
+            log.warning("district exposure file could not be read; rebuilding", exc_info=True)
+        if _E["data"] is not None and not _E["stale"]:
             return _E["data"]
-    if _E["building"] or time.time() - _E["failed_at"] < FAIL_S:
+    # A rebuild is owed. Keep serving whatever we have while it is attempted.
+    wait = STALE_RETRY_S if _E["data"] is not None else FAIL_S
+    if _E["building"] or time.time() - _E["failed_at"] < wait:
         return _E["data"]
 
     def run():
         try:
             _build_exposure(path)
+            _E["mtime"] = os.path.getmtime(path)
             _E["data"] = _read_exposure(path)
-            _E["error"] = None
+            _E["stale"], _E["error"] = False, None
         except Exception as e:
             _E["failed_at"], _E["error"] = time.time(), f"{type(e).__name__}: {str(e)[:160]}"
             log.warning("district exposure build failed", exc_info=True)
@@ -608,8 +652,15 @@ def districts_meta():
 
 
 def exposure_info():
+    """What the exposure store holds, including how old it is.
+
+    `age_days` and `stale` are published so a reader is never shown a month-old count of
+    schools without being told that is what it is."""
     E = exposure()
+    age = None if not _E["mtime"] else round((time.time() - _E["mtime"]) / 86400, 1)
     return {"ready": bool(E), "building": _E["building"], "error": _E["error"],
+            "stale": bool(_E["stale"]), "age_days": age,
+            "max_age_days": round(EXPOSURE_MAX_AGE_S / 86400),
             "classes": {"population": {"label": "People", "unit": "", "source": POP_SOURCE},
                         **{k: {"label": v[3], "unit": v[2], "source": f"NCOP GeoServer {v[1]}"} for k, v in ASSETS.items()},
                         **{k: {"label": v[1], "unit": v[0], "source": v[2]} for k, v in EXTRA.items()}}}
