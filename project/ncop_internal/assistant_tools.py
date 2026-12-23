@@ -32,6 +32,7 @@
 
 import json
 import logging
+import threading
 import re
 
 logger = logging.getLogger(__name__)
@@ -384,6 +385,13 @@ GET_FFD_WATERLEVELS_TOOL = {
     },
 }
 
+# The Decision Board / exposure / health tools live in their own module
+# (assistant_board_tools.py) because they are a different KIND of tool from
+# everything else here: these twelve fetch third-party weather pages, those
+# seven read NCOP's own state. Registered here so chatbot.py keeps a single
+# import and a single executor table.
+from .assistant_board_tools import BOARD_TOOL_EXECUTORS, BOARD_TOOL_NAMES, BOARD_TOOLS
+
 ALL_TOOLS = [
     GET_RAINFALL_REPORT_TOOL,
     GET_HEATWAVE_MONITORING_TOOL,
@@ -397,6 +405,7 @@ ALL_TOOLS = [
     GET_PAKISTAN_CLIMATE_REPORTS_TOOL,
     GET_NWFC_PRESS_RELEASES_TOOL,
     GET_FFD_WATERLEVELS_TOOL,
+    *BOARD_TOOLS,
 ]
 DATA_TOOL_NAMES = {
     "get_rainfall_report",
@@ -606,7 +615,7 @@ def run_get_weather_forecast(args):
     n = requested_days if isinstance(requested_days, int) and 1 <= requested_days <= 16 else 5
     n = min(n, len(dates))
 
-    return {
+    out = {
         "city": match["name"],
         "province": match.get("province"),
         "days": [
@@ -620,6 +629,19 @@ def run_get_weather_forecast(args):
         ],
         "map_location": {"name": match["name"], "lat": match["lat"], "lon": match["lon"]},
     }
+    # Say which upstream answered, so the assistant can too. When Open-Meteo's daily
+    # allowance is spent the view falls back to MET Norway (views._metno_daily_forecast),
+    # which reaches ~9 days and carries no humidity - an operator should be told the
+    # forecast changed hands rather than left to assume it is the usual series.
+    source = (data or {}).get("source") or ((data or {}).get("data") or {}).get("source")
+    if source and source != "open_meteo":
+        out["source"] = source
+        note = ((data or {}).get("data") or {}).get("source_note")
+        if note:
+            out["source_note"] = note
+    if (data or {}).get("stale"):
+        out["note"] = "Served from NCOP's last stored forecast; the upstream could not be reached."
+    return out
 
 
 # Unlike get_weather_forecast (which reuses HeatwaveDetailView, an EXISTING
@@ -951,3 +973,68 @@ TOOL_EXECUTORS = {
     "get_nwfc_press_releases": run_get_nwfc_press_releases,
     "get_ffd_waterlevels": run_get_ffd_waterlevels,
 }
+
+DATA_TOOL_NAMES = DATA_TOOL_NAMES | BOARD_TOOL_NAMES
+TOOL_EXECUTORS = {**TOOL_EXECUTORS, **BOARD_TOOL_EXECUTORS}
+
+# ---------------------------------------------------------------------------
+# TOOLS NOBODY WROTE A SCHEMA FOR (Phase 6 of NCOP_ASSISTANT_UPGRADE_PLAN.md)
+# ---------------------------------------------------------------------------
+# Everything above this line is hand-written: a schema here, an executor there,
+# kept in step by hand. The tools below are DERIVED from NCOP's own route table -
+# a view sets `assistant_tool = True` next to its own code and becomes a tool,
+# schema and all. See assistant_route_tools for what is derived from where, why
+# it reads the view rather than an OpenAPI document, and the measurements that
+# decided which routes are worth flagging at all.
+#
+# THESE ARE FUNCTIONS, NOT MODULE-LEVEL LISTS, because deriving reads the URL
+# table and the URL table imports this module (urls -> chatbot -> assistant_tools).
+# Touching the resolver at import time is a circular import; see the note at the
+# foot of assistant_route_tools.
+#
+# A hand-written tool always WINS over a derived one of the same name. The
+# hand-written tools summarise - get_board_hazard_districts answers "where is snow
+# raised" in a few hundred bytes - and a summary beats a raw endpoint payload in a
+# prompt every time. A derived tool is for reaching something no hand-written tool
+# covers, not for duplicating one.
+
+_derived_lock = threading.Lock()
+_derived = None
+
+
+def _derive():
+    global _derived
+    with _derived_lock:
+        if _derived is None:
+            try:
+                from .assistant_route_tools import executors, schemas
+                written = {t["function"]["name"] for t in ALL_TOOLS}
+                _derived = (
+                    [s for s in schemas() if s["function"]["name"] not in written],
+                    {k: v for k, v in executors().items() if k not in TOOL_EXECUTORS},
+                )
+            except Exception:
+                # A broken derivation must never take the assistant down with it:
+                # the hand-written tools are the ones an operator depends on.
+                logger.exception("assistant_tools: could not derive route tools")
+                _derived = ([], {})
+        return _derived
+
+
+def all_tools():
+    """Every tool to bind this turn - hand-written first, then derived."""
+    return ALL_TOOLS + _derive()[0]
+
+
+def executor_for(name):
+    """The executor for one tool name, or None.
+
+    TOOL_EXECUTORS is consulted FIRST and by reference, so a test that patches it
+    (tests_chatbot does, with patch.dict) still wins over anything derived.
+    """
+    return TOOL_EXECUTORS.get(name) or _derive()[1].get(name)
+
+
+def is_data_tool(name):
+    """True if this tool runs server-side rather than being handed to the UI."""
+    return name in DATA_TOOL_NAMES or name in _derive()[1]

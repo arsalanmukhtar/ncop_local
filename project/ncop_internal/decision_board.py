@@ -2660,6 +2660,12 @@ class DecisionBoardMeteogramView(View):
     One district is roughly 16 kB and about 70 units, and an operator reads one at a time.
     """
 
+    # ASSISTANT TOOL (assistant_route_tools.FLAG). Measured 23 Dec 2026: 2,383 bytes
+    # in 5.3 s for Islamabad - small enough to put in a prompt and the only place
+    # several centres' forecasts for one district can be read at all. Flagged here,
+    # on the view, so it cannot drift from a list in another file.
+    assistant_tool = True
+
     def get(self, request):
         from . import board_models as bmo
 

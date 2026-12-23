@@ -5,6 +5,44 @@
    regress the existing GEE Data Assistant.
    ============================================================================ */
 
+
+/* ============================================================================
+   THEME DERIVATION (Phase 5 of NCOP_ASSISTANT_UPGRADE_PLAN.md)
+   ============================================================================
+   NCOP themes are NOT a fixed list. theme-studio.js lets a user CREATE one at
+   runtime: applyThemeObject() injects CSS variables and sets data-ncop-theme,
+   -glass, -font, -numbers, -radius and -texture. So "unique for each NCOP
+   theme" cannot mean a stylesheet per theme - the set is unbounded and
+   user-authored. It has to mean the panel DERIVES its appearance from
+   whatever the active theme declares.
+
+   Why these are color-mix() over --text-primary rather than the existing
+   --glass-* tokens: the --glass-* family is a set of WHITE tints
+   (rgba(255,255,255,...)) and _theme-night.css does not override them, so on
+   a light theme they are invisible. --text-primary IS mode-aware (white-ish
+   in day/dark, rgba(0,0,0,0.95) in night/light) and a user theme sets it
+   too. Mixing the theme's own ink into transparent therefore yields a tint
+   that is light-on-dark, dark-on-light, and correct for a theme nobody has
+   written yet - with no per-theme rule anywhere.
+
+   Hazard and level colours are deliberately NOT derived: they are never
+   themed, anywhere in NCOP. */
+#ncop-assistant-modal,
+.ncop-assistant-mascot {
+    /* Surface tints, from the theme's own ink. */
+    --ncop-ai-tint-soft: color-mix(in srgb, var(--text-primary) 6%, transparent);
+    --ncop-ai-tint: color-mix(in srgb, var(--text-primary) 9%, transparent);
+    --ncop-ai-tint-strong: color-mix(in srgb, var(--text-primary) 14%, transparent);
+    /* Depth, from the theme's own ink rather than assumed black. */
+    --ncop-ai-shadow: color-mix(in srgb, var(--text-primary) 28%, transparent);
+    /* The accent the theme is actually using. */
+    --ncop-ai-accent: var(--ndma-blue);
+    --ncop-ai-accent-glow: color-mix(in srgb, var(--ncop-ai-accent) 55%, transparent);
+    /* Corner radius follows Theme Studio's own radius token when a theme
+       sets one (data-ncop-radius), and falls back to the panel's shape. */
+    --ncop-ai-radius: var(--ncop-ts-radius, 20px);
+}
+
 /* Panel shell — display-toggled (style.display), matching #gee-chat-modal
    exactly, so dashboard.js's RAIL_PANEL_REGISTRY "display" kind and its
    MutationObserver-based mutual exclusion pick it up with no extra wiring. */
@@ -16,10 +54,10 @@
     height: 550px;
     background: var(--primary-bg);
     border: 2px solid var(--border-light);
-    border-radius: 20px;
+    border-radius: var(--ncop-ai-radius);
     backdrop-filter: blur(15px) saturate(110%);
     -webkit-backdrop-filter: blur(15px) saturate(110%);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+    box-shadow: 0 8px 32px var(--ncop-ai-shadow);
     display: flex;
     flex-direction: column;
     z-index: 1002;
@@ -143,7 +181,7 @@
     transition: all 0.18s ease;
 }
 .ncop-assistant-mute.is-muted { color: var(--text-muted); }
-.ncop-assistant-mute:hover { background: var(--glass-highlight, rgba(255, 255, 255, 0.08)); }
+.ncop-assistant-mute:hover { background: var(--ncop-ai-tint); }
 
 #ncopAssistantClose {
     display: flex;
@@ -223,7 +261,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
 .ncop-assistant-md-p:last-child { margin-bottom: 0; }
 .ncop-assistant-bubble strong { color: var(--text-accent-blue); font-weight: 700; }
 .ncop-assistant-bubble code {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--ncop-ai-tint);
     padding: 1px 5px;
     border-radius: 4px;
     font-size: 11.5px;
@@ -249,7 +287,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
     text-align: left;
 }
 .ncop-assistant-table th {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--ncop-ai-tint-soft);
     font-weight: 700;
     color: var(--text-primary);
 }
@@ -271,7 +309,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+    box-shadow: 0 0 0 1px var(--ncop-ai-tint-strong);
 }
 
 /* Typing indicator — three pulsing dots while awaiting the Groq reply. */
@@ -311,7 +349,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
     font-size: 12px;
     font-weight: 600;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--ncop-ai-tint-soft);
     border: 1px solid var(--border-dark);
     color: var(--text-primary);
     cursor: pointer;
@@ -319,7 +357,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
 }
 .ncop-assistant-action-btn i { width: 13px; height: 13px; }
 .ncop-assistant-action-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--ncop-ai-tint-strong);
     border-color: var(--ndma-blue);
 }
 .ncop-assistant-action-btn:disabled { opacity: 0.5; cursor: default; }
@@ -337,8 +375,10 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
    (#pulseControl, this file) so the two navigation targets read as the
    same visual language regardless of where they live in the DOM. */
 @keyframes ncopAssistantTargetPulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(57, 135, 229, 0.55); }
-    50% { box-shadow: 0 0 0 8px rgba(57, 135, 229, 0); }
+    /* Was a literal copy of --ndma-blue. A theme that recolours the accent
+       now recolours this pulse with it. */
+    0%, 100% { box-shadow: 0 0 0 0 var(--ncop-ai-accent-glow); }
+    50% { box-shadow: 0 0 0 8px transparent; }
 }
 .ncop-assistant-highlight {
     animation: ncopAssistantTargetPulse 0.85s ease-out 3;
@@ -480,7 +520,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
     border-radius: 50%;
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 4px 16px var(--ncop-ai-shadow);
     cursor: pointer;
     transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
@@ -488,7 +528,7 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
 .ncop-assistant-mascot.active-ncop-assistant {
     transform: scale(1.06);
     border-color: var(--ndma-blue);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28), 0 0 14px 3px var(--ndma-blue-glow);
+    box-shadow: 0 4px 16px var(--ncop-ai-shadow), 0 0 14px 3px var(--ndma-blue-glow);
 }
 .ncop-assistant-mascot:focus-visible {
     outline: 2px solid var(--ndma-blue);
@@ -514,4 +554,59 @@ h6.ncop-assistant-md-h { font-size: 12.5px; color: var(--text-secondary); text-t
     /* The rail button remains the entry point on small screens — the
        bottom-right map corner is too cramped there for a second control. */
     .ncop-assistant-mascot { display: none; }
+}
+
+
+/* ----------------------------------------------------------------------
+   The rest of the Theme Studio contract. Each of these attributes is set on
+   :root by applyThemeObject(); the panel previously ignored all of them, so
+   a theme with square corners or a chosen typeface stopped at the panel
+   edge. */
+[data-ncop-glass="off"] #ncop-assistant-modal {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+[data-ncop-glass="heavy"] #ncop-assistant-modal {
+    backdrop-filter: blur(26px) saturate(130%);
+    -webkit-backdrop-filter: blur(26px) saturate(130%);
+}
+[data-ncop-font] #ncop-assistant-modal { font-family: inherit; }
+/* Tabular figures where a theme asks for them - district counts and people
+   totals line up in columns instead of wobbling. */
+[data-ncop-numbers="tabular"] #ncop-assistant-modal {
+    font-variant-numeric: tabular-nums;
+}
+
+/* ----------------------------------------------------------------------
+   Streaming (Phase 4). The answer is revealed by real tokens arriving, so
+   the bubble must grow without the layout jumping: a min-height holds the
+   first line's space before any text lands, and the caret marks that more
+   is still coming. */
+.ncop-assistant-bubble--streaming { min-height: 1.4em; }
+.ncop-assistant-bubble--streaming::after {
+    content: "";
+    display: inline-block;
+    width: 2px;
+    height: 0.95em;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+    background: var(--ncop-ai-accent);
+    animation: ncopAssistantCaret 1s steps(2, start) infinite;
+}
+@keyframes ncopAssistantCaret { to { visibility: hidden; } }
+
+/* The stage label the stream writes onto the waiting bubble ("Reading board
+   overview"). Replaces the three dots with words while a tool runs, which
+   is the difference between a visible wait and an apparently frozen panel. */
+.ncop-assistant-msg--thinking .ncop-assistant-bubble[data-stage]::before {
+    content: attr(data-stage);
+    margin-right: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.85;
+    color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ncop-assistant-bubble--streaming::after { animation: none; }
 }

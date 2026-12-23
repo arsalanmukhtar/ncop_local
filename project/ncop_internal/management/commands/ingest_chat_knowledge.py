@@ -222,6 +222,8 @@ class Command(BaseCommand):
         layer_count = self._collect_layer_catalog(ids, documents, metadatas)
         layer_count += self._collect_ews_layers(ids, documents, metadatas)
         control_count = self._collect_controls(ids, documents, metadatas)
+        code_count = self._collect_code(ids, documents, metadatas)
+        route_count = self._collect_routes(ids, documents, metadatas)
 
         if not ids:
             self.stderr.write(self.style.ERROR("Nothing to ingest — no chunks produced."))
@@ -239,12 +241,47 @@ class Command(BaseCommand):
                 metadatas=metadatas[i:i + BATCH],
             )
 
+        # PRUNE WHAT THIS RUN NO LONGER PRODUCES.
+        # upsert() updates and inserts; it never deletes. Every other source here
+        # has a stable id per item (one per doc heading, one per layer), so a
+        # rerunoverwrites cleanly. The DERIVED sources do not: their ids are
+        # positional (code:<module>:<n>, route:<n>), so when the code shrinks -
+        # the chunker going from 728 chunks to 719 after one fix, which really
+        # happened on 23 December 2026 - the last nine ids are simply orphaned and
+        # keep being retrieved, forever, describing code that no longer exists.
+        # Same lesson as the report snapshots' own prune.
+        stale = self._prune_derived(collection, ids)
+
         self.stdout.write(self.style.SUCCESS(
             f"Ingested {len(ids)} chunks total "
             f"({doc_count} doc, {docs_page_count} docs-page, {graph_count} graph-report, "
-            f"{layer_count} layer-catalog, {control_count} rail-control) "
+            f"{layer_count} layer-catalog, {control_count} rail-control, {code_count} code, "
+            f"{route_count} route-catalogue) "
             f"into '{chat_engine.COLLECTION_NAME}' at {chat_engine.CHROMA_DB_DIR}"
+            + (f"; pruned {stale} stale derived chunks" if stale else "")
         ))
+
+    # Sources whose ids are POSITIONAL and therefore go stale when the thing they
+    # were derived from shrinks. Keyed by source_type, valued by id prefix.
+    DERIVED_SOURCES = {"code": "code:", "route_catalogue": "route:"}
+
+    def _prune_derived(self, collection, fresh_ids):
+        """Delete derived chunks this run did not produce. See the call site."""
+        fresh = set(fresh_ids)
+        removed = 0
+        for source_type in self.DERIVED_SOURCES:
+            try:
+                existing = collection.get(where={"source_type": source_type},
+                                          include=[])
+            except Exception as exc:                     # noqa: BLE001
+                self.stderr.write(self.style.WARNING(
+                    f"Could not list {source_type} chunks to prune: {exc}"))
+                continue
+            orphans = [i for i in (existing.get("ids") or []) if i not in fresh]
+            if orphans:
+                collection.delete(ids=orphans)
+                removed += len(orphans)
+        return removed
 
     def _collect_docs_page(self, ids, documents, metadatas):
         """Renders the app's own /docs/ documentation page in-process via
@@ -409,6 +446,62 @@ class Command(BaseCommand):
             self.stderr.write(self.style.WARNING(
                 "Layer catalog parser returned 0 entries — check layer_catalog_parser.py "
                 "against the current shape of ncop_menu_items."
+            ))
+        return count
+
+    def _collect_routes(self, ids, documents, metadatas):
+        """NCOP's route table, derived from urls.py (Phase 7).
+
+        The code index already carries these views' docstrings, but a view
+        docstring does not know its own URL and the graph report knows the class
+        name but not the path. The mapping from path to view exists only in
+        urls.py, so this is the only source that can answer "which endpoint serves
+        the tehsil profiles".
+        """
+        from ncop_internal.assistant_route_tools import catalogue
+
+        count = 0
+        try:
+            chunks = catalogue()
+        except Exception as exc:                         # noqa: BLE001
+            self.stderr.write(self.style.WARNING(f"Route catalogue failed, skipping: {exc}"))
+            return 0
+        for chunk in chunks:
+            ids.append(chunk["id"])
+            documents.append(chunk["text"])
+            metadatas.append(chunk["metadata"])
+            count += 1
+        return count
+
+    def _collect_code(self, ids, documents, metadatas):
+        """NCOP's own documented code, chunked at AST boundaries (Phase 7).
+
+        The graph report already in this ingest says WHICH functions exist and how
+        they connect; this says what they are for and why they work the way they
+        do, with a file and a line number so the assistant can cite it rather than
+        paraphrase it. See assistant_code_index for what is indexed and - more to
+        the point - what deliberately is not: indexing every function BODY would
+        have added ~2,198 chunks of numpy and Earth Engine plumbing to a 2,377-chunk
+        collection and made it compete with the layer descriptions for the same
+        eight retrieval slots.
+        """
+        from ncop_internal.assistant_code_index import build as build_code_chunks
+
+        count = 0
+        try:
+            chunks = build_code_chunks()
+        except Exception as exc:                         # noqa: BLE001
+            # A broken code index must not cost the ingest its docs and layers.
+            self.stderr.write(self.style.WARNING(f"Code index failed, skipping: {exc}"))
+            return 0
+        for chunk in chunks:
+            ids.append(chunk["id"])
+            documents.append(chunk["text"])
+            metadatas.append(chunk["metadata"])
+            count += 1
+        if count == 0:
+            self.stderr.write(self.style.WARNING(
+                "Code index returned 0 chunks - check assistant_code_index.modules()."
             ))
         return count
 

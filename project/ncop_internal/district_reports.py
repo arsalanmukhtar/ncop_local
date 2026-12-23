@@ -2751,6 +2751,11 @@ class DistrictReportLegendView(View):
     that draws the legend on the map, so the printed key and the drawn one can never disagree.
     """
 
+    # ASSISTANT TOOL (assistant_route_tools.FLAG). Measured 23 Dec 2026: 381 bytes,
+    # instant, for each of the 21 layers - it is how the assistant can say what a
+    # band on a layer actually MEANS rather than describing a colour.
+    assistant_tool = True
+
     def get(self, request, key):
         if key not in ECMWF:
             return JsonResponse({"error": "unknown layer"}, status=404)
