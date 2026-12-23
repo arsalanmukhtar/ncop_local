@@ -14,6 +14,7 @@ On 14 December 2026 this hung the whole Decision Board. The chain was:
 Every test here pins one link of that chain.
 """
 import time
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -290,3 +291,120 @@ class NoSingleFeedMayHangTheBoard(SimpleTestCase):
         self.assertEqual(len(bad), 1)
         self.assertIn("upstream is down", bad[0]["detail"])
         self.assertEqual(len([s for s in status if s.get("state") == "ok"]), 4)
+
+
+class TheForecastHasASecondUpstreamWhenTheAllowanceIsSpent(SimpleTestCase):
+    """23 December 2026: Open-Meteo answered 429 "Daily API request limit exceeded" and the
+    assistant told an operator "the forecast for Islamabad is currently unavailable", while
+    the SAME page's current-conditions panel answered fine - because the current-conditions
+    view already fell back to MET Norway and the forecast view did not."""
+
+    STEPS = [
+        {"time": "2026-12-23T06:00:00Z",
+         "data": {"instant": {"details": {"air_temperature": 12.0}},
+                  "next_1_hours": {"details": {"precipitation_amount": 0.4}}}},
+        {"time": "2026-12-23T07:00:00Z",
+         "data": {"instant": {"details": {"air_temperature": 14.0}},
+                  "next_1_hours": {"details": {"precipitation_amount": 0.6}}}},
+        {"time": "2026-12-23T08:00:00Z",
+         "data": {"instant": {"details": {"air_temperature": 17.0}},
+                  "next_1_hours": {"details": {"precipitation_amount": 0.0}}}},
+        {"time": "2026-12-23T09:00:00Z",
+         "data": {"instant": {"details": {"air_temperature": 16.0}},
+                  "next_1_hours": {"details": {"precipitation_amount": 0.0}}}},
+        {"time": "2026-12-23T10:00:00Z",
+         "data": {"instant": {"details": {"air_temperature": 15.0}}}},
+    ]
+
+    def _series(self, steps=None):
+        class R:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"properties": {"timeseries": steps if steps is not None
+                                       else TheForecastHasASecondUpstreamWhenTheAllowanceIsSpent.STEPS}}
+        return R()
+
+    def test_it_returns_the_same_shape_open_meteo_would_have(self):
+        """The popup chart and the assistant's tool both read daily.time / _max / _min /
+        precipitation_sum. If the fallback returned a different shape they would both break
+        in a new way instead of the old one."""
+        with mock.patch.object(V._metno_session, "get", return_value=self._series()):
+            out = V._metno_daily_forecast(33.6844, 73.0479)
+        self.assertIsNotNone(out)
+        daily = out["daily"]
+        for key in ("time", "temperature_2m_max", "temperature_2m_min", "precipitation_sum"):
+            self.assertIn(key, daily)
+        self.assertEqual(len(daily["time"]), len(daily["temperature_2m_max"]))
+        self.assertEqual(daily["temperature_2m_max"], [17.0])
+        self.assertEqual(daily["temperature_2m_min"], [12.0])
+        self.assertEqual(daily["precipitation_sum"], [1.0])
+
+    def test_the_day_is_the_pakistani_day_not_the_utc_one(self):
+        """A UTC day cuts at 05:00 PKT. Open-Meteo is asked for timezone=Asia/Karachi, so a
+        UTC-bucketed fallback would silently relabel a different 24 hours as "tomorrow"."""
+        steps = [
+            # 01:00 UTC is 06:00 PKT on the 23rd - the SAME Pakistani day as the rest.
+            {"time": "2026-12-23T01:00:00Z",
+             "data": {"instant": {"details": {"air_temperature": -5.0}}}},
+        ] + self.STEPS
+        with mock.patch.object(V._metno_session, "get", return_value=self._series(steps)):
+            out = V._metno_daily_forecast(33.6844, 73.0479)
+        self.assertEqual(out["daily"]["time"], ["2026-12-23"])
+        self.assertEqual(out["daily"]["temperature_2m_min"], [-5.0])
+
+    def test_it_publishes_nothing_it_does_not_measure(self):
+        """Open-Meteo also returns humidity and apparent temperature. Filling those from a
+        source that does not measure them in this form is how a fallback becomes a lie."""
+        with mock.patch.object(V._metno_session, "get", return_value=self._series()):
+            out = V._metno_daily_forecast(33.6844, 73.0479)
+        for absent in ("relative_humidity_2m_max", "relative_humidity_2m_min",
+                       "apparent_temperature_max"):
+            self.assertNotIn(absent, out["daily"])
+
+    def test_it_says_whose_forecast_it_is(self):
+        with mock.patch.object(V._metno_session, "get", return_value=self._series()):
+            out = V._metno_daily_forecast(33.6844, 73.0479)
+        self.assertEqual(out["source"], "met_norway")
+        self.assertIn("MET Norway", out["attribution"])
+        self.assertTrue(out["source_note"])
+
+    def test_a_part_day_is_dropped_rather_than_read_as_a_cold_dry_one(self):
+        """One reading at the end of the series is not a day's highest temperature."""
+        steps = self.STEPS + [{"time": "2026-12-24T09:00:00Z",
+                               "data": {"instant": {"details": {"air_temperature": 3.0}}}}]
+        with mock.patch.object(V._metno_session, "get", return_value=self._series(steps)):
+            out = V._metno_daily_forecast(33.6844, 73.0479)
+        self.assertEqual(out["daily"]["time"], ["2026-12-23"])
+
+    def test_an_upstream_refusal_is_not_an_exception(self):
+        class R:
+            status_code = 503
+
+            @staticmethod
+            def json():
+                return {}
+        with mock.patch.object(V._metno_session, "get", return_value=R()):
+            self.assertIsNone(V._metno_daily_forecast(33.6844, 73.0479))
+
+    def test_a_raising_upstream_is_not_an_exception_either(self):
+        with mock.patch.object(V._metno_session, "get", side_effect=RuntimeError("no network")):
+            self.assertIsNone(V._metno_daily_forecast(33.6844, 73.0479))
+
+    def test_the_meteogram_still_gets_utc_days(self):
+        """_metno_days grew a `tz` argument for the forecast view. The board's meteogram
+        compares its buckets against an Open-Meteo series asked for in UTC, so the DEFAULT
+        must not have moved."""
+        from .board_models import _metno_days
+        self.assertEqual(list(_metno_days([
+            {"time": "2026-12-23T01:00:00Z",
+             "data": {"instant": {"details": {"air_temperature": 1.0}}}},
+        ])), ["2026-12-23"])
+
+    def test_only_the_plain_forecast_has_a_stand_in(self):
+        """MET Norway reaches about nine days. A seasonal outlook is six months and a climate
+        projection is years; neither may be answered from a nine-day forecast."""
+        import inspect
+        src = inspect.getsource(V.HeatwaveDetailView.get)
+        self.assertIn('if kind == "forecast":', src)

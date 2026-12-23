@@ -767,6 +767,81 @@ _metno_session.mount("https://", HTTPAdapter(max_retries=_heatwave_retry(),
                                              pool_connections=8, pool_maxsize=16))
 
 
+def _metno_daily_forecast(lat, lon):
+    """A daily forecast from MET Norway, for when Open-Meteo has nothing left to give.
+
+    WHY THIS EXISTS. Open-Meteo's free tier has a DAILY request limit, and when it is spent
+    it answers 429 "try again tomorrow" for the rest of the day. The quota gate
+    (_om_quota_blocked) then stops NCOP calling again - correctly, it must not hammer a
+    refusal - but that left HeatwaveDetailView with nothing to return but a 502, so every
+    popup chart and the assistant's own forecast tool went dark for up to ~15 hours.
+    Measured 23 Dec 2026: Islamabad returned 429 "Daily API request limit exceeded", and the
+    assistant answered "the forecast is currently unavailable". The current-conditions view
+    already falls back here (_metno_city); the forecast one did not.
+
+    WHAT IT CAN AND CANNOT REPLACE. MET Norway Locationforecast reaches about nine days, so
+    it stands in for type=forecast only. type=seasonal (six months) and type=climate (multi-
+    year projection) have no equivalent here and are deliberately left to fail as before -
+    a nine-day forecast must never be dressed up as a seasonal outlook.
+
+    WHAT IT PUBLISHES. Lowest temperature, highest temperature and total precipitation, and
+    nothing else. The Open-Meteo payload also carries humidity and apparent temperature;
+    those are NOT filled from a source that does not measure them in this form, exactly as
+    board_models does when the same fallback feeds a meteogram. A consumer that reads only
+    daily.time / temperature_2m_max / temperature_2m_min / precipitation_sum - which is what
+    the assistant's tool and the popup chart read - keeps working unchanged.
+
+    Returns the same {"daily": {...}} shape Open-Meteo returns, or None.
+    """
+    from datetime import timezone as _dt_timezone
+
+    from .board_models import METNO_FC_ATTRIB, _metno_days
+
+    pkt = _dt_timezone(timedelta(hours=5))
+    with _HEATWAVE_API_SEMAPHORE:
+        try:
+            r = _metno_session.get(METNO_URL, params={"lat": round(float(lat), 4),
+                                                      "lon": round(float(lon), 4)},
+                                   timeout=METNO_TIMEOUT)
+            if r.status_code != 200:
+                logger.warning("MET Norway forecast non-200 (%s) for %.3f,%.3f",
+                               r.status_code, lat, lon)
+                return None
+            doc = r.json()
+        except Exception as exc:                          # noqa: BLE001
+            logger.warning("MET Norway forecast fetch failed for %.3f,%.3f: %s", lat, lon, exc)
+            return None
+
+    series = ((doc.get("properties") or {}).get("timeseries") or [])
+    if not series:
+        return None
+
+    # Bucketed in PKT, because that is the day Open-Meteo was asked for (timezone=Asia/
+    # Karachi) and the one an operator in Pakistan means by "tomorrow".
+    by_day = _metno_days(series, tz=pkt)
+    # A part-day at either end reads as a cold day or a dry one: the first step is usually
+    # mid-morning and the last is a stub. Only days with a full enough set are published,
+    # which is the same guard board_models.metno_meteogram applies.
+    days = [d for d in sorted(by_day) if len(by_day[d]["t"]) >= 4]
+    if not days:
+        return None
+
+    return {
+        "daily": {
+            "time": days,
+            "temperature_2m_max": [round(max(by_day[d]["t"]), 1) for d in days],
+            "temperature_2m_min": [round(min(by_day[d]["t"]), 1) for d in days],
+            "precipitation_sum": [round(by_day[d]["p"], 1) if by_day[d]["seen"] else None
+                                  for d in days],
+        },
+        "source": "met_norway",
+        "attribution": METNO_FC_ATTRIB,
+        "source_note": ("Open-Meteo's daily allowance was spent, so this is MET Norway's "
+                        "forecast instead. It reaches about nine days and carries "
+                        "temperature and precipitation only - no humidity or feels-like."),
+    }
+
+
 def _metno_city(city):
     """One city's current conditions from MET Norway, from disk where still fresh, else fetched."""
     ck = f"metno-now:{city['name']}:{round(float(city['lat']), 3)}:{round(float(city['lon']), 3)}"
@@ -1323,6 +1398,26 @@ class HeatwaveDetailView(View):
                 stale_marked = dict(stale)
                 stale_marked["stale"] = True
                 return JsonResponse(stale_marked)
+
+            # Still nothing. For a plain forecast there is a second, free upstream that
+            # needs no key and no quota - see _metno_daily_forecast for what it can and
+            # cannot stand in for. Tried AFTER the stale entry on purpose: a four-hour-old
+            # Open-Meteo forecast is the series these charts were built on, so it is the
+            # better answer while it lasts. Cached under its OWN key so it can never be
+            # served later as though Open-Meteo had returned it, and so the moment the
+            # allowance resets Open-Meteo is used again.
+            if kind == "forecast":
+                metno_key = f"detail-metno:{key}"
+                fb = _heatwave_disk_get(metno_key, disk_ttl)
+                if fb is None:
+                    fb = _metno_daily_forecast(lat, lon)
+                    if fb is not None:
+                        _heatwave_disk_put(metno_key, fb)
+                if fb is not None:
+                    payload = {"type": kind, "lat": lat, "lon": lon, "data": fb,
+                               "source": "met_norway", "fallback": True}
+                    return JsonResponse(payload)
+
             return JsonResponse(
                 {"error": "upstream fetch failed", "type": kind, "detail": err or {}},
                 status=502,
