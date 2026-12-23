@@ -41,12 +41,46 @@ def _doc(key, per_day, field="mean", n=2, extra=None):
 
 
 def _snow_cover(by_elev, elev_mean, modis_to=None):
+    """A snow-cover document whose map is THREE REAL DAYS OLD, not three days before the
+    fixture's frozen TODAY.
+
+    This default is dated from date.today() for the same reason the two staleness tests
+    below already are (see test_a_stale_snow_map_is_not_melted_at_all): _melt reads the
+    map's age with date.today(), so a default dated from TODAY aged by one day for every
+    real day that passed. On 22 December 2026 it crossed MELT_SNOW_MAX_AGE_D = 21, _melt
+    started returning early, and three tests that have nothing to do with staleness began
+    failing - a date-rotted fixture, not a broken rule.
+
+    A test that wants a stale or ageing map still passes modis_to explicitly, so those
+    cases are unaffected.
+    """
     return {"snow_cover": {"elev_bin_m": 500, "by_elev": by_elev, "elev_mean": elev_mean,
                            "by_district": {k: 50.0 for k in by_elev},
-                           "modis_to": modis_to or (TODAY - timedelta(days=3)).isoformat()}}
+                           "modis_to": modis_to or (date.today() - timedelta(days=3)).isoformat()}}
 
 
 META = [{"name": "Alpha"}, {"name": "Beta"}]
+
+
+class TheFixturesDoNotRotWithTheCalendar(SimpleTestCase):
+    """This file mixes a FROZEN date for forecast offsets with the REAL clock for data
+    ages, because situation.py does the same: a forecast day is relative to the run, while
+    a MODIS map's age is absolute. Mixing them is correct and also fragile - on 22 December
+    2026 the default snow map silently aged past MELT_SNOW_MAX_AGE_D and three unrelated
+    melt tests began failing. These two assertions make that failure immediate and legible
+    instead of mysterious."""
+
+    def test_the_default_snow_map_is_fresh_by_the_real_clock(self):
+        got = _snow_cover({"0": [0, 0, 300]}, {"0": 1500})["snow_cover"]["modis_to"]
+        age = (date.today() - date.fromisoformat(got)).days
+        self.assertLess(age, st.MELT_SNOW_FRESH_D,
+                        "the default snow map has aged - date it from date.today(), not TODAY")
+
+    def test_an_explicitly_stale_map_is_still_stale(self):
+        """The fix must not have made every map fresh regardless of what a test asked for."""
+        old = (date.today() - timedelta(days=st.MELT_SNOW_MAX_AGE_D + 1)).isoformat()
+        got = _snow_cover({"0": [0]}, {"0": 1500}, modis_to=old)["snow_cover"]["modis_to"]
+        self.assertEqual(got, old)
 
 
 class SnowBelowTests(SimpleTestCase):
