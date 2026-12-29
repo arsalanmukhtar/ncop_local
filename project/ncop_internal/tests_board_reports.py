@@ -354,19 +354,49 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
 
     def test_only_hazards_whose_level_moves_by_day_get_a_player(self):
         js = self._board()
-        # horizon.capped is the SERVER's list of hazards NCOP forecasts and caps by lead. A
-        # selection of PMD warnings, river swaths or the background lanes has no day to play.
-        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,700}?horizon \|\| \{\}")
-        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,700}?new Set\(hz\.capped \|\| \[\]\)")
-        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,900}?if \(!chosen\.length\) return null;")
+        # A hazard earns a day player by having a reach of at least one day, so a selection of
+        # nothing but standing assessments (drought, food insecurity, seawater intrusion: one
+        # day-0 entry each) or quiet lanes still gets none.
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,2600}?horizon \|\| \{\}")
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,2600}?new Set\(hz\.capped \|\| \[\]\)")
+        self.assertIn("const chosen = reaches.filter(([, r]) => r >= 1).map(([h]) => h);", js)
+        self.assertRegex(js, r"#playable\(\) \{[\s\S]{0,3200}?if \(!chosen\.length\) return null;")
+
+    def test_the_hour_player_is_gated_on_the_published_lanes_not_on_the_lead_cap(self):
+        """Inside a rolling window the question is not "does NCOP cap this hazard by lead" but
+        "does the server publish a 3-hourly series for it". Fog separates the two: it sets its
+        own horizon, so it is NOT in horizon.capped, yet board_hourly publishes a gate lane for
+        it and it is the hazard that moves most within a night. Gating the hour player on
+        `capped` left a fog-only selection with no player at all while #hourLevelAt was already
+        stepping it correctly."""
+        js = self._board()
+        self.assertIn("const fine = this.#hourSplit().fine;", js)
+        self.assertRegex(js, r"const chosen = \[\.\.\.new Set\(\[\.\.\.fine, \.\.\.\[\.\.\.ui\.hazards\]"
+                             r"\.filter\(\(h\) => capped\.has\(h\)\)\]\)\];")
+        # #hourSplit reads the lanes the server actually published, which is what makes this
+        # self-maintaining: a lane added to board_hourly.LANES gets a player with no edit here.
+        self.assertRegex(js, r"#hourSplit\(\) \{[\s\S]{0,260}?this\.#hourly\?\.lanes \|\| \{\}")
 
     def test_it_never_offers_a_day_past_what_the_hazards_may_speak_on(self):
         """Playing a snow selection out to day 14 would animate eight blank maps: snow may set
         a level to day 6. The reach is the furthest the SELECTED hazards reach, inside the
-        window the operator chose - whichever is nearer."""
+        window the operator chose - whichever is nearer.
+
+        For a hazard whose SOURCE sets its own horizon the published cap cannot answer this:
+        hazard_horizon() returns HORIZON_DAYS-1 for every one of them, which means only "NCOP
+        does not cap this". Fog is published as 14 and hazard_fog computes five days, so the
+        cap would have offered a fifteen-day player and animated eleven empty maps. Those are
+        measured off the document instead - which is the one place that knows."""
         js = self._board()
-        self.assertRegex(js, r"const reach = Math\.min\(ui\.win, Math\.max\(\.\.\.chosen\.map\(\(h\) => per\[h\] \?\? def\)\)\);")
+        self.assertRegex(js, r"if \(capped\.has\(h\)\) return Math\.min\(this\.#ui\.win, per\[h\] \?\? def\);")
+        self.assertRegex(js, r"return Math\.min\(this\.#ui\.win, this\.#lastDay\(h\)\);")
+        self.assertRegex(js, r"const reach = Math\.max\(\.\.\.reaches\.map\(\(\[, r\]\) => r\)\);")
         self.assertRegex(js, r"return reach >= 1 \? \{ reach, chosen \} : null;")
+        # The measurement itself: the furthest day an entry actually exists on, under the same
+        # province and PMD-type filters the strip below the slider is drawn with, cached per
+        # document so a running player does not walk 163 districts a frame.
+        self.assertRegex(js, r"#lastDay\(h\) \{[\s\S]{0,1800}?if \(k > \(m\.get\(e\.h\) \?\? -1\)\) m\.set\(e\.h, k\);")
+        self.assertRegex(js, r"#lastDay\(h\) \{[\s\S]{0,1900}?this\.#lastDayCache = \{ doc: this\.#doc, key, m \};")
 
     def test_the_player_stops_itself_when_it_stops_applying(self):
         """Untick the last day-varying hazard, turn the map off, narrow the window to today, or
@@ -418,6 +448,133 @@ class ThePlayerThatWalksTheMapThroughTheDays(SimpleTestCase):
         # The rest of the control is theme tokens, like every other control row.
         self.assertIn(".decision-board .db-play {", css)
         self.assertIn("var(--ndma-blue)", css[css.index(".decision-board .db-play {"):])
+
+
+class AKnockOnEffectSaysWhereItIsAndStaysInsideTheRegion(SimpleTestCase):
+    """An alert sheet is ONE hazard over ONE region, and its Impact section quotes the measured
+    knock-on effects the board attached - a road likely to be blocked, likely to have low
+    visibility, with water over it.
+
+    Those arrived with no district on them. A record spans the whole country, so a sheet filtered
+    to Punjab was free to print "N-35: 64 km passable only with chains or 4x4" about Mansehra, in
+    a province the sheet does not speak for, with nothing on the line to say so. The worked
+    example (`eg`) had exactly this defect and had it fixed; this is the same fix for the
+    effects, and it also puts the district ON the sentence, because "219 km of road likely to have
+    low visibility" with no place on it is not a usable statement."""
+
+    def _src(self):
+        return io.open(_JS, encoding="utf-8").read()
+
+    def test_an_effect_outside_the_region_is_dropped(self):
+        js = self._src()
+        self.assertIn('.filter((t) => !(t.where || []).length || (t.where || []).some((n) => out.d.has(n)))', js)
+
+    def test_an_effect_that_stays_is_prefixed_with_its_district(self):
+        js = self._src()
+        self.assertRegex(js, r"const here = \(t\.where \|\| \[\]\)\.filter\(\(n\) => out\.d\.has\(n\)\);")
+        self.assertRegex(js, r"return here\.length \? \{ \.\.\.t, what: `\$\{listed\(here\)\} \\u2014 \$\{t\.what\}` \} : t;")
+
+    def test_an_effect_with_no_district_is_kept_rather_than_lost(self):
+        """An older board document, or a national signal, carries no `where`. Dropping it would
+        lose a true statement over a missing field."""
+        js = self._src()
+        i = js.index("out.sit = out.sit")
+        self.assertIn("!(t.where || []).length ||", js[i:i + 400])
+
+    def test_the_effects_read_worst_first(self):
+        """The sheet puts impact before guidance and the worst first everywhere else (Sutton 2026,
+        WMO-No. 1150); effects collected across several days arrived in day order."""
+        js = self._src()
+        self.assertRegex(js, r"\.sort\(\(a, b\) => \(\(b\.lvl \|\| 0\) - \(a\.lvl \|\| 0\)\) \|\| \(\(b\.mag \|\| 0\) - \(a\.mag \|\| 0\)\)\);")
+
+
+class ZoomCurvesSitAtTheTopOfTheirPaintProperty(SimpleTestCase):
+    """Mapbox GL accepts `["zoom"]` ONLY as the input of a top-level "step" or "interpolate".
+
+    Nest a zoom curve inside anything else - a `case` picking between two width curves, say -
+    and the style spec rejects the property, Mapbox DROPS it whole, and the layer silently
+    falls back to the spec default. That is how this was found: every rated susceptibility road
+    was drawing at the 1 px default while the console carried one line,
+
+        layers.decision-board-sus-road.paint.line-width: "zoom" expression may only be used as
+        input to a top-level "step" or "interpolate" expression, or in the properties of
+        atmosphere.
+
+    The fix is to turn the expression inside out - interpolate at the top, the per-feature
+    `case` inside each stop output - which evaluates identically and is what the hover outline
+    a few layers up was already doing. This walks the whole module so the next zoom curve
+    cannot be written the wrong way round: a reviewer reading `["case", ..., ["interpolate",
+    ["linear"], ["zoom"], ...]]` has no reason to suspect it, since it is valid JavaScript,
+    valid JSON, and wrong only by a rule that lives in the renderer."""
+
+    FILES = ("decision-board.js", "road-layers.js")
+
+    @staticmethod
+    def _strip_comments(js):
+        """Comments out, so the rule written DOWN beside the fix is not read as a violation of
+        it. `//` is only taken as a comment when it is not part of a URL, so a line carrying a
+        tile template keeps its brackets and stays in the scan."""
+        js = re.sub(r"/\*.*?\*/", lambda m: " " * (m.end() - m.start()), js, flags=re.S)
+        return re.sub(r"(?<![:/])//[^\n]*", lambda m: " " * (m.end() - m.start()), js)
+
+    def _modules(self):
+        base = os.path.dirname(_JS)
+        for name in self.FILES:
+            path = os.path.join(base, name)
+            if os.path.exists(path):
+                # Offsets are preserved (comments become spaces), so a failure still points at
+                # the real place in the file.
+                yield name, self._strip_comments(io.open(path, encoding="utf-8").read())
+
+    @staticmethod
+    def _open_bracket_before(js, pos):
+        """Index of the innermost `[` still open at `pos`, or -1."""
+        depth, i = 0, pos - 1
+        while i >= 0:
+            if js[i] == "]":
+                depth += 1
+            elif js[i] == "[":
+                if depth == 0:
+                    return i
+                depth -= 1
+            i -= 1
+        return -1
+
+    def test_every_zoom_curve_is_the_whole_property_and_not_a_branch_of_one(self):
+        seen = 0
+        for name, js in self._modules():
+            for m in re.finditer(r'\["zoom"\]', js):
+                seen += 1
+                i = self._open_bracket_before(js, m.start())
+                self.assertGreaterEqual(i, 0, f"{name}: unbalanced brackets around a zoom curve")
+                head = js[i:i + 20]
+                self.assertRegex(head, r'^\["(interpolate|step)"',
+                                 f'{name}: ["zoom"] is the input of {head!r}, which Mapbox rejects '
+                                 'unless it is "step" or "interpolate"')
+                # The curve itself must not be a BRANCH of a second expression. A factory that
+                # returns one is fine - road-layers.js builds its widths that way, and the curve
+                # still lands whole on the property at the call site - so what is checked is
+                # whether the curve has an expression array around it, not what precedes it.
+                parent = self._open_bracket_before(js, i)
+                if parent >= 0:
+                    self.assertNotRegex(
+                        js[parent:parent + 16], r'^\["',
+                        f'{name}: the zoom curve at offset {i} is a branch of the expression at '
+                        f'{parent} ({js[parent:parent + 60]!r}). Mapbox drops the WHOLE property '
+                        'when it is, and the layer draws at the spec default. Turn it inside out: '
+                        'the interpolate goes on top and the per-feature case inside its stops.')
+        self.assertGreater(seen, 0, "no zoom curves found: has the scan stopped looking?")
+
+    def test_the_susceptibility_road_keeps_both_widths_it_was_drawn_with(self):
+        """The two curves differ on purpose - a community-named provincial road should not read
+        as loudly as a national highway an operator can call in - and turning the expression
+        inside out must not have flattened them into one."""
+        js = io.open(os.path.join(os.path.dirname(_JS), "decision-board.js"), encoding="utf-8").read()
+        self.assertIn('const byNet = (osm, nat) => ["case", ["==", ["get", "net"], "osm"], osm, nat];', js)
+        self.assertRegex(js, r'"line-width": \["interpolate", \["linear"\], \["zoom"\],\s*'
+                             r'6, byNet\(0\.9, 1\.6\), 10, byNet\(2\.0, 3\.4\), 13, byNet\(3\.2, 5\)\]')
+        # The shape that was rejected must not come back.
+        self.assertNotIn('"line-width": ["case"', js)
 
 
 class TheTourExplainsTheBoardOnTheBoard(SimpleTestCase):
@@ -961,3 +1118,142 @@ class TheProductsCarryNdmasNameAndNotTheSystems(SimpleTestCase):
     def test_the_board_never_claims_ndma_approved_its_ladder(self):
         """The one sentence that must survive every rebrand."""
         self.assertIn("has not been approved by NDMA", self.js)
+
+
+class TheRoadAnnexSitsBehindThePageBreak(SimpleTestCase):
+    """Page one of a DEW sheet is read standing up: one map, short sections, the worst of each
+    kind. Dispatching needs the rest - every stretch, district by district - so it goes behind
+    the break beside the method, where the weekly sheet puts its own long tables."""
+
+    def setUp(self):
+        self.js = io.open(_JS, encoding="utf-8").read()
+        i = self.js.index("function roadAnnex(")
+        self.fn = self.js[i:self.js.index("\n}\n", i)]
+
+    def test_the_annex_is_rendered_inside_the_annex_block(self):
+        i = self.js.index('<div class="annex">')
+        j = self.js.index("${methodNote(doc, [h])}", i)
+        self.assertIn("${roadAnnex(doc, h, days, sc)}", self.js[i:j],
+                      "the road annex must sit inside the annex block, not on page one")
+
+    def test_page_one_is_not_where_the_table_goes(self):
+        head = self.js[self.js.index("function buildAlertHtml"):self.js.index('<div class="annex">')]
+        self.assertNotIn("roadAnnex", head)
+
+    def test_a_hazard_with_no_road_effect_renders_nothing_at_all(self):
+        # An empty table with a caveat under it is worse than silence: it reads as "no roads
+        # affected" when the truth is "this hazard has no road model".
+        self.assertIn('if (!rows.length) return "";', self.fn)
+
+    def test_it_is_a_table_because_word_has_to_read_it(self):
+        self.assertIn("<table class=\"rx\">", self.fn)
+        self.assertIn("<thead>", self.fn)
+        self.assertIn("table.rx { width:100%; border-collapse:collapse;", self.js)
+
+    def test_the_caveat_under_it_is_not_optional(self):
+        low = self.fn.lower()
+        self.assertIn("screening assessment", low)
+        self.assertIn("no live", low)
+        self.assertIn("road-closure feed", low)
+
+    def test_it_says_the_two_networks_are_never_added(self):
+        """The national NHA table and the wider OSM network overlap. A reader who adds 187 km
+        and 2,397 km gets a number that describes no road on the ground."""
+        low = self.fn.lower()
+        self.assertIn("counted separately", low)
+        self.assertIn("never added", low)
+
+    def test_the_sampling_step_is_read_from_the_document(self):
+        # A hard-coded 0.5 would survive a change to ROAD_STEP_KM and quietly start lying.
+        self.assertIn("doc.situation?.step_km", self.fn)
+        self.assertNotIn("every 0.5 km", self.fn)
+
+    def test_the_effect_names_come_from_the_published_labels(self):
+        self.assertIn("doc.situation?.kinds", self.fn)
+
+
+class TheAnnexRowsAreScopedLikeEverythingElseOnTheSheet(SimpleTestCase):
+    def setUp(self):
+        self.js = io.open(_JS, encoding="utf-8").read()
+        i = self.js.index("export function roadDetail(")
+        self.fn = self.js[i:self.js.index("\n}\n", i)]
+
+    def test_a_district_outside_the_region_is_dropped(self):
+        self.assertIn("if (provinces && !provinces.has(d.province)) continue;", self.fn)
+
+    def test_a_dated_effect_outside_the_window_is_dropped(self):
+        self.assertIn("if (s.day != null && !inWindow.has(s.day)) continue;", self.fn)
+
+    def test_a_standing_effect_belongs_to_every_window(self):
+        """A river swath or a susceptibility class carries no day. Dropping it for want of one
+        would empty the annex on a Today sheet, which is the sheet most likely to be read."""
+        self.assertIn("s.day != null", self.fn)
+        self.assertNotIn("if (s.day == null) continue;", self.fn)
+
+    def test_only_this_hazards_effects_are_collected(self):
+        self.assertIn("if (of[s.k] !== h || !road.has(s.k)) continue;", self.fn)
+
+    def test_the_kind_to_hazard_map_is_the_published_one(self):
+        # Not a copy in the frontend: a second copy drifts the first time a kind is added.
+        self.assertIn("doc?.situation?.hazard", self.fn)
+
+    def test_worst_first_then_longest(self):
+        self.assertIn("(b.lvl - a.lvl)", self.fn)
+        self.assertIn("((b.km || 0) - (a.km || 0))", self.fn)
+
+    def test_it_reads_the_payload_the_board_already_sends(self):
+        """No fetch, no second pass over the rasters: every row comes out of doc.districts[].sit,
+        which the board already ships for the Impact line on page one."""
+        self.assertIn("doc?.districts", self.fn)
+        for banned in ("fetch(", "await ", "api/"):
+            self.assertNotIn(banned, self.fn, "the annex must cost no request")
+
+
+class TheBoardPublishesWhatTheSheetNeedsToReadIt(SimpleTestCase):
+    def test_every_road_effect_maps_to_a_hazard(self):
+        from .board_outlook import SIT_HAZARD
+        from . import situation as sit
+        roads = [k for k in sit.ORDER if k.endswith("_road")]
+        self.assertTrue(roads)
+        for k in roads:
+            self.assertIn(k, SIT_HAZARD, f"{k} has no hazard, so no sheet can claim it")
+            self.assertIn(SIT_HAZARD[k], HAZARDS, f"{k} maps to a hazard the board does not have")
+
+    def test_every_mapped_kind_has_a_label_to_print(self):
+        from .board_outlook import SIT_HAZARD
+        from . import situation as sit
+        for k in SIT_HAZARD:
+            self.assertIn(k, sit.KIND_LABEL, f"{k} would print as a bare slug")
+
+
+class TheAnnexListsRoadsAndOnlyRoads(SimpleTestCase):
+    """The hazard map also carries barrage readings, reservoir storage and river outlooks, all of
+    which belong to flood. Printing a barrage level under a heading that says "roads this hazard
+    reaches" would be a plain mistake, so the road kinds are DECLARED rather than guessed from
+    the "_road" suffix by a second copy of the rule in the browser."""
+
+    def test_the_road_kinds_are_declared_in_one_place(self):
+        from . import situation as sit
+        self.assertTrue(sit.ROAD_KINDS)
+        self.assertEqual(sit.ROAD_KINDS, [k for k in sit.ORDER if k.endswith("_road")])
+        for k in sit.ROAD_KINDS:
+            self.assertIn(k, sit.KIND_LABEL)
+
+    def test_the_water_effects_that_are_not_roads_are_not_road_kinds(self):
+        from . import situation as sit
+        for k in ("barrage", "reservoir", "runoff", "snowmelt", "glofas", "floodhub",
+                  "glof_blind"):
+            self.assertIn(k, sit.ORDER, "fixture drift: this kind no longer exists")
+            self.assertNotIn(k, sit.ROAD_KINDS)
+
+    def test_the_board_publishes_them(self):
+        from . import situation as sit
+        self.assertIn("road_kinds", sit.labels())
+
+    def test_the_sheet_filters_on_the_published_list(self):
+        js = io.open(_JS, encoding="utf-8").read()
+        i = js.index("export function roadDetail(")
+        fn = js[i:js.index("\n}\n", i)]
+        self.assertIn("doc?.situation?.road_kinds", fn)
+        self.assertIn("!road.has(s.k)", fn)
+        self.assertNotIn('endsWith("_road")', fn, "the rule lives on the server, not here")

@@ -2407,8 +2407,21 @@ _DOCS = {}
 def _situation(districts, status, flood_doc):
     """Cause -> effect -> where -> when, composed from documents NCOP has already built."""
     from . import situation
+    # Fog is the one road signal with no district report behind it, so its numbers are prepared
+    # here and handed in; situation.build composes and measures nothing. Warm cache only - a fog
+    # run that is not ready costs the build nothing and fills in on the next one.
+    fog_roads, fog_gate = [], None
     try:
-        per, national, summary = situation.build(_DOCS, flood_doc, _lead, dr.raster()["meta"], _name_index())
+        from . import board_susceptibility as bsu
+        from . import hazard_fog as hfog
+        fog_roads = bsu.fog_road_summary(_lead, meta=dr.raster()["meta"])
+        fog_gate = (hfog.RH_GATE, hfog.FSI_HIGH)
+    except Exception:                                    # noqa: BLE001
+        log.warning("decision board: fog road summary unavailable", exc_info=True)
+    try:
+        per, national, summary = situation.build(_DOCS, flood_doc, _lead, dr.raster()["meta"],
+                                                 _name_index(), fog_roads=fog_roads,
+                                                 fog_gate=fog_gate)
     except Exception as e:
         status.append({"id": "situation", "label": "Situation awareness", "state": "unavailable",
                        "as_of": None, "detail": str(e)[:120]})
@@ -2421,7 +2434,14 @@ def _situation(districts, status, flood_doc):
     status.append({"id": "situation", "label": "Situation awareness (knock-on effects)", "state": "ok", "as_of": None,
                    "detail": f"{n} knock-on effects worked out from the forecasts, the road network and the Flood Watch; "
                              "no extra data is fetched for them"})
-    return {"national": national, "summary": summary, **situation.labels()}
+    # Which hazard each effect belongs under, published rather than copied: the alert sheet lists
+    # the road effects for the ONE hazard it is about, and a second copy of this map in the
+    # browser would be free to drift from board_outlook's.
+    from . import board_outlook as _bo
+    return {"national": national, "summary": summary, "hazard": dict(_bo.SIT_HAZARD),
+            # The sampling step the kilometres are measured at, so a sheet quoting them can say so
+            # rather than carrying a hard-coded 0.5 that would survive a change to the sampler.
+            "step_km": dr.ROAD_STEP_KM, **situation.labels()}
 
 
 def build():
@@ -2651,7 +2671,10 @@ class DecisionBoardView(View):
 
 
 class DecisionBoardMeteogramView(View):
-    """GET /api/decision-board/meteogram/?district=<name> - every centre's week for one district.
+    """GET /api/decision-board/meteogram/?district=<name> - a meteogram for one district: six
+    forecasting centres' own daily forecasts for the days ahead, side by side (ECMWF, GFS, ICON,
+    GEM, UKMO, JMA). Use when asked how the models compare for a district, whether the centres
+    agree or disagree, or what one named centre forecasts there.
 
     Kept OUT of the board document for the same reason as the tehsil profiles, only more so.
     Six centres x six variables x fifteen days for all 163 districts would be megabytes on a
@@ -2745,19 +2768,26 @@ class DecisionBoardHourlyView(View):
     and cached for the run, and the daily board is untouched whether or not anyone asks.
 
     ?force=1 rebuilds rather than serving the cache.
+    ?values=1 adds each lane's per-district numbers. They are LEFT OFF by default: measured
+    29 Dec 2026 they were 66.7% of the payload and no consumer in frontend/ reads them. See
+    board_hourly.without_values.
     """
 
     def get(self, request):
         from . import board_hourly as bh
 
+        want_values = request.GET.get("values") in ("1", "true", "yes")
         try:
             body = bh.build(force=request.GET.get("force") in ("1", "true", "yes"))
         except Exception as e:                       # noqa: BLE001 - any failure is "not available"
             log.warning("hourly series unavailable", exc_info=True)
             return JsonResponse({"detail": f"{type(e).__name__}: {str(e)[:160]}"}, status=503)
+        if not want_values:
+            body = bh.without_values(body)
         r = JsonResponse(body, json_dumps_params={"ensure_ascii": False, "separators": (",", ":")})
-        # keyed to the run, so a new run is picked up without anyone clearing anything
-        r["ETag"] = f'"hrly-{body.get("run", "")}-{body.get("step_h")}"'
+        # keyed to the run, so a new run is picked up without anyone clearing anything - and to
+        # whether the values are on it, so the two shapes can never share a cache entry
+        r["ETag"] = f'"hrly-{body.get("run", "")}-{body.get("step_h")}-{int(want_values)}"'
         r["Cache-Control"] = "private, max-age=900"
         return r
 

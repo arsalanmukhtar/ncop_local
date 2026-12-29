@@ -33,8 +33,11 @@ class Command(BaseCommand):
                                             f"pakistan-{int(time.time())}.osm.pbf")
             self.stdout.write(f"downloading {osm_roads.PBF_URL} -> {pbf}")
             t0 = time.time()
-            size = osm_roads.download(pbf)
-            self.stdout.write(f"  {size / 1e6:.0f} MB in {time.time() - t0:.0f} s")
+            # osm_roads.download() returns the PATH it wrote, not a byte count - this divided a
+            # str by 1e6 and died AFTER pulling 160 MB, so the download path of this command had
+            # never actually completed. The extract itself was fine; only the progress line was.
+            osm_roads.download(pbf)
+            self.stdout.write(f"  {os.path.getsize(pbf) / 1e6:.0f} MB in {time.time() - t0:.0f} s")
         try:
             if o["dry_run"]:
                 m = orp.measure(pbf)

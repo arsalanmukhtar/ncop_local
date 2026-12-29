@@ -88,9 +88,25 @@ CLASSES = ("trunk", "primary", "secondary", "tertiary")
 #                                 Engine terrain job and about 24 MB in memory, for ZERO extra
 #                                 district coverage. It adds density inside districts that are
 #                                 already covered, not reach.
-# The gap this feature exists to close is fully closed by the three. Tertiary stays available
-# (add it to KEEP and rebuild) but is off, and that trade is recorded here rather than assumed.
-KEEP = ("trunk", "primary", "secondary")
+# The gap this feature exists to close was fully closed by the three, which is why tertiary was
+# off until 29 December 2026.
+#
+# WHY IT IS ON NOW. The question changed. Reach was the original question and tertiary answered
+# none of it; DEPTH is the question the Decision Board now asks of this network, and tertiary is
+# most of the answer. Three things made the old trade stop holding:
+#   - the board rates four hazards against roads, and the newest of them - low visibility in fog -
+#     is a PUNJAB PLAIN hazard. The fog belt is flat, densely roaded farmland where the through
+#     routes are a small share of what people drive: on the 28 Dec run the whole rated network
+#     carried 2,397 km of high-chance fog, and the national table carried 187 km of it;
+#   - the alert sheets now name the roads a hazard lands on, so the depth of the network is read
+#     directly by an operator rather than only summed into a kilometre figure;
+#   - the points still fit under MAX_POINTS, the terrain job is one-off and cached against the
+#     point set, and the memory cost is about 24 MB in a process that already holds the forecast
+#     rasters.
+# What it buys, measured on the 29 Dec extract: 161,159 km against 67,021 km - 2.4 times the road -
+# and the named tertiary routes that a district road closure is actually about. What it costs is
+# recorded in the same table and has not changed. Links come with their parent class.
+KEEP = ("trunk", "primary", "secondary", "tertiary")
 LINKS = {f"{c}_link": c for c in KEEP}
 CLASS_CODE = {c: i for i, c in enumerate(CLASSES)}
 CLASS_LABEL = {
@@ -101,7 +117,15 @@ CLASS_LABEL = {
 }
 # A sanity ceiling. If an extract ever yields more than this, something is wrong with the filter
 # and the build refuses rather than starting a huge Earth Engine job on bad input.
-MAX_POINTS = 400_000
+#
+# 400,000 was chosen when the build was 155,163 points. With tertiary on it is 361,953 - measured
+# 29 December 2026, and MORE than the 322,318 a kilometres-divided-by-step estimate predicts,
+# because each way is sampled along its own length and keeps a point at both ends. That left
+# under 10% of headroom, so a newer Geofabrik extract with a few thousand more tertiary roads
+# would have been refused outright rather than built. Raised to 500,000, which still sits far
+# below the thing this guard exists to refuse: dropping the class filter altogether yields
+# 626,872 km on over 2.3 million points.
+MAX_POINTS = 500_000
 
 # GDAL's OSM driver exposes only osm_id, name, highway, waterway, aerialway, barrier, man_made,
 # z_order and other_tags on the `lines` layer. `ref` - the N-35 an operator actually says out loud

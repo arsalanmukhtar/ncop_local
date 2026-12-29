@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import threading
+from unittest import mock
 
 import numpy as np
 from django.test import SimpleTestCase
@@ -824,8 +825,9 @@ class TheOverlayIsDrawnWhereTheGroundIs(SimpleTestCase):
 
 
 class EveryHazardKnowsItsOwnSource(SimpleTestCase):
-    def test_the_five_lanes_are_the_five_the_board_asks_for(self):
-        self.assertEqual(set(bs.HAZARDS), {"snow", "avalanche", "landslide", "fog", "flood"})
+    def test_the_lanes_are_the_ones_the_board_asks_for(self):
+        self.assertEqual(set(bs.HAZARDS),
+                         {"snow", "avalanche", "landslide", "fog", "flood", "rain", "cold"})
 
     def test_landslide_reads_the_rain_report_not_the_snow_one(self):
         self.assertEqual(bs.LANES["landslide"]["key"], "ecmwf_total_precip")
@@ -873,7 +875,7 @@ class EveryHazardKnowsItsOwnSource(SimpleTestCase):
         seen = set()
         for h in bs.HAZARDS:
             m, l = bs._method(h), bs._limits(h)
-                # Every lane must refuse to assert an observed state. They say it in their own
+            # Every lane must refuse to assert an observed state. They say it in their own
             # words, because a fog overlay is not a slide screen.
             self.assertTrue(any(w in l.lower() for w in
                                 ("screening", "not a visibility measurement",
@@ -886,8 +888,9 @@ class EveryHazardKnowsItsOwnSource(SimpleTestCase):
                 # The river lane says what it does NOT read, in the same slot.
                 self.assertIn("None.", m["forecast"])
             seen.add(l)
-        self.assertEqual(len(seen), 4,
-                         "snow/slides share one; rain, fog and the rivers have their own")
+        self.assertEqual(len(seen), 6,
+                         "snow and slides share one; landslide, fog, rivers, water and ice "
+                         "each have their own")
         self.assertIn("Dahal", bs.LANDSLIDE_METHOD["dynamic"])
         self.assertIn("94%", bs.FOG_METHOD["dynamic"])
         self.assertIn("None.", bs.FOG_METHOD["static"])
@@ -1351,3 +1354,301 @@ class TheRiverLaneRefusesRatherThanGuesses(SimpleTestCase):
         self.assertIn("Rentschler", text)
         for c in bs.RIVER_CITES:
             self.assertGreater(len(c), 60, c)
+
+
+class FogOnEveryRoadAtOnce(SimpleTestCase):
+    """fog_road_summary(): the same slice as the card, for the whole country, cheap enough to run
+    inside the board build so the outlook and the alert sheets can name the roads fog lands on.
+
+    The two properties that matter are that it NEVER builds the fog run - it is called from inside
+    the board build, which must not wait on a 10 s Earth Engine job - and that it reads BOTH
+    networks, because 46 districts carry no national road point and the winter fog belt is where
+    the national table is thinnest."""
+
+    class FakeFog:
+        """hazard_fog with one run of our own, and `get` that records how it was called."""
+
+        def __init__(self, dates=None, warm=True, packed=None):
+            self.dates = dates or {}
+            self.warm, self.packed, self.waited = warm, packed or {}, []
+
+        def __enter__(self):
+            from . import hazard_fog as hfog
+            self.mod = hfog
+            self.saved = (hfog._S.get("doc"), hfog.get, hfog.unpack_px)
+            hfog._S["doc"] = {"x": 1} if self.warm else None
+
+            def get(wait=False):
+                self.waited.append(wait)
+                return "ok", {"run": "2026-12-28T12:00:00Z", "dates": self.dates,
+                              "_level_px": self.packed}
+
+            hfog.get = get
+            hfog.unpack_px = lambda packed, n: packed
+            bs._FOG_ROADS_CACHE.clear()
+            bs._FOG_PIX.clear()
+            return self
+
+        def __exit__(self, *a):
+            doc_, get_, unpack_ = self.saved
+            self.mod._S["doc"], self.mod.get, self.mod.unpack_px = doc_, get_, unpack_
+            bs._FOG_ROADS_CACHE.clear()
+            bs._FOG_PIX.clear()
+
+    def _grid(self, levels):
+        """A per-pixel level array covering the 12 fixture road points' own pixels."""
+        return np.array(levels, np.int16)
+
+    def _fake_dr(self, npix=12):
+        """district_reports with the fixture network, every road point on its own pixel."""
+        saved = (dr.road_points, dr.raster, dr.pixel_of, bs._local_points)
+        meta = [{"name": f"D{i}"} for i in range(12)]
+        meta[7]["name"] = "Swat"
+        meta[9]["name"] = "Diamir"
+        dr.road_points = lambda: points()
+        dr.raster = lambda: {"meta": meta, "lon": np.zeros(npix, np.float32)}
+        dr.pixel_of = lambda lon, lat: np.arange(len(lon)) % npix
+        # The LOCAL network is stubbed away here so these exercise the national read on a fixture
+        # small enough to count by hand. That it is read at all is asserted separately, because it
+        # is the half that answers in the fog belt.
+        bs._local_points = lambda: None
+        return saved, meta
+
+    def _restore(self, saved):
+        dr.road_points, dr.raster, dr.pixel_of, bs._local_points = saved
+
+    def test_it_never_builds_and_never_warms_the_fog_run(self):
+        """A cold cache costs the board nothing: it gets no fog road rows this time and the fog
+        lane's own warm-up fills them in on the next build. Blocking here would add ten seconds
+        to every cold board."""
+        saved, _ = self._fake_dr()
+        try:
+            with self.FakeFog(warm=False) as f, mock.patch.object(threading, "Thread") as T:
+                self.assertEqual(bs.fog_road_summary(lambda iso: 0), [])
+                T.assert_not_called()
+                self.assertEqual(f.waited, [], "it asked hazard_fog for a run")
+        finally:
+            self._restore(saved)
+
+    def test_it_only_ever_asks_without_waiting(self):
+        saved, _ = self._fake_dr()
+        try:
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": self._grid([0] * 12)}) as f:
+                bs.fog_road_summary(lambda iso: 0)
+                self.assertEqual(f.waited, [False])
+        finally:
+            self._restore(saved)
+
+    def test_it_counts_the_kilometres_of_each_class_and_names_the_roads(self):
+        saved, _ = self._fake_dr()
+        try:
+            # Points 0-3 are road 0 in Swat, 4-7 road 1 in Swat, 8-11 road 1 in Diamir (fixture).
+            grid = self._grid([2, 2, 2, 0, 1, 1, 0, 0, 2, 2, 2, 2])
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": grid}):
+                rows = bs.fog_road_summary(lambda iso: 0)
+            by = {(r["district"], r["cls"]): r for r in rows}
+            self.assertEqual(by[("Swat", 2)]["national_km"], 1.5)          # 3 points x 0.5 km
+            self.assertEqual(by[("Swat", 1)]["national_km"], 1.0)
+            self.assertEqual(by[("Diamir", 2)]["national_km"], 2.0)
+            self.assertIn("Chakdara-Chitral (highway)", by[("Swat", 2)]["national_roads"])
+            self.assertIn("Peshawar-Islamabad (motorway)", by[("Diamir", 2)]["national_roads"])
+        finally:
+            self._restore(saved)
+
+    def test_no_figure_is_not_a_class_and_never_reads_as_no_fog(self):
+        """-1 is "the ground is above 850 hPa and the index cannot be computed". A mountain road
+        on one of those pixels must not be counted into any class - which is also why it is not
+        counted as clear."""
+        saved, _ = self._fake_dr()
+        try:
+            grid = self._grid([-1] * 12)
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": grid}):
+                self.assertEqual(bs.fog_road_summary(lambda iso: 0), [])
+        finally:
+            self._restore(saved)
+
+    def test_a_road_point_off_the_grid_takes_no_level_at_all(self):
+        """pixel_of returns -1 outside the grid, and -1 indexes the LAST element of a numpy
+        array. Without the trailing zero slot in the lookup table such a point would quietly
+        take the level of whatever pixel happens to sit at the end of the country."""
+        saved, _ = self._fake_dr()
+        try:
+            dr.pixel_of = lambda lon, lat: np.full(len(lon), -1, np.int64)
+            grid = self._grid([2] * 12)
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": grid}):
+                self.assertEqual(bs.fog_road_summary(lambda iso: 0), [])
+        finally:
+            self._restore(saved)
+
+    def test_a_day_the_board_is_not_showing_is_skipped(self):
+        saved, _ = self._fake_dr()
+        try:
+            grid = self._grid([2] * 12)
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": grid}):
+                self.assertEqual(bs.fog_road_summary(lambda iso: -1), [], "a past day was counted")
+                bs._FOG_ROADS_CACHE.clear()
+                self.assertEqual(bs.fog_road_summary(lambda iso: None), [], "an unreadable date was counted")
+        finally:
+            self._restore(saved)
+
+    def test_the_run_is_computed_once_and_then_handed_back(self):
+        saved, _ = self._fake_dr()
+        try:
+            grid = self._grid([2] * 12)
+            with self.FakeFog(dates={"2026-12-29": {}}, packed={"2026-12-29": grid}):
+                a = bs.fog_road_summary(lambda iso: 0)
+                b = bs.fog_road_summary(lambda iso: 0)
+            self.assertIs(a, b, "the pass ran twice for one run")
+        finally:
+            self._restore(saved)
+
+    def test_a_road_with_no_real_name_still_counts_but_is_never_named(self):
+        """2,637 of the 5,999 local ways are grouped by cell and carry a class label as their
+        name ("Secondary road"). Their kilometres are real; the name is not a route."""
+        self.assertIsNone(bs._road_label({"name": "Secondary road", "kind": "secondary", "named": "cell"}))
+        self.assertEqual(bs._road_label({"name": "Narowal Road", "kind": "primary", "named": "name"}),
+                         "Narowal Road (primary)")
+        self.assertEqual(bs._road_label({"name": "Islamabad Expressway", "kind": "trunk", "named": "ref"}),
+                         "Islamabad Expressway (trunk)")
+        # A road named by its OSM `ref` is a real route and is named; and the class is left off
+        # when the name already carries it, the same rule _road_name uses for the national table,
+        # so the Grand Trunk Road is not written "Grand Trunk Road (trunk)".
+        self.assertEqual(bs._road_label({"name": "Grand Trunk Road", "kind": "trunk", "named": "ref"}),
+                         "Grand Trunk Road")
+        self.assertIsNone(bs._road_label(None))
+        self.assertIsNone(bs._road_label({"name": "", "kind": "primary", "named": "name"}))
+
+    def test_it_reads_both_networks(self):
+        """46 of 163 districts carry no national road point, and Narowal, Sialkot, Mandi Bahauddin
+        and Bhimber - the heart of the winter fog belt - are among them. Measured on the 28 Dec
+        12Z run the national table carried NOTHING on days 3 and 4 while the local network carried
+        333 km and 953 km, so dropping the local read would silence the statement on exactly the
+        days the fog is forecast."""
+        src = io.open(bs.__file__, encoding="utf-8").read()
+        body = src[src.index("def fog_road_summary"):]
+        self.assertIn('nets.append(("national", P))', body)
+        self.assertIn('nets.append(("local", Q))', body)
+        self.assertIn("_local_points()", body)
+
+
+class TwoHazardsThatWereModelledButNeverDrawn(SimpleTestCase):
+    """Rain and cold already rated every road point; neither had a card to draw it on.
+
+    These two lanes add no model and no fetch - they point at report layers that are already
+    built for every district, which is why they cost 11-20 ms rather than a forecast read.
+    The test that matters here is that they are READ-ONLY views of the report's own classes.
+    """
+
+    def test_water_and_ice_are_lanes_now(self):
+        self.assertIn("rain", bs.LANES)
+        self.assertIn("cold", bs.LANES)
+
+    def test_each_points_at_a_layer_the_district_report_already_carries(self):
+        for hz in ("rain", "cold"):
+            key = bs.LANES[hz]["key"]
+            self.assertIn(key, dr.ROAD_SPECS, f"{hz} names a layer the report does not build")
+
+    def test_neither_invents_a_threshold_of_its_own(self):
+        # The bounds live in ROAD_SPECS. A lane that carried its own numbers could drift from
+        # the map, which is the whole reason this module holds no model.
+        for hz in ("rain", "cold"):
+            lane = bs.LANES[hz]
+            self.assertEqual(lane["lines"], "class")
+            self.assertNotIn("bounds", lane)
+            self.assertNotIn("labels", lane)
+
+    def test_water_is_rated_on_the_rain_that_falls_and_ice_on_the_form_it_falls_in(self):
+        self.assertEqual(bs.LANES["rain"]["key"], "ecmwf_total_precip")
+        self.assertEqual(bs.LANES["cold"]["key"], "ecmwf_precip_type")
+
+    def test_neither_claims_a_zone(self):
+        # Zones are the snow-slide release-ground overlay. Water and ice have no such ground.
+        self.assertIsNone(bs.LANES["rain"]["zone"])
+        self.assertIsNone(bs.LANES["cold"]["zone"])
+
+    def test_the_titles_say_what_happens_to_the_road_not_what_the_weather_is(self):
+        self.assertEqual(bs.LANES["rain"]["title"], "Water over roads")
+        self.assertEqual(bs.LANES["cold"]["title"], "Ice on roads")
+
+
+class EachLaneIsCaveatedInItsOwnTerms(SimpleTestCase):
+    """The generic LIMITS text is written about snow. Printing it under a rain card is a lie."""
+
+    def test_water_and_ice_do_not_fall_back_to_the_snow_text(self):
+        self.assertIsNot(bs._limits("rain"), bs.LIMITS)
+        self.assertIsNot(bs._limits("cold"), bs.LIMITS)
+
+    def test_no_lanes_caveat_mentions_a_hazard_it_is_not_about(self):
+        wrong = {"rain": ("snow-slide", "avalanche", "release ground"),
+                 "cold": ("snow-slide", "avalanche", "release ground"),
+                 "fog": ("snow-slide", "avalanche", "release ground")}
+        for hz, banned in wrong.items():
+            text = bs._limits(hz).lower()
+            for word in banned:
+                self.assertNotIn(word, text, f"{hz} caveat talks about {word}")
+
+    def test_every_road_caveat_still_refuses_to_claim_a_closure(self):
+        # Each says it in its own words - fog leads with "not a visibility measurement" because
+        # the thing it is most often mistaken for is a reading, not a closure report.
+        for hz in ("snow", "avalanche", "landslide", "fog", "rain", "cold"):
+            text = bs._limits(hz).lower()
+            self.assertTrue("road-closure feed" in text or "not a closure" in text,
+                            f"{hz} forgets to say it is not a closure")
+            self.assertTrue("not an observation" in text or "not a visibility measurement" in text,
+                            f"{hz} does not say it is a screening rather than a reading")
+
+    def test_the_ice_caveat_admits_the_thing_it_cannot_know(self):
+        # A glaze needs the PAVEMENT below freezing. NCOP models air. Saying so is the point.
+        text = bs._limits("cold").lower()
+        self.assertIn("road surface", text)
+        self.assertIn("air temperature", text)
+
+    def test_the_water_caveat_admits_it_has_no_drainage_model(self):
+        text = bs._limits("rain").lower()
+        self.assertTrue(any(w in text for w in ("culvert", "drainage")),
+                        "the water caveat does not say ponding depends on drainage")
+
+
+class TheCardDescribesTheNetworkOnTHISBoxsDisk(SimpleTestCase):
+    """Production gets its CODE from git and its road network from a separate copy, because
+    project/media/gefs is gitignored. The two can therefore be out of step for as long as it
+    takes someone to copy a file - so the sentence about the network has to be generated from
+    the file that is actually loaded, never from a constant typed beside the code.
+
+    This was wrong in the other direction until 29 December 2026: the text named tertiary while
+    the sampled set excluded it."""
+
+    def _say(self, info):
+        with mock.patch.object(bs, "_local_info", lambda: info):
+            return bs._method("snow")["network"]
+
+    def test_it_names_the_classes_the_stored_file_holds(self):
+        say = self._say({"ready": True, "classes": ["trunk", "primary", "secondary"],
+                         "total_km": 67020.6, "roads": 5999, "points": 155163, "step_km": 0.5})
+        self.assertIn("trunk, primary and secondary network", say)
+        self.assertNotIn("tertiary network", say)
+        self.assertIn("67,021 km", say)
+        self.assertIn("155,163 points", say)
+
+    def test_the_same_code_says_tertiary_once_the_file_has_it(self):
+        say = self._say({"ready": True, "classes": ["trunk", "primary", "secondary", "tertiary"],
+                         "total_km": 161159.0, "roads": 13521, "points": 361953, "step_km": 0.5})
+        self.assertIn("trunk, primary, secondary and tertiary network", say)
+        self.assertIn("161,159 km", say)
+        self.assertIn("361,953 points", say)
+
+    def test_a_network_that_is_not_there_is_not_described_at_all(self):
+        say = self._say({"ready": False})
+        self.assertNotIn("Beyond the national table", say)
+
+    def test_a_file_with_no_class_list_does_not_print_an_empty_phrase(self):
+        # An older meta, or one written by a future version that renamed the field.
+        say = self._say({"ready": True, "classes": None, "total_km": 1.0, "roads": 1,
+                         "points": 2, "step_km": 0.5})
+        self.assertIn("through-traffic network", say)
+        self.assertNotIn("'s  network", say)
+
+    def test_the_list_reads_like_an_operator_wrote_it(self):
+        self.assertEqual(bs._listed(["trunk"]), "trunk")
+        self.assertEqual(bs._listed(["trunk", "primary"]), "trunk and primary")
+        self.assertEqual(bs._listed(["a", "b", "c"]), "a, b and c")

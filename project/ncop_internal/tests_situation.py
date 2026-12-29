@@ -306,3 +306,103 @@ class MethodCatalogueTests(SimpleTestCase):
     def test_every_hazard_on_the_ladder_explains_how_it_maps(self):
         for key in db.HAZARDS:
             self.assertIn(key, db.MAPPINGS, f"{key} has no entry in MAPPINGS")
+
+
+class FogOnTheRoads(SimpleTestCase):
+    """The fog lane's road statement - the one road signal with no district report behind it.
+
+    Snow, snow slides, landslides and ice all ride on ROAD_SPECS + road_impacts(), which the ECMWF
+    reports build. Fog has no report, so board_susceptibility.fog_road_summary() prepares the
+    kilometres and this module only writes the sentence. What these guard is the WORDING, because
+    NCOP has no road-closure feed and the whole lane is a forecast of conditions that favour fog:
+    a road likely to have low visibility is not a closed road, and the sheet must never say it is.
+    """
+
+    def _row(self, **kw):
+        row = {"i": 1, "district": "Narowal", "day": 3, "cls": 2, "date": "2027-01-01",
+               "national_km": 0.0, "national_roads": [], "local_km": 0.0, "local_roads": []}
+        row.update(kw)
+        return row
+
+    def test_it_never_says_a_road_is_closed_or_blocked(self):
+        rows = [self._row(cls=c, local_km=km, national_km=nk,
+                          local_roads=["Narowal - Zafarwal Road (primary)"],
+                          national_roads=["Karachi-Lahore-Peshawar-Torkham (highway)"] if nk else [])
+                for c in (1, 2) for km, nk in ((219.0, 0.0), (219.0, 43.0), (0.0, 43.0))]
+        sigs = st._fog_roads(rows, 94.0, 31.0)
+        self.assertTrue(sigs)
+        for s in sigs:
+            txt = f"{s['what']} {s['why']}".lower()
+            for banned in ("closed", "closure", "blocked", "impassable", "shut"):
+                self.assertNotIn(banned, txt, f"{banned!r} asserted about a road: {s['what']}")
+            self.assertIn("low visibility", s["what"].lower())
+
+    def test_the_two_classes_keep_the_boards_own_two_words(self):
+        high = st._fog_roads([self._row(cls=2, local_km=219.0)], 94.0, 31.0)[0]
+        mod = st._fog_roads([self._row(cls=1, local_km=219.0)], 94.0, 31.0)[0]
+        self.assertIn("likely", high["what"])
+        self.assertIn("possible", mod["what"])
+        # And they are filed where the board's own fog lane puts them: the high-chance class is an
+        # Advisory, the weaker evidence only a Watch. board_outlook quotes nothing under 2, which
+        # is why a moderate row is written but almost never read - deliberately.
+        self.assertEqual(high["lvl"], 2)
+        self.assertEqual(mod["lvl"], 1)
+
+    def test_a_figure_too_small_to_locate_is_counted_but_not_written(self):
+        """The index is computed on a 25 km cell, so "2 km of road" cannot be placed any better
+        than "somewhere in this district" - which the sentence already says by naming it."""
+        self.assertEqual(st._fog_roads([self._row(local_km=2.0)], 94.0, 31.0), [])
+        self.assertEqual(st._fog_roads([self._row(local_km=st.FOG_ROAD_SAY_KM - 0.1)], 94.0, 31.0), [])
+        self.assertTrue(st._fog_roads([self._row(local_km=st.FOG_ROAD_SAY_KM)], 94.0, 31.0))
+
+    def test_the_two_networks_are_never_added_together(self):
+        """OpenStreetMap's trunk/primary/secondary set COVERS the national corridors - the N-5 is
+        in it as "Grand Trunk Road" - so the counts overlap. The named national stretch leads
+        because it has an official code and an operator who can be called; the wider figure
+        follows as its own count, and the reason says so."""
+        s = st._fog_roads([self._row(national_km=43.0, local_km=680.0,
+                                     national_roads=["Karachi-Lahore-Peshawar-Torkham (highway)"],
+                                     local_roads=["Grand Trunk Road"])], 94.0, 31.0)[0]
+        self.assertIn("Karachi-Lahore-Peshawar-Torkham (highway): 43 km", s["what"])
+        self.assertIn("680 km on the wider", s["what"])
+        self.assertNotIn("a further", s["what"])
+        self.assertIn("not added", s["why"])
+
+    def test_without_a_national_road_the_wider_network_answers_instead(self):
+        """Narowal, Sialkot, Mandi Bahauddin and Bhimber carry no national road point at all, and
+        they are the heart of the winter fog belt. If this fell silent there the statement would
+        be missing from exactly the districts it is for."""
+        s = st._fog_roads([self._row(local_km=219.0,
+                                     local_roads=["Sialkot - Pasrur - Narowal Road (primary)",
+                                                  "Narowal - Zafarwal Road (primary)"])], 94.0, 31.0)[0]
+        self.assertIn("219 km", s["what"])
+        self.assertIn("Sialkot - Pasrur - Narowal Road (primary)", s["what"])
+        self.assertIn("Narowal", s["where"])
+
+    def test_the_reason_quotes_the_live_thresholds_rather_than_a_copy(self):
+        from . import hazard_fog as hfog
+        s = st._fog_roads([self._row(local_km=219.0)], hfog.RH_GATE, hfog.FSI_HIGH)[0]
+        self.assertIn(f"{hfog.RH_GATE:g}%", s["why"])
+        self.assertIn(f"{hfog.FSI_HIGH:g}", s["why"])
+        # And it still reads when the thresholds are not handed in at all.
+        self.assertTrue(st._fog_roads([self._row(local_km=219.0)])[0]["why"])
+
+    def test_it_carries_its_size_so_a_sheet_can_quote_the_worst(self):
+        s = st._fog_roads([self._row(national_km=43.0, local_km=680.0)], 94.0, 31.0)[0]
+        self.assertEqual(s["mag"], 680.0)
+
+    def test_a_class_the_index_does_not_have_is_ignored(self):
+        """-1 is "the ground is above 850 hPa and the index cannot be computed", and 0 is "assessed,
+        no fog". Neither is a fog class and neither may produce a sentence."""
+        for cls in (-1, 0, 3):
+            self.assertEqual(st._fog_roads([self._row(cls=cls, local_km=219.0)], 94.0, 31.0), [],
+                             f"class {cls} produced a sentence")
+
+    def test_every_road_signal_reports_how_big_it_is(self):
+        """`mag` is what lets board_outlook quote the worst effect of a kind rather than the first
+        district it meets. A road signal without one would silently keep the old behaviour."""
+        import inspect
+        src = inspect.getsource(st._road_signals)
+        for kind in ("snow_road", "avalanche_road", "landslide_road", "water_road", "ice_road"):
+            i = src.index(f'_sig("{kind}"')
+            self.assertIn("mag=", src[i:i + 500], f"{kind} does not report its size")
