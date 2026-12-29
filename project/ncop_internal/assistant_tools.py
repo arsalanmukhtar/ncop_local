@@ -1038,3 +1038,92 @@ def executor_for(name):
 def is_data_tool(name):
     """True if this tool runs server-side rather than being handed to the UI."""
     return name in DATA_TOOL_NAMES or name in _derive()[1]
+
+
+# ------------------------------------------------------------------ tool retrieval
+# Why a turn does not bind all 21 tools.
+#
+# The schemas are the single largest line item in the prompt: MEASURED at
+# 3,064 tokens for 21 tools (mean 583 chars each), sent on EVERY call,
+# whether or not the question wants a tool. On Groq's free tier that is 38%
+# of the entire 8,000 tokens-per-minute allowance before the question is
+# even read, and a turn makes up to three calls. The observed failure was a
+# user typing "hey": call 1 spent 2,786 tokens, call 2 asked for 5,732, and
+# 2,786 + 5,732 > 8,000.
+#
+# So the tools are RETRIEVED, with the embedder NCOP already runs (Chroma's
+# bundled ONNX MiniLM, CPU) — no GPU, no new dependency, no new model.
+#
+# Measured against a HAND-WRITTEN set of 21 operator questions. Hand-written
+# on purpose: a golden set extracted from the tool descriptions themselves
+# would score ~1.0 by construction, which is the exact artefact
+# assistant_eval.py already warns about for chunk retrieval.
+#
+#     recall@1 0.762   recall@3 0.857   recall@5 0.952   recall@8 1.000
+#     index build 0.89 s (one-off, cached)     query embed 20 ms (CPU)
+#
+# TOP_K = 8 is where recall reaches 1.000 and is deliberately NOT 5: top-5
+# would save a further ~500 tokens a call, but a wrongly-dropped tool costs
+# the answer, and an answer is worth more than 500 tokens.
+#
+# Every tool stays REGISTERED and callable; this only decides which schemas
+# travel on the wire for one question. NAVIGATE_TOOL and SEARCH_KB_TOOL are
+# bound unconditionally by chatbot.py and never go through here.
+TOOL_TOP_K = 8
+
+_tool_index_lock = threading.Lock()
+_tool_index = None                      # (names tuple, unit-normalised matrix)
+
+
+def _tool_text(tool):
+    """What gets embedded for one tool: its name and description.
+
+    The name carries real signal ("get_board_hazard_readiness"), so it is
+    indexed alongside the prose rather than thrown away.
+    """
+    fn = tool.get("function", tool)
+    return f"{fn.get('name', '')}: {fn.get('description', '')}"
+
+
+def _tool_matrix(tools):
+    """Embed every tool once, cached. Keyed on the tool NAMES, so a registry
+    that gains a route-derived tool rebuilds instead of serving a stale index."""
+    global _tool_index
+    names = tuple((t.get("function", t)).get("name", "") for t in tools)
+    with _tool_index_lock:
+        if _tool_index is not None and _tool_index[0] == names:
+            return _tool_index[1]
+        import numpy as np
+        from . import chat_engine
+        vecs = np.asarray(chat_engine.get_embedding_function()([_tool_text(t) for t in tools]),
+                          dtype=np.float32)
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        vecs = vecs / np.where(norms == 0, 1.0, norms)
+        _tool_index = (names, vecs)
+        return vecs
+
+
+def tools_for(query, top_k=TOOL_TOP_K):
+    """The data tools worth binding for one question, most relevant first.
+
+    Degrades to EVERY tool — today's behaviour — if anything at all goes
+    wrong: a missing embedder, a cold ONNX model, a numpy problem. The same
+    best-effort contract hybrid_retrieve has, and for the same reason: a turn
+    that binds too many tools is merely expensive, while a turn that binds
+    none cannot answer. Expense is the failure we can afford.
+    """
+    tools = all_tools()
+    if top_k is None or top_k >= len(tools):
+        return tools
+    try:
+        import numpy as np
+        from . import chat_engine
+        mat = _tool_matrix(tools)
+        q = np.asarray(chat_engine.get_embedding_function()([query or ""]), dtype=np.float32)[0]
+        n = float(np.linalg.norm(q))
+        q = q / (n if n else 1.0)
+        order = np.argsort(-(mat @ q))[:top_k]
+        return [tools[i] for i in order]
+    except Exception:
+        logger.exception("assistant_tools: tool retrieval failed, binding every tool")
+        return tools

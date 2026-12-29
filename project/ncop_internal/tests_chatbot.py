@@ -19,6 +19,7 @@
 # order so a 3-call turn can be scripted exactly.
 # ---------------------------------------------------------------------------
 
+import contextlib
 import json
 import time
 import unittest.mock
@@ -26,6 +27,7 @@ import unittest.mock
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase
 
+from . import assistant_tools as _at
 from . import chatbot
 
 CHAT_URL = "/api/assistant/chat/"
@@ -47,10 +49,16 @@ class _FakeLlm:
     def __init__(self, script):
         self.script = list(script)
         self.calls = []
+        self.binds = []
 
     def bind_tools(self, tools, **kwargs):
         self.bound_tools = tools
         self.bound_kwargs = kwargs
+        # Every bind, not just the last one: a turn binds a DIFFERENT set per
+        # round now (retrieved tools up front, only the tools the history
+        # references on the tool_choice="none" round), so a test that can see
+        # only the final bind cannot tell the rounds apart.
+        self.binds.append((list(tools), dict(kwargs)))
         return self
 
     def invoke(self, messages):
@@ -896,3 +904,167 @@ class UntrustedContentIsDataNotInstructions(_ChatCase):
         self.assertIn("ncop_internal/views.py", block)
         self.assertIn("urls.py", block)
         self.assertEqual(block.count("(source:"), 2)
+
+
+def _bound_names(bound):
+    out = []
+    for t in bound:
+        fn = t.get("function", t) if isinstance(t, dict) else {}
+        if fn.get("name"):
+            out.append(fn["name"])
+    return out
+
+
+class OnlyTheToolsAQuestionNeedsGoOnTheWire(TestCase):
+    """The tool schemas were ~3,064 tokens on EVERY call - 38% of Groq's
+    free-tier 8,000-tokens-per-minute allowance before the question was read.
+    A user typing "hey" rate-limited the assistant: call 1 spent 2,786 tokens,
+    call 2 asked for 5,732, and 2,786 + 5,732 > 8,000.
+
+    Every tool stays registered and callable. These tests pin WHICH ones
+    travel, per round."""
+
+    def _run(self, script, message="rain?", executors=None):
+        llm = _FakeLlm(script)
+        patches = [
+            unittest.mock.patch.object(chatbot.chat_engine, "get_llm", lambda *a, **k: llm),
+            unittest.mock.patch.object(chatbot, "hybrid_retrieve",
+                                       lambda q, top_k=8: list(DEFAULT_CHUNKS)),
+        ]
+        if executors:
+            patches.append(unittest.mock.patch.dict(chatbot.TOOL_EXECUTORS, executors))
+        with contextlib.ExitStack() as stack:
+            for pch in patches:
+                stack.enter_context(pch)
+            response = self.client.post(CHAT_URL, data=json.dumps({"message": message}),
+                                        content_type="application/json")
+        return llm, response
+
+    def test_the_first_round_binds_far_fewer_than_every_tool(self):
+        llm, response = self._run([_Reply("Hello.")], message="hey")
+        self.assertEqual(response.status_code, 200)
+        bound = _bound_names(llm.binds[0][0])
+        registry = _bound_names(chatbot.all_tools())
+        self.assertLess(len(bound), len(registry),
+                        "the first round still binds the whole registry")
+        # navigate_to + search_knowledge_base + at most TOOL_TOP_K data tools.
+        self.assertLessEqual(len(bound), _at.TOOL_TOP_K + 2)
+
+    def test_the_two_always_available_tools_are_bound_whatever_they_score(self):
+        """navigate_to and search_knowledge_base are how the assistant moves the
+        map and looks again. Neither may ever be retrieved away."""
+        llm, _ = self._run([_Reply("Hello.")], message="hey")
+        bound = _bound_names(llm.binds[0][0])
+        self.assertIn("navigate_to", bound)
+        self.assertIn("search_knowledge_base", bound)
+
+    def test_the_final_round_binds_only_the_tool_the_history_references(self):
+        """The round that turns a tool result into an answer forbids tool use
+        (tool_choice="none") and only needs the schemas the message history
+        actually mentions - one, not twenty-one."""
+        llm, response = self._run(
+            [_Reply("", tool_calls=[{"name": "get_rainfall_report", "args": {}, "id": "t1"}]),
+             _Reply("It rained.")],
+            executors={"get_rainfall_report": lambda a: {"total": 1}},
+        )
+        self.assertEqual(response.json()["reply"], "It rained.")
+        final_tools, final_kwargs = llm.binds[-1]
+        self.assertEqual(final_kwargs.get("tool_choice"), "none")
+        self.assertEqual(sorted(_bound_names(final_tools)),
+                         ["get_rainfall_report", "navigate_to"])
+
+    def test_a_tool_that_was_never_called_is_not_bound_on_the_final_round(self):
+        llm, _ = self._run(
+            [_Reply("", tool_calls=[{"name": "get_rainfall_report", "args": {}, "id": "t1"}]),
+             _Reply("It rained.")],
+            executors={"get_rainfall_report": lambda a: {"total": 1}},
+        )
+        self.assertNotIn("get_ffd_waterlevels", _bound_names(llm.binds[-1][0]))
+
+    def test_retrieval_failing_binds_every_tool_rather_than_none(self):
+        """A turn that binds too many tools is merely expensive. One that binds
+        none cannot answer."""
+        with unittest.mock.patch.object(chatbot, "tools_for",
+                                        side_effect=lambda q, **k: chatbot.all_tools()):
+            llm, response = self._run([_Reply("Hello.")], message="hey")
+        self.assertEqual(response.status_code, 200)
+        bound = _bound_names(llm.binds[0][0])
+        for name in _bound_names(chatbot.all_tools()):
+            self.assertIn(name, bound)
+
+
+class ContextTheGraderCalledWeakIsNotSentAtAll(TestCase):
+    """A weak grade means the dense distance separated the question from the
+    knowledge base with NO overlap (assistant_retrieval's measurement). The
+    chunks are irrelevant by measurement, so paying up to ~1,500 tokens to put
+    them in front of the model - and inviting it to stretch them into an
+    answer - is the worst of both."""
+
+    def _prompt_for(self, grade):
+        llm = _FakeLlm([_Reply("Hello.")])
+        with unittest.mock.patch.object(chatbot.chat_engine, "get_llm", lambda *a, **k: llm),              unittest.mock.patch.object(chatbot, "hybrid_retrieve",
+                                        lambda q, top_k=8: list(DEFAULT_CHUNKS)),              unittest.mock.patch.object(chatbot, "grade_context", lambda c: (grade, 1.9)):
+            self.client.post(CHAT_URL, data=json.dumps({"message": "hey"}),
+                             content_type="application/json")
+        return llm.calls[0][0].content
+
+    def test_a_weak_grade_sends_no_chunks(self):
+        prompt = self._prompt_for("weak")
+        self.assertIn("No relevant context was found", prompt)
+        self.assertNotIn("NCOP is a disaster monitoring dashboard.", prompt)
+
+    def test_a_weak_grade_still_says_so_in_words(self):
+        self.assertIn(chatbot.WEAK_CONTEXT_NOTE, self._prompt_for("weak"))
+
+    def test_a_strong_grade_still_sends_the_chunks(self):
+        prompt = self._prompt_for("strong")
+        self.assertIn("NCOP is a disaster monitoring dashboard.", prompt)
+        self.assertNotIn(chatbot.WEAK_CONTEXT_NOTE, prompt)
+
+    def test_dropping_the_chunks_measurably_shrinks_the_prompt(self):
+        """Measured on a REALISTIC chunk payload, which matters: against the
+        two-sentence DEFAULT_CHUNKS the weak prompt is actually LONGER, because
+        WEAK_CONTEXT_NOTE outweighs the handful of characters it replaces. Real
+        retrieval returns eight chunks totalling ~6,000 characters (measured),
+        so the note is a rounding error against them and the saving is real."""
+        big = [_chunk(f"doc:BIG.md:{i}", "x" * 750, source_type="doc", source_file="BIG.md")
+               for i in range(8)]
+        llms = {}
+        for grade in ("weak", "strong"):
+            llm = _FakeLlm([_Reply("Hello.")])
+            with unittest.mock.patch.object(chatbot.chat_engine, "get_llm", lambda *a, **k: llm), \
+                 unittest.mock.patch.object(chatbot, "hybrid_retrieve", lambda q, top_k=8: list(big)), \
+                 unittest.mock.patch.object(chatbot, "grade_context", lambda c, g=grade: (g, 1.9)):
+                self.client.post(CHAT_URL, data=json.dumps({"message": "hey"}),
+                                 content_type="application/json")
+            llms[grade] = llm.calls[0][0].content
+        saved = len(llms["strong"]) - len(llms["weak"])
+        self.assertGreater(saved, 5000,
+                           f"only {saved} characters saved on a 6,000-character payload")
+
+
+class TheSdkDoesNotBackOffInsideTheTurnBudget(SimpleTestCase):
+    """Measured 29 Dec 2026: on a tokens-per-minute 429 the groq SDK slept
+    "15.000000 seconds" while the server's own body said "try again in 3.885s",
+    then failed anyway - a third of TURN_BUDGET_SECONDS spent sleeping, and
+    invisible to the budget, because `timeout` is per REQUEST and an SDK retry
+    doubles the real wall time. Retrying is not given up; it moved to
+    _invoke_with_tool_retry, which can see the clock and switches to the
+    fallback Groq ACCOUNT instead of waiting for this one to refill."""
+
+    def test_the_groq_client_is_built_with_no_internal_retries(self):
+        captured = {}
+
+        class _Spy:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        with unittest.mock.patch.dict(chatbot.chat_engine._llm_cache, {}, clear=True),              unittest.mock.patch("langchain_groq.ChatGroq", _Spy):
+            chatbot.chat_engine.get_llm()
+        self.assertEqual(captured.get("max_retries"), 0,
+                         "the SDK will back off inside the call again")
+
+    def test_the_turn_still_has_its_own_retry(self):
+        """The retry did not disappear, it moved somewhere that can see the clock."""
+        import inspect
+        self.assertIn("retries", inspect.signature(chatbot._invoke_with_tool_retry).parameters)

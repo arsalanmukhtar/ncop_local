@@ -30,7 +30,7 @@ from . import chat_engine
 from .assistant_retrieval import (WEAK_CONTEXT_NOTE, grade_context,
                                   hybrid_retrieve)
 from .assistant_tools import (ALL_TOOLS, DATA_TOOL_NAMES, TOOL_EXECUTORS,
-                              all_tools, executor_for, is_data_tool)
+                              all_tools, executor_for, is_data_tool, tools_for)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,20 @@ def _round_limits(deadline):
         return chat_engine.LLM_TIMEOUT_SECONDS, 1
     timeout = max(MIN_LLM_TIMEOUT_SECONDS, min(chat_engine.LLM_TIMEOUT_SECONDS, int(left)))
     return timeout, 0
+
+
+def _schemas_for(names):
+    """The schemas of just these tool names, in the registry's own order.
+
+    For the two `tool_choice="none"` rounds. Those rounds bind tools ONLY so
+    the message history stays valid — it carries the model's own tool_calls
+    and the matching ToolMessages — and the history can only ever reference
+    tools that were actually called, which is one or two, never 21. Binding
+    all of them there cost ~3,064 tokens a call for schemas the model is
+    explicitly forbidden from using.
+    """
+    wanted = set(names)
+    return [t for t in all_tools() if (t.get("function", t)).get("name") in wanted]
 
 
 def _invoke_with_tool_retry(build_llm, messages, retries=1):
@@ -642,8 +656,11 @@ def _llm_authored_navigate_description(action, llm_messages, first_response, mod
         # around it (falls back to _fallback_description), so this is a
         # quality improvement on top of an already-safe path, not a new
         # failure mode being introduced.
+        # NAVIGATE_TOOL alone: the only tool_call in this history IS navigate_to
+        # (nav_call above), so no data-tool schema is needed to keep the history
+        # valid. The binding-with-none guard is unchanged - see _schemas_for.
         follow_up = _invoke_with_tool_retry(
-            lambda k: chat_engine.get_llm(model_name, key_index=k).bind_tools([NAVIGATE_TOOL, *all_tools()], tool_choice="none"),
+            lambda k: chat_engine.get_llm(model_name, key_index=k).bind_tools([NAVIGATE_TOOL], tool_choice="none"),
             follow_up_messages,
         )
         return (follow_up.content or "").strip()
@@ -1011,11 +1028,24 @@ def _turn_events(request, body, stream=False):
         # strong and the note correctly disappears.
         grade, _best = grade_context(chunks)
         note = f"{WEAK_CONTEXT_NOTE}\n\n" if grade == "weak" else ""
+        # A "weak" grade means the dense distance separated this question from
+        # the knowledge base with no overlap at all (see assistant_retrieval's
+        # own measurement table). The chunks are not merely a poor match, they
+        # are irrelevant BY MEASUREMENT - so sending them spends up to ~1,500
+        # tokens to put text in front of the model that the grader has already
+        # decided says nothing about the question, and invites it to stretch
+        # eight unrelated chunks into an answer. Send the note instead; the
+        # model then says plainly that nothing matches, which is the behaviour
+        # the note was added for. search_knowledge_base is still bound, so the
+        # model can go and look again under a different wording - and if that
+        # hop finds something, this prompt is rebuilt, the grade upgrades to
+        # strong, and the chunks appear.
+        graded = chunks if grade == "strong" else []
         return (
             f"{SYSTEM_PROMPT_HEADER}\n\n"
             f"{note}"
             f"LIVE MAP STATE:\n{map_state_block}\n\n"
-            f"CONTEXT:\n{_build_prompt_context(chunks)}"
+            f"CONTEXT:\n{_build_prompt_context(graded)}"
         )
 
     history_messages = [
@@ -1044,7 +1074,7 @@ def _turn_events(request, body, stream=False):
         first_response = yield from _answer(
             lambda k, _t=timeout: chat_engine.get_llm(requested_model, key_index=k,
                                                       timeout=_t).bind_tools(
-                [NAVIGATE_TOOL, SEARCH_KB_TOOL, *all_tools()]),
+                [NAVIGATE_TOOL, SEARCH_KB_TOOL, *tools_for(retrieval_query)]),
             llm_messages, stream, retries=retries,
         )
         response = first_response
@@ -1093,7 +1123,7 @@ def _turn_events(request, body, stream=False):
             response = yield from _answer(
                 lambda k, _t=timeout: chat_engine.get_llm(requested_model, key_index=k,
                                                           timeout=_t).bind_tools(
-                    [NAVIGATE_TOOL, *all_tools()]),
+                    [NAVIGATE_TOOL, *tools_for(retrieval_query)]),
                 follow_up_messages, stream, retries=retries,
             )
             nav_response = response
@@ -1169,7 +1199,8 @@ def _turn_events(request, body, stream=False):
             response = yield from _answer(
                 lambda k, _t=timeout: chat_engine.get_llm(requested_model, key_index=k,
                                                           timeout=_t).bind_tools(
-                    [NAVIGATE_TOOL, *all_tools()], tool_choice="none"),
+                    [NAVIGATE_TOOL, *_schemas_for(tc["name"] for tc in data_calls)],
+                    tool_choice="none"),
                 follow_up_messages, stream, retries=retries,
             )
 

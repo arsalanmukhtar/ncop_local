@@ -168,7 +168,31 @@ def get_llm(model_name=None, key_index=0, timeout=None):
             model=model_name,
             api_key=api_key,
             timeout=secs,
-            max_retries=1,
+            # max_retries=0 — the SDK must NOT back off inside the call.
+            #
+            # Measured 29 December 2026: on a tokens-per-minute 429 the groq
+            # SDK slept "15.000000 seconds" while the server's own body said
+            # "try again in 3.885s", then failed again anyway. That sleep is a
+            # third of TURN_BUDGET_SECONDS, and it is invisible to the budget:
+            # `timeout=secs` above is per REQUEST, so an SDK retry makes the
+            # real wall time ~2x the timeout plus backoff and silently breaks
+            # the contract chatbot._round_limits computed the number from.
+            #
+            # Retrying is not being given up, it is being moved somewhere that
+            # can see the clock. chatbot._invoke_with_tool_retry already owns
+            # it, and handles a 429 BETTER than a sleep can: it switches to
+            # GROQ_API_KEY_FALLBACK, a separate Groq account with its own
+            # allowance, instead of waiting for this one to refill. It also
+            # keeps its own 1 s pause for bare connection blips.
+            #
+            # Known trade-off, recorded honestly: _invoke_with_tool_retry's
+            # docstring notes one live case where the SDK's own 8 s backoff let
+            # a 429 through. With no fallback key configured, such a request now
+            # fails where it might have waited and won. That is the intended
+            # exchange - a bounded turn that answers or says it cannot, over an
+            # unbounded one that might answer - and it is the same judgement
+            # NCOP already made for Open-Meteo's Retry-After.
+            max_retries=0,
             **SUPPORTED_MODELS[model_name]["kwargs"],
         )
     return _llm_cache[cache_key]
