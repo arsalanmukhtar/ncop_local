@@ -760,10 +760,20 @@ def _build_fog(name, idx, day):
             lvl = np.zeros(len(dr.raster()["lon"]) + 1, np.int8)
             lvl[:-1] = np.asarray(lp, np.int8)
             fog_lv = np.where(pix >= 0, lvl[np.where(pix >= 0, pix, -1)], 0).astype(np.int8)
+            # -1 is "the ground here rises above the level the stability term is read at", which
+            # is NO FIGURE and not a class. Left as -1 it indexes FOG_LABELS[-1] - "High chance" -
+            # and paints the road as the most severe class, the exact opposite of what the number
+            # means. Measured 29 December 2026 it was 0 km on both networks nationwide, because
+            # roads follow valley floors; it is still reachable on a run with a lower 850 hPa
+            # surface, and the local network now reaches further up the valleys than it did.
+            unknown = fog_lv < 0
+            no_fig_nat = round(float(P["km"][sel][unknown].sum()), 1) if unknown.any() else 0.0
+            fog_lv = np.where(unknown, 0, fog_lv).astype(np.int8)
             full_lv = np.zeros(len(P["road"]), np.int8)
             full_lv[sel] = fog_lv
             zero = np.zeros(len(P["road"]), np.int8)
             out.update(_lines(P, sel, full_lv, zero, FOG_LABELS, FOG_COLORS, name, idx, None, day))
+            out["no_figure_km"] = no_fig_nat
     # The local network takes the fog level of its own forecast cell the same way.
     try:
         Q = _local_points()
@@ -772,8 +782,14 @@ def _build_fog(name, idx, day):
             lvl[:-1] = np.asarray(lp, np.int8)
             qpix = dr.pixel_of(Q["lon"].astype(np.float64), Q["lat"].astype(np.float64))
             qlv = np.where(qpix >= 0, lvl[np.where(qpix >= 0, qpix, -1)], 0).astype(np.int8)
+            qsel = np.nonzero(Q["district"] == idx)[0]
+            qunknown = qlv[qsel] < 0
+            no_fig_loc = round(float(Q["km"][qsel][qunknown].sum()), 1) if qunknown.any() else 0.0
+            qlv = np.where(qlv < 0, 0, qlv).astype(np.int8)
             out.update(_local(Q, qlv, np.zeros(len(qlv), np.int8), FOG_LABELS, FOG_COLORS,
                               name, idx, day))
+            if out.get("local") is not None:
+                out["local"]["no_figure_km"] = no_fig_loc
     except Exception:                        # noqa: BLE001
         log.warning("local roads for %s (fog) unavailable", name, exc_info=True)
     grid, dist = _fog_zone_grid(lp)
@@ -1019,7 +1035,22 @@ def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=
 # A ceiling on how many local stretches one card will draw. The longest go first, so a card that
 # hits it shows the stretches that matter and says how many it left out, rather than growing a
 # payload without limit in a district with thousands of rated kilometres.
-LOCAL_MAX_FEATURES = 400
+# MEASURED 29 December 2026, after tertiary roads joined the network. The cap keeps the LONGEST
+# stretches first, so what it sheds is always the shortest ones - and a short stretch is two or
+# three coordinates. Across all 163 districts, sending every rated stretch instead of 400 costs:
+#   Lahore         1,115 stretches   39.4 -> 45.2 kB gzipped   (+5.8 kB, the worst in the country)
+#   Rawalpindi       717             44.8 -> 47.5             (+2.6)
+#   Islamabad        485             23.5 -> 23.9             (+0.4)
+#   Faisalabad       434             51.9 -> 52.1             (+0.2)
+#   East / South Karachi 409 / 401   12.7 -> 12.8             (+0.0)
+# Six districts, and under 6 kB in the worst of them. The old 400 was therefore dropping 64% of
+# Lahore's affected roads off the map to save a tenth of a percent of the payload, which is a bad
+# trade in both directions - an operator looking for a named city road found it missing. The
+# payload is bounded by a district's POINT count, not by its stretch count, and that is bounded by
+# the network itself: uncapped, the median district is 7.6 kB gzipped, the 90th percentile 24.7
+# and the worst 51.8. 2,000 clears the worst district with room for a denser extract while
+# staying a real ceiling - no district is within half of it.
+LOCAL_MAX_FEATURES = 2_000
 LOCAL_KINDS = [("trunk", "trunk roads"), ("primary", "primary roads"),
                ("secondary", "secondary roads"), ("tertiary", "tertiary roads")]
 
@@ -1061,6 +1092,9 @@ def _local(Q, lv_full, adv_full, labels, colors, name, idx, day, amount=None):
     feats.sort(key=lambda f: -(f["properties"].get("km") or 0))
     dropped = max(0, len(feats) - LOCAL_MAX_FEATURES)
     block["roads"] = {"type": "FeatureCollection", "features": feats[:LOCAL_MAX_FEATURES]}
+    # The classes the LOADED file actually holds, so the card never names a class this box has
+    # not sampled. Production takes its code from git and its network from a separate copy.
+    block["classes"] = [c for c in (meta.get("classes") or []) if c]
     st = block["stats"] or {}
     km = Q["km"][sel]
     lv = lv_full[sel]

@@ -9,11 +9,16 @@ forecast class blur into one number, or who writes "road closed" where the data 
 """
 import base64
 import io
+import os
 import json
 import threading
 from unittest import mock
 
 import numpy as np
+
+# The board module the card is rendered by, read as text the way the report tests read theirs.
+_JS_BOARD = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                         "frontend", "src", "modules", "decision-board.js")
 from django.test import SimpleTestCase
 from django.test.client import RequestFactory
 
@@ -1652,3 +1657,110 @@ class TheCardDescribesTheNetworkOnTHISBoxsDisk(SimpleTestCase):
         self.assertEqual(bs._listed(["trunk"]), "trunk")
         self.assertEqual(bs._listed(["trunk", "primary"]), "trunk and primary")
         self.assertEqual(bs._listed(["a", "b", "c"]), "a, b and c")
+
+
+class TheFeatureCapShedsBytesNotRoads(SimpleTestCase):
+    """The cap sorts LONGEST first and then truncates, so the stretches it sheds are always the
+    shortest - two or three coordinates each. Measured 29 December 2026 across all 163 districts
+    with the tertiary network: capping Lahore's 1,115 affected stretches at 400 removed 64% of
+    its roads from the map and saved 5.8 kB gzipped. The payload is bounded by a district's
+    POINT count, not by its stretch count, which is why this is a sanity ceiling and not a budget.
+    """
+
+    def test_the_cap_clears_the_densest_district_in_the_country(self):
+        self.assertGreater(bs.LOCAL_MAX_FEATURES, 1_115,
+                           "Lahore's rated stretches must fit, or its map is missing roads")
+
+    def test_it_is_still_a_ceiling_and_not_a_blank_cheque(self):
+        self.assertLess(bs.LOCAL_MAX_FEATURES, 20_000)
+
+    def _local_body(self):
+        src = io.open(bs.__file__, encoding="utf-8").read()
+        i = src.index("def _local(")
+        return src[i:src.index("\ndef ", i + 10)]
+
+    def test_the_longest_stretches_are_the_ones_kept(self):
+        body = self._local_body()
+        self.assertIn('feats.sort(key=lambda f: -(f["properties"].get("km") or 0))', body)
+        self.assertIn("feats[:LOCAL_MAX_FEATURES]", body)
+        self.assertIn("dropped", body, "what was left out has to be reported, not hidden")
+
+    def test_only_rated_stretches_are_sent_at_all(self):
+        """A level-0 local road is already drawn underneath from vector tiles, so a grey copy of
+        it would be payload for nothing - and that, not the cap, is what keeps a card small."""
+        self.assertIn('int(f["properties"].get("lv") or 0) >= 1', self._local_body())
+
+
+class NoFigureIsNotTheWorstClass(SimpleTestCase):
+    """Fog is the only lane that can decline to answer. The stability term is read at 850 hPa, so
+    where the ground rises above that level the pixel level is -1, meaning NO FIGURE - which is a
+    different statement from "no fog" and the opposite of "high chance".
+
+    Passed through to the drawing as -1 it indexes FOG_LABELS[-1], which IS "High chance", so a
+    road too high to assess would have been painted the most severe colour on the map. Measured
+    29 December 2026 it was 0 km on both networks nationwide, because roads follow valley floors -
+    but the local network now reaches further up the valleys, and a run with a lower 850 hPa
+    surface would reach it."""
+
+    def test_the_label_list_really_does_wrap(self):
+        # The premise of this whole class. If FOG_LABELS ever grows a "no figure" entry at the
+        # end, this test fails and the guard below should be revisited rather than kept blindly.
+        self.assertEqual(bs.FOG_LABELS[-1], "High chance")
+        self.assertEqual(len(bs.FOG_LABELS), 3)
+
+    def test_a_negative_level_is_folded_to_clear_before_it_is_drawn(self):
+        src = io.open(bs.__file__, encoding="utf-8").read()
+        i = src.index('out.update(_lines(P, sel, full_lv, zero, FOG_LABELS')
+        head = src[max(0, i - 1400):i]
+        self.assertIn("unknown = fog_lv < 0", head)
+        self.assertIn("np.where(unknown, 0, fog_lv)", head)
+
+    def test_the_kilometres_it_could_not_assess_are_reported_not_discarded(self):
+        """Folding -1 into "clear" for the DRAWING is only honest if the kilometres are still
+        counted somewhere - otherwise the card calls unassessable road clear."""
+        src = io.open(bs.__file__, encoding="utf-8").read()
+        self.assertIn('out["no_figure_km"] = no_fig_nat', src)
+        self.assertIn('out["local"]["no_figure_km"] = no_fig_loc', src)
+
+    def test_the_local_block_names_the_classes_the_file_holds(self):
+        src = io.open(bs.__file__, encoding="utf-8").read()
+        self.assertIn('block["classes"] = [c for c in (meta.get("classes") or []) if c]', src)
+
+
+class TheCardExplainsAZeroInsteadOfJustPrintingIt(SimpleTestCase):
+    """Measured on Mansehra, 29 December 2026: 31% of the DISTRICT is low enough for the index,
+    and 100% of its 248 km of national road was assessed - all of it clear. An operator reading
+    "the index applies to 31% of this district" directly above "potentially susceptible 0 km"
+    naturally applies the first number to the second, and for roads that is usually wrong."""
+
+    def setUp(self):
+        self.js = io.open(_JS_BOARD, encoding="utf-8").read()
+        # The DEFINITION, not the call site - the call is written earlier in the file.
+        i = self.js.index("  #noFigureRow(doc, sv, L) {")
+        self.fn = self.js[i:self.js.index("\n  }\n", i)]
+
+    def test_both_networks_ask_the_same_question(self):
+        self.assertIn("${this.#noFigureRow(doc, sv)}", self.js)
+        self.assertIn("${this.#noFigureRow(doc, sv, L)}", self.js)
+
+    def test_only_fog_can_decline_to_answer(self):
+        self.assertIn('doc.hazard !== "fog"', self.fn)
+
+    def test_unassessed_kilometres_are_named_as_such(self):
+        self.assertIn("No figure", self.fn)
+        self.assertIn("850 hPa", self.fn)
+
+    def test_a_measured_zero_says_it_is_measured(self):
+        self.assertIn("measured zero, not a gap", self.fn)
+        self.assertIn("AREA", self.fn, "it must say which quantity the share above is of")
+
+    def test_it_stays_silent_when_there_is_something_to_report(self):
+        # A district WITH affected kilometres does not need the explanation; the figure speaks.
+        self.assertIn('if (Number(sv?.km_affected || 0) > 0) return "";', self.fn)
+
+    def test_a_district_with_no_network_at_all_gets_no_row(self):
+        self.assertIn("if (!net) return \"\";", self.fn)
+
+    def test_the_local_subtitle_no_longer_hard_codes_four_classes(self):
+        self.assertNotIn("trunk / primary / secondary / tertiary", self.js)
+        self.assertIn('(L.classes || []).join(" / ")', self.js)

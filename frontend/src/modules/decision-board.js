@@ -3539,6 +3539,7 @@ export class DecisionBoardControl {
           .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
         out.push(`<div class="db-susrow"><span>National network here</span><b>${esc(num(sv.km_network))} km</b></div>
           <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+          ${this.#noFigureRow(doc, sv)}
           ${split ? `<div class="db-susrow"><span>Of which</span><b>${split}</b></div>` : ""}
           ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
           ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
@@ -3597,15 +3598,41 @@ export class DecisionBoardControl {
     const kinds = (L.by_kind || []).filter((k) => k.km_affected > 0)
       .map((k) => `<b>${esc(num(k.km_affected))} km</b> of ${esc(k.label)}`).join(" · ");
     return `<div class="db-susav"><b>Beyond the national network — provincial and district roads</b>
-      <small>OpenStreetMap trunk / primary / secondary / tertiary, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
+      <small>OpenStreetMap ${esc((L.classes || []).join(" / ") || "through-traffic roads")}, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
       <div class="db-susrow"><span>Local network here</span><b>${esc(num(sv.km_network))} km</b></div>
       <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      ${this.#noFigureRow(doc, sv, L)}
       ${kinds ? `<div class="db-susrow"><span>Of which</span><b>${kinds}</b></div>` : ""}
       ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
       ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
       ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
       ${(L.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${L.places.map(esc).join(", ")}</p>` : ""}
       <p class="db-note">These are drawn <b>thinner</b> than the national lines and their names come from <b>OpenStreetMap, not from NHA</b> — a community name, which is why they are counted here instead of being added to the national total. Everything below tertiary level stays drawn but unrated.</p></div>`;
+  }
+
+  /**
+   * Why a zero is a zero. Fog is the one lane that can decline to answer: the stability term is
+   * read at 850 hPa, so where the ground rises above that level there is NO FIGURE, which is a
+   * different statement from "no fog". The district's assessable share is printed higher up, but
+   * that is an AREA share and a reader naturally applies it to the road figure underneath - and
+   * for roads it is usually wrong, because roads follow valley floors. Mansehra on 29 December
+   * 2026: 31% of the district assessable, and 100% of its 248 km of national road assessed, all
+   * of it clear. So the road says its own assessed share rather than leaving the area share to
+   * be misread.
+   */
+  #noFigureRow(doc, sv, L) {
+    if (!doc || doc.hazard !== "fog") return "";
+    const nf = Number((L ? L.no_figure_km : doc.no_figure_km) || 0);
+    const net = Number(sv?.km_network || 0);
+    if (!net) return "";
+    if (nf > 0) {
+      return `<div class="db-susrow"><span>No figure</span><b>${esc(num(nf))} km</b>
+        <small>above the 850 hPa level the index is read at</small></div>`;
+    }
+    if (Number(sv?.km_affected || 0) > 0) return "";
+    return `<p class="db-note">Every kilometre of this network is low enough to be assessed, and
+      came back clear &mdash; this is a measured zero, not a gap. The share quoted above is of the
+      district&rsquo;s AREA; roads here follow ground below the level the index is read at.</p>`;
   }
 
   /** The method, the limits and the sources. Every lane ends with these, river swaths included:
