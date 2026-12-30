@@ -21,9 +21,12 @@ import ast
 import os
 import json
 
+from datetime import datetime, timedelta
+
 from django.test import SimpleTestCase
 
 from . import board_pmd_layers as pl
+from . import views
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -418,3 +421,207 @@ class Nwfc(SimpleTestCase):
         entries = []
         pl.nwfc(entries, [], _locate, _fetcher(nwfc=self._fc(False, rain=None)), {(74.3, 31.5)})
         self.assertEqual(entries, [])
+class PmdPredictionFrameSelection(SimpleTestCase):
+    """Which forecast frames the nine PMD prediction layers put on the slider.
+
+    Measured against the live vendor API on 30 December 2026, because every number below is a
+    property of PMD's publishing schedule rather than of this code:
+
+      WRFPRS (hourtpe/sixtpe/twelvetpe/daytpe/temp2m)  1-hourly, +0..78 h, ONE run a day (00Z)
+      GDFS   (cloud_cover/ext_high_temp/ext_low_temp)  3-hourly, +3..240 h, TWO runs (00Z/12Z)
+      GDFS   (rel_humidity)                            RAGGED 3/6/9/12 h, +3..228 h
+
+    The run was 29.1 h old when measured, which is normal for a once-a-day model, and that is
+    what broke the old rule: it selected on LEAD HOUR, so "hourly through +48 h" meant hourly
+    through 19 h ahead of the operator, and it registered 27 of hourtpe's 51 frames - and 30 of
+    temp2m's 54 - for times that had already passed. Each frame costs an auth fetch, a GDAL warp
+    and a colour-relief pass, so those were the expensive half of the request as well as the
+    useless half.
+    """
+
+    @staticmethod
+    def _frames(run, leads):
+        rt = datetime.strptime(run, "%Y%m%d%H%M%S")
+        return [{"data_type": "WRFPRS", "data_time": rt.isoformat(),
+                 "forecast_time_utc": (rt + timedelta(hours=h)).isoformat(),
+                 "forecast_time": (rt + timedelta(hours=h)).isoformat()} for h in leads]
+
+    @staticmethod
+    def _leads(run, kept):
+        rt = datetime.strptime(run, "%Y%m%d%H%M%S")
+        return sorted(round((datetime.fromisoformat(f["forecast_time_utc"]) - rt).total_seconds() / 3600)
+                      for f in kept)
+
+    # The live schedules, as measured. A change here means PMD changed, not that NCOP did.
+    RAGGED_RH = [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 42, 45, 48, 51, 54, 57, 60, 63, 66,
+                 69, 72, 84, 87, 90, 99, 102, 105, 108, 111, 114, 117, 123, 126, 129, 132, 141,
+                 147, 156, 159, 165, 168, 171, 177, 180, 186, 195, 198, 201, 213, 216, 219, 222, 228]
+
+    def test_a_day_old_run_no_longer_fills_the_slider_with_the_past(self):
+        run, now = "20261229000000", datetime(2026, 12, 30, 5, 0)
+        ds = self._frames(run, range(3, 79))
+        kept = views._mon_pred_select_steps(ds, now=now, dense_step_h=1)
+        past = [f for f in kept
+                if datetime.fromisoformat(f["forecast_time_utc"]) < now - timedelta(hours=4)]
+        self.assertFalse(past, f"{len(past)} frames kept for times already gone")
+
+    def test_but_one_frame_behind_now_is_kept_so_the_current_hour_is_bracketed(self):
+        """Dropping everything past would leave the slider starting in the future, and an
+        operator opening the layer at 05:10 would see nothing for the hour they are in."""
+        run, now = "20261229000000", datetime(2026, 12, 30, 5, 0)
+        kept = views._mon_pred_select_steps(self._frames(run, range(3, 79)), now=now, dense_step_h=1)
+        first = datetime.fromisoformat(kept[0]["forecast_time_utc"])
+        self.assertLessEqual(first, now, "the slider must open on or before the current hour")
+        self.assertGreaterEqual(first, now - timedelta(hours=views._PRED_KEEP_PAST_HOURS + 1))
+
+    def test_the_dense_window_is_measured_from_now_not_from_the_run(self):
+        """The whole point. A 29-hour-old run must still give a full 48 hours of fine detail."""
+        run, now = "20261229000000", datetime(2026, 12, 30, 5, 0)
+        kept = views._mon_pred_select_steps(self._frames(run, range(3, 79)), now=now, dense_step_h=1)
+        ahead = [datetime.fromisoformat(f["forecast_time_utc"]) for f in kept
+                 if datetime.fromisoformat(f["forecast_time_utc"]) > now]
+        self.assertGreaterEqual((max(ahead) - now).total_seconds() / 3600, 45)
+        # and inside that window the spacing really is the dense step, not the sparse one
+        inside = sorted(t for t in ahead if t <= now + timedelta(hours=24))
+        gaps = {round((inside[i + 1] - inside[i]).total_seconds() / 3600) for i in range(len(inside) - 1)}
+        self.assertEqual(gaps, {1}, f"dense window is not hourly: gaps {sorted(gaps)}")
+
+    def test_a_rolling_window_is_sampled_at_its_own_useful_step(self):
+        """All four precipitation layers publish EVERY HOUR, at leads 24, 25, 26 ... - leads a
+        discrete bucket cannot have, which is how we know they roll. Two 24-hour frames an hour
+        apart share 23 of their 24 hours, so sampling that hourly is 24x redundant."""
+        run, now = "20261229000000", datetime(2026, 12, 30, 5, 0)
+        counts = {}
+        for key, first in (("hourtpe", 3), ("sixtpe", 6), ("twelvetpe", 12), ("daytpe", 24)):
+            step = views._MON_PRED_ELEMENTS[key]["dense_step_h"]
+            kept = views._mon_pred_select_steps(self._frames(run, range(first, 79)),
+                                                now=now, dense_step_h=step)
+            counts[key] = len(kept)
+        self.assertLess(counts["daytpe"], counts["hourtpe"],
+                        "a rolling 24 h total must cost fewer frames than a rolling 3 h one")
+        self.assertLess(counts["twelvetpe"], counts["sixtpe"])
+
+    def test_every_element_declares_its_step_and_none_is_absurd(self):
+        for key, cfg in views._MON_PRED_ELEMENTS.items():
+            step = cfg.get("dense_step_h")
+            self.assertIsInstance(step, int, f"{key} has no dense_step_h")
+            self.assertGreaterEqual(step, 1, key)
+            self.assertLessEqual(step, views._PRED_SPARSE_STEP_HOURS, key)
+
+    def test_the_sparse_tail_spaces_by_time_so_a_ragged_model_keeps_its_coverage(self):
+        """rel_humidity is the one ragged feed. The old `lead % 6 == 0` test dropped 21 of its 55
+        frames, including leads 141 and 147, leaving a 24-hour hole between 132 and 156 - the
+        rule assumed a regular grid that this element does not publish on."""
+        run, now = "20261230000000", datetime(2026, 12, 30, 5, 0)
+        kept = views._mon_pred_select_steps(self._frames(run, self.RAGGED_RH), now=now, dense_step_h=3)
+        leads = self._leads(run, kept)
+        gaps = [leads[i + 1] - leads[i] for i in range(len(leads) - 1)]
+        self.assertLess(max(gaps), 24, f"a {max(gaps)} h hole remains in the ragged tail")
+        old = [h for h in self.RAGGED_RH if h <= 48 or h % 6 == 0]
+        self.assertNotIn(141, old, "fixture drift: 141 used to be dropped, that was the bug")
+        self.assertIn(141, leads, "the frame the modulo rule lost must now be kept")
+
+    def test_a_long_reaching_model_is_not_cut_to_the_short_one(self):
+        """GDFS reaches +240 h where WRFPRS reaches +78 h. One shared horizon would either throw
+        away eight days of cloud cover or claim a reach the WRF layers do not have."""
+        run, now = "20261230000000", datetime(2026, 12, 30, 5, 0)
+        kept = views._mon_pred_select_steps(self._frames(run, range(3, 241, 3)), now=now, dense_step_h=3)
+        ahead = [datetime.fromisoformat(f["forecast_time_utc"]) for f in kept]
+        self.assertGreater((max(ahead) - now).total_seconds() / 3600, 200)
+
+    def test_a_run_whose_whole_forecast_has_expired_still_shows_something(self):
+        """WRFPRS misses a day now and then - there is no 25 December run. A blank layer reads as
+        broken, so the tail is shown and the card still prints the run time beside it."""
+        kept = views._mon_pred_select_steps(self._frames("20261220000000", range(3, 79)),
+                                            now=datetime(2026, 12, 30, 5, 0), dense_step_h=1)
+        self.assertTrue(kept, "an expired run must not render an empty slider")
+        self.assertLessEqual(len(kept), views._PRED_STALE_TAIL)
+
+    def test_a_frame_whose_time_cannot_be_read_is_kept_not_dropped(self):
+        """Losing a frame silently is worse than keeping one too many: a kept oddity is visible,
+        a dropped one is a gap nobody can see."""
+        ds = self._frames("20261230000000", [3, 6, 9]) + [{"forecast_time": "not-a-time"}]
+        kept = views._mon_pred_select_steps(ds, now=datetime(2026, 12, 30, 5, 0), dense_step_h=3)
+        self.assertEqual(sum(1 for f in kept if f.get("forecast_time") == "not-a-time"), 1)
+
+    def test_an_empty_list_is_not_an_error(self):
+        self.assertEqual(views._mon_pred_select_steps([], now=datetime(2026, 12, 30, 5, 0)), [])
+class PmdPredictionSliderLabels(SimpleTestCase):
+    """What the temporal slider writes under every PMD prediction frame.
+
+    PMD Monitor sends NAIVE UTC - "2026-12-30T03:00:00", no zone marker - and JavaScript parses a
+    bare stamp as LOCAL time. The old formatter fed that to `new Date()` and then added five
+    hours, so the two cancelled and every frame on every one of the nine PMD sliders carried its
+    raw UTC time dressed as Pakistan time. Measured on a PKT host, 30 December 2026:
+
+        vendor 03:00Z  ->  shipped "Dec 30 - 03:00 AM"   correct "Dec 30 - 08:00 AM"
+        vendor 19:00Z  ->  shipped "Dec 30 - 07:00 PM"   correct "Dec 31 - 12:00 AM"
+        vendor 22:00Z  ->  shipped "Dec 31 - 10:00 PM"   correct "Jan 01 - 03:00 AM"
+
+    Two of those are on the WRONG DAY, and the size of the error was the viewer's own machine
+    offset rather than a constant, so the same frame read differently on different desks.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        here = os.path.dirname(os.path.abspath(__file__))
+        root = os.path.dirname(os.path.dirname(here))
+        with open(os.path.join(root, "frontend", "src", "modules", "time-functions.js"),
+                  encoding="utf-8") as fh:
+            cls.js = fh.read()
+
+    def _fn(self, name):
+        i = self.js.index(f"function {name}(")
+        depth, j = 0, self.js.index("{", i)
+        for k in range(j, len(self.js)):
+            if self.js[k] == "{":
+                depth += 1
+            elif self.js[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    return self.js[i:k + 1]
+        raise AssertionError(f"{name} has unbalanced braces")
+
+    def test_a_bare_vendor_stamp_is_read_as_utc(self):
+        fn = self._fn("_pmdPredUtc")
+        self.assertIn("`${s}Z`", fn, "a stamp with no zone marker must be read as UTC")
+        self.assertIn("[zZ]$|[+-]", fn, "a stamp that already carries a zone must be left alone")
+
+    def test_the_label_is_formatted_through_pakistan_not_by_adding_five_hours(self):
+        """Adding 5 * 3600e3 and then reading getUTC* happens to work only if the parse was
+        already UTC. Formatting through the zone is right whatever the host clock says, and is
+        what every other NCOP module does."""
+        fn = self._fn("_pmdPredFormatDate")
+        self.assertIn('timeZone: "Asia/Karachi"', fn)
+        self.assertNotIn("5 * 60 * 60 * 1000", fn, "the manual offset is what cancelled the bug")
+        self.assertNotIn("getUTCHours", fn)
+
+    def test_the_formatter_no_longer_parses_the_stamp_itself(self):
+        # It must go through _pmdPredUtc, or the Z gets lost again at the next edit.
+        self.assertIn("_pmdPredUtc(iso)", self._fn("_pmdPredFormatDate"))
+
+    def test_every_rolling_total_declares_its_window(self):
+        """A frame stamped 08:00 on a rolling 24-hour layer is the 24 hours ENDING then. Reading
+        it as the day ahead is wrong by a full day, so the panel spells the window out."""
+        i = self.js.index("_PMD_PRED_WINDOW_H = {")
+        block = self.js[i:self.js.index("}", i)]
+        for key, hours in (("hourtpe", 3), ("sixtpe", 6), ("twelvetpe", 12), ("daytpe", 24)):
+            self.assertRegex(block, rf"{key}:\s*{hours}\b", f"{key} must declare its window")
+
+    def test_an_instantaneous_field_is_not_given_a_window(self):
+        i = self.js.index("_PMD_PRED_WINDOW_H = {")
+        block = self.js[i:self.js.index("}", i)]
+        for key in ("temp2m", "cloud_cover", "rel_humidity"):
+            self.assertNotIn(f"{key}:", block, f"{key} is instantaneous, not a total")
+
+    def test_the_window_reaches_the_panel(self):
+        self.assertIn("dateFull: _pmdPredMeaning(step.date, windowH)", self.js)
+        self.assertIn("_PMD_PRED_WINDOW_H[elementKey]", self.js)
+
+    def test_the_tick_labels_stay_short(self):
+        """The timeline pills are 8 px and already overlap-managed; a window phrase there would
+        wreck the layout. Only the panel beside the map carries the long form."""
+        fn = self._fn("_pmdPredBuildEntry")
+        self.assertIn("date: showLabel ? fullLabel", fn)
+        self.assertNotIn("date: showLabel ? _pmdPredMeaning", fn)
