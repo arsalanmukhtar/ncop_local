@@ -32,6 +32,9 @@ import { ncopNavigateToLayerItem, ncopToggleLayerOn, ncopNavigateToSubcategory, 
 import chatbotLottieData from "../assets/images/chatbot/chatbot_normall.json";
 
 const CHAT_ENDPOINT = "/api/assistant/chat/";
+// Phase 4: the same turn delivered as Server-Sent Events. Used only when
+// narration is OFF - see #send for why the two are mutually exclusive.
+const STREAM_ENDPOINT = "/api/assistant/chat/stream/";
 const MODELS_ENDPOINT = "/api/assistant/models/";
 const MODEL_PREF_KEY = "ncop-assistant-model-pref";
 const TTS_PREF_KEY = "ncop-assistant-tts-pref";
@@ -534,6 +537,134 @@ export class NcopAssistantControl {
   // (explicitly passed false at its one call site): auto-speaking on load
   // with no user gesture is the wrong first impression and some browsers
   // silently refuse it anyway before any user interaction has occurred.
+
+  // ---- Streaming (Phase 4) ------------------------------------------------
+  // Read SSE frames off a fetch() response body. Not EventSource: that can
+  // only issue GET, and this endpoint needs a JSON body (message, model,
+  // live map state).
+  //
+  // Returns true if the stream carried the turn to completion, false if it
+  // could not even start - the caller then falls back to the buffered
+  // endpoint, so a proxy that strips text/event-stream degrades to today's
+  // behaviour instead of breaking the assistant.
+  async #sendStreaming(message, thinkingRow) {
+    let res;
+    try {
+      res = await fetch(STREAM_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        credentials: "same-origin",
+        body: JSON.stringify({ message, map_state: this.#buildMapStateSnapshot(), model: this.#selectedModel }),
+      });
+    } catch (_) {
+      return false;                                   // never reached the server
+    }
+    this.#setStatus("online");
+    if (!res.ok || !res.body || !(res.headers.get("Content-Type") || "").includes("text/event-stream")) {
+      return false;                                   // not a stream - let the caller retry buffered
+    }
+
+    const row = document.createElement("div");
+    row.className = "ncop-assistant-msg ncop-assistant-msg--assistant";
+    const bubble = document.createElement("div");
+    bubble.className = "ncop-assistant-bubble ncop-assistant-bubble--streaming";
+    row.appendChild(bubble);
+
+    let text = "";
+    let started = false;
+    let painting = false;
+    // Markdown is re-rendered on an animation frame rather than on every
+    // token: tokens can arrive several times per frame, and re-parsing on
+    // each one is both wasted work and the cause of visible layout thrash.
+    const paint = () => {
+      if (painting) return;
+      painting = true;
+      requestAnimationFrame(() => {
+        painting = false;
+        bubble.innerHTML = _renderMarkdown(text);
+        if (this.#messagesEl) this.#messagesEl.scrollTop = this.#messagesEl.scrollHeight;
+      });
+    };
+    const showFirstToken = () => {
+      if (started) return;
+      started = true;
+      thinkingRow.remove();
+      this.#messagesEl?.appendChild(row);
+    };
+    const note = (detail) => {
+      const el = thinkingRow.querySelector(".ncop-assistant-bubble");
+      if (el && detail) el.setAttribute("data-stage", detail);
+    };
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let settled = null;
+
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        // Frames are separated by a blank line. Anything after the last one
+        // is a partial frame and stays in the buffer.
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop() ?? "";
+        for (const frame of frames) {
+          let event = null, data = null;
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event: ")) event = line.slice(7).trim();
+            else if (line.startsWith("data: ")) { try { data = JSON.parse(line.slice(6)); } catch (_) {} }
+          }
+          if (!event) continue;                       // a ": comment" keepalive frame
+          if (event === "status" || event === "tool") {
+            note(event === "tool"
+              ? `Reading ${String(data?.name || "NCOP").replace(/^get_/, "").replace(/_/g, " ")}`
+              : data?.detail);
+          } else if (event === "token") {
+            showFirstToken();
+            text += data?.text || "";
+            paint();
+          } else if (event === "reset") {
+            // The model superseded what it had begun saying (it asked to
+            // search again, or called a tool). Clear the shown text rather
+            // than leaving half an answer above the real one.
+            text = "";
+            if (started) bubble.innerHTML = "";
+          } else if (event === "done" || event === "error") {
+            settled = { event, data };
+          }
+        }
+      }
+    } catch (_) {
+      if (!started) return false;                     // nothing shown yet - safe to fall back
+      settled = settled || { event: "error", data: { error: "The answer was cut off - please try again." } };
+    }
+
+    if (!settled) {
+      // The stream ended without a terminal event (dropped connection).
+      if (!started) return false;
+      settled = { event: "error", data: { error: "The answer was cut off - please try again." } };
+    }
+
+    if (settled.event === "error") {
+      row.remove();
+      thinkingRow.remove();
+      this.#addMessage("assistant", settled.data?.error || "The assistant is unavailable right now - please try again shortly.");
+      return true;
+    }
+
+    // Settle on the authoritative payload: the accumulated tokens and the
+    // final reply are normally identical, but `reply` is what the server
+    // actually stored in history, so it wins. Narration is suppressed here
+    // because the text has already been revealed by the stream itself.
+    const payload = settled.data || {};
+    row.remove();
+    thinkingRow.remove();
+    this.#addMessage("assistant", payload.reply || text || "(no reply)", payload.sources, payload.actions, /* speak */ false);
+    return true;
+  }
+
   #addMessage(role, text, sources, actions, speak = true) {
     if (!this.#messagesEl) return;
     const row = document.createElement("div");
@@ -964,6 +1095,16 @@ export class NcopAssistantControl {
     if (this.#messagesEl) this.#messagesEl.scrollTop = this.#messagesEl.scrollHeight;
 
     try {
+      // Streaming and narration are mutually exclusive by design. With TTS
+      // on, the reveal is driven BY the speech (see
+      // #animateBubbleTypingWithSpeech) so the two can never drift apart -
+      // real tokens would fight that, and the synced reveal is the better
+      // experience. With narration off there is nothing to sync to, so the
+      // tokens themselves drive the reveal.
+      if (!this.#ttsEnabled || !window.speechSynthesis) {
+        if (await this.#sendStreaming(message, thinkingRow)) return;
+        // Streaming could not start; fall through to the buffered endpoint.
+      }
       const res = await fetch(CHAT_ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

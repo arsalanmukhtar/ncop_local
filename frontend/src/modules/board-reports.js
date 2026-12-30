@@ -642,6 +642,7 @@ export function alertRoll(doc, days, provinces, h) {
         if (r.people) out.people = Math.max(out.people, r.people);
         if (!out.eg && r.eg) out.eg = r.eg;
         for (const t of r.sit || []) if (!out.sit.some((x) => x.what === t.what)) out.sit.push(t);
+        // (region filtering happens once below, against the districts this sheet ended up naming)
         if (!out.byProv.has(w.p)) out.byProv.set(w.p, new Set());
         for (const n of w.d || []) {
           out.d.add(n);
@@ -660,6 +661,24 @@ export function alertRoll(doc, days, provinces, h) {
   // Keep it only when its district is one this sheet is about; an example from somewhere else
   // is worse than none, because the reader has no way to tell it is somewhere else.
   if (out.eg && !out.d.has(String(out.eg).split(":")[0].trim())) out.eg = null;
+  // The same test for the knock-on effects. A record spans the country, so a sheet filtered to
+  // Punjab was free to print "N-35: 64 km passable only with chains" about Mansehra - a road in
+  // a province this sheet does not speak for, with nothing on the line to say so. An effect is
+  // kept only when it is in a district the sheet actually names, and it is then PREFIXED with
+  // that district, because "219 km of road" with no place on it is not a usable sentence.
+  // An effect that arrives with no district at all (an older board document, or a national
+  // signal) is kept as it was: dropping it would lose a true statement over a missing field.
+  out.sit = out.sit
+    .filter((t) => !(t.where || []).length || (t.where || []).some((n) => out.d.has(n)))
+    .map((t) => {
+      const here = (t.where || []).filter((n) => out.d.has(n));
+      return here.length ? { ...t, what: `${listed(here)} \u2014 ${t.what}` } : t;
+    })
+    // Worst first, the same order the sheet puts everything else in: a road likely to be blocked
+    // outranks one likely to have low visibility however many kilometres of it there are, so the
+    // level leads and the size only separates effects of equal severity. Both come off the
+    // signal; an effect carrying neither keeps the order it arrived in.
+    .sort((a, b) => ((b.lvl || 0) - (a.lvl || 0)) || ((b.mag || 0) - (a.mag || 0)));
   return out.d.size ? out : null;
 }
 
@@ -693,17 +712,97 @@ export function alertBounds(doc, provinces) {
  * applies, which is the one thing a warning may not do. Past three provinces it is a national
  * sheet and says so, and the map pulls back to the whole country.
  */
+/**
+ * The window an alert sheet covers: the one the operator has on the board, not a fixed week.
+ *
+ * The board offers two kinds of timescale and this honours both. A ROLLING window (24, 48 or
+ * 72 hours) comes through watchScope, exactly as the weather sheet reads it, so the two
+ * products can never disagree about what "the next 24 hours" means. A CALENDAR window (Today,
+ * 3, 7, 10 or 15 days) is a count of days, and `days` is how many the operator picked.
+ *
+ * Before this, an alert always covered the hazard's whole horizon - up to fifteen days - however
+ * short a window was selected, so a sheet produced while looking at Today could name districts
+ * flagged a fortnight out. The hazard's own horizon still caps it: a window cannot ask for days
+ * a lane does not reach.
+ */
+export function reportScope(ctx) {
+  if (ctx?.win?.hours) return watchScope(ctx.win);
+  const days = Math.max(1, Math.min(15, Number(ctx?.days) || 6));
+  return { hours: 0, days,
+           label: days === 1 ? "Today" : `${days}-day`,
+           title: days === 1 ? "Today" : `${days}-Day`,
+           slug: days === 1 ? "today" : `${days}d` };
+}
+
+/**
+ * Every road effect this hazard has, district by district, for the annex.
+ *
+ * The sheet's Impact section carries ONE sentence per effect kind - the worst - because a DEW
+ * page is read standing up and a column of thirty roads is not read at all. But the detail is
+ * worth having, so the whole list goes behind the page break with the method, where an operator
+ * who is dispatching rather than deciding can work through it.
+ *
+ * IT COSTS NOTHING TO SEND. These are the signals the board already attaches to each district
+ * (`districts[].sit`, situation.py), already in the browser, already drawn on the district cards.
+ * Nothing extra is fetched and nothing is added to the payload: this reads what is there.
+ *
+ * `doc.situation.hazard` is the server's own kind -> hazard map (board_outlook.SIT_HAZARD),
+ * published rather than copied so the two cannot drift.
+ */
+export function roadDetail(doc, h, days, provinces) {
+  const of = doc?.situation?.hazard || {};
+  // Only the effects that are about a road. The hazard map also carries barrage readings and
+  // reservoir storage, which belong to flood but not under a heading about roads.
+  const road = new Set(doc?.situation?.road_kinds || []);
+  const inWindow = new Set((days || []).map((d) => d.day));
+  const dateOf = Object.fromEntries((days || []).map((d) => [d.day, d.date]));
+  const rows = [];
+  for (const d of doc?.districts || []) {
+    if (provinces && !provinces.has(d.province)) continue;
+    for (const s of d.sit || []) {
+      if (of[s.k] !== h || !road.has(s.k)) continue;
+      // A standing effect carries no day and belongs to every window; a dated one has to fall
+      // inside the window the sheet is about, exactly like every other figure on it.
+      if (s.day != null && !inWindow.has(s.day)) continue;
+      rows.push({ district: d.name, province: d.province, kind: s.k, day: s.day,
+                  date: s.day == null ? null : dateOf[s.day], lvl: s.lvl || 0,
+                  km: s.mag || null, what: s.what || "", why: s.why || "", detail: s.detail || "" });
+    }
+  }
+  // Worst first, then longest, then by district - the order the sheet puts everything else in.
+  rows.sort((a, b) => (b.lvl - a.lvl) || ((b.km || 0) - (a.km || 0))
+    || a.district.localeCompare(b.district) || ((a.day ?? 99) - (b.day ?? 99)));
+  return rows;
+}
+
+/** How the sheet says which window it covers, in words an operator reads the same way the
+ *  board's own window tooltips put it. */
+export function scopeSentence(scope) {
+  if (scope.hours) {
+    return `This sheet covers a ROLLING WINDOW: the next ${scope.hours} hours`
+      + (scope.from ? ` (${pktPlain(scope.from)} to ${pktPlain(scope.to)} PKT)` : "")
+      + ". Every hazard on the board is bucketed by day, so a window selects the forecast days "
+      + "that OVERLAP it - it reads early, never late.";
+  }
+  return scope.days === 1
+    ? "This sheet covers TODAY only, in Pakistan time, however much of it is left."
+    : `This sheet covers the next ${scope.days} calendar days in Pakistan time, starting today.`;
+}
+
 export function alertScope(ctx) {
   const { doc, hazard: h } = ctx;
+  const scope = ctx.scope || reportScope(ctx);
   const filter = ctx.provinces && ctx.provinces.size ? new Set(ctx.provinces) : null;
-  const days = daysFor(doc, h);
+  // scope.days is a COUNT and d.day is zero-based, so the last day wanted is days - 1. The
+  // hazard's published horizon still caps it inside daysFor.
+  const days = daysFor(doc, h, scope.days - 1);
   const s = alertRoll(doc, days, filter, h);
   const reach = [...(s?.provs || [])].sort(provSort);
   const provs = filter || (reach.length && reach.length <= 3 ? new Set(reach) : null);
   const label = filter ? listed([...filter].sort(provSort).map(provShort))
     : provs ? listed(reach.map(provShort))
       : (ctx.regionLabel || "Pakistan");
-  return { days, s, provs, reach, label, bounds: alertBounds(doc, provs) };
+  return { days, s, provs, reach, label, scope, bounds: alertBounds(doc, provs) };
 }
 
 /**
@@ -738,10 +837,13 @@ export function buildAlertHtml(ctx) {
 
   if (!s) {
     return head(`NDMA \u2014 ${name} alert report`,
-      `<h1 class="t">${esc(TITLE)} of ${esc(sc.label)}</h1>
+      `<h1 class="t">${esc(TITLE)} of ${esc(sc.label)} <span class="dt">(${esc(sc.scope.label)})</span></h1>
        <p>The board carries no ${esc(name.toLowerCase())} worth alerting on in ${esc(sc.label)}
-       within its ${horizonFor(doc, h)}-day horizon for this hazard. An alert sheet is not
-       written for a quiet lane.</p>${methodNote(doc, [h])}`);
+       within ${sc.scope.hours ? `the next ${sc.scope.hours} hours`
+         : sc.scope.days === 1 ? "today" : `the next ${sc.scope.days} days`}. An alert sheet is
+       not written for a quiet lane. This hazard's own horizon is
+       ${horizonFor(doc, h)} days, so a longer window may well find something.</p>
+       <p class="note">${esc(scopeSentence(sc.scope))}</p>${methodNote(doc, [h])}`);
   }
 
   const dys = [...s.days].sort((a, b) => a - b);
@@ -798,7 +900,7 @@ export function buildAlertHtml(ctx) {
     `<div class="sec${cls ? ` ${cls}` : ""}"><div class="h">${en} / <span class="ur">${ur}</span></div><div>${body}</div></div>`;
 
   return head(`NDMA \u2014 ${TITLE.toLowerCase()}, ${sc.label}`, `
-<h1 class="t">${esc(TITLE)} of ${esc(sc.label)}${span ? ` <span class="dt">(${esc(span)})</span>` : ""}</h1>
+<h1 class="t">${esc(TITLE)} of ${esc(sc.label)} <span class="dt">(${esc(sc.scope.label)}${span ? `, ${esc(span)}` : ""})</span></h1>
 <table class="pil"><tr>
   <td><div class="k">Alert Level</div>${chip}</td>
   <td><div class="k">Reported</div><span class="badge g">${esc(dmy(doc.generated_at || doc.today))}</span></td>
@@ -813,6 +915,8 @@ ${sec("Early Warning", "&#1575;&#1576;&#1578;&#1583;&#1575;&#1574;&#1740; &#1608
   `Issued from the NDMA Decision Board, board run ${esc(doc.generated_at || "")}, reading
    ${esc(s.src || "the board's sources")}. <b>DEW reference: to be assigned by NDMA</b> \u2014 the
    board does not allocate one.`)}
+${sec("Validity", "&#1605;&#1583;&#1578;", esc(scopeSentence(sc.scope))
+  + (sc.scope.hours ? ` The hazard's own forecast horizon is ${horizonFor(doc, h)} days.` : ""))}
 ${sec("Category", "&#1602;&#1587;&#1605;", esc(name) + ".")}
 ${sec("Description", "&#1578;&#1601;&#1589;&#1740;&#1604;", desc)}
 ${sec("Impact", "&#1575;&#1579;&#1585;&#1575;&#1578;", impact || "<i>The board carries no impact wording for this lane.</i>")}
@@ -821,12 +925,46 @@ ${sec("Location", "&#1605;&#1602;&#1575;&#1605;", loc || esc(surrounds(nm, 12)),
 ${miss.length ? `<div class="note" style="color:#a11">This sheet is missing ${esc(miss.join(", "))}
   (Mileti &amp; Sorensen, ORNL-6609): a warning without all five is read, believed and acted on less.</div>` : ""}
 <div class="annex">
+${roadAnnex(doc, h, days, sc)}
 <div class="note"><b>Alert level, in the board's own terms.</b> Low = Watch, Medium = Advisory,
   High = Warning, Very high = Severe. The plain words are what this sheet prints; the board's
   ladder is what produced them, and the two are one-to-one. Coverage
   (&ldquo;${coverage(share)}&rdquo;) is measured against the area of ${esc(sc.label)}, the
   region this sheet is about, not against the country.</div>
 ${methodNote(doc, [h])}</div>`);
+}
+
+/**
+ * The road annex: every stretch this hazard reaches, district by district.
+ *
+ * Page one stays a DEW sheet - one map, short sections, one sentence per effect. This sits behind
+ * the page break beside the method, for the person who has to dispatch rather than decide. It is
+ * a table rather than a grid because Word has to read it, the same reason the weekly sheet is.
+ *
+ * The caveat under it is not optional. NCOP has no live road-closure feed, every class here is
+ * what a FORECAST implies for a road, and the two networks overlap and are never added.
+ */
+function roadAnnex(doc, h, days, sc) {
+  const rows = roadDetail(doc, h, days, sc.provs);
+  if (!rows.length) return "";
+  const kinds = doc.situation?.kinds || {};
+  const total = rows.reduce((s, r) => s + (r.km || 0), 0);
+  const body = rows.map((r) => `<tr>
+      <td class="d">${esc(r.district)}</td>
+      <td class="w">${esc(r.date ? dmy(r.date) : "standing")}</td>
+      <td class="k">${esc(kinds[r.kind] || r.kind)}</td>
+      <td>${esc(r.what)}</td></tr>`).join("");
+  return `<div class="note roadx"><b>Roads this ${esc(String(doc.hazards?.[h] || h).toLowerCase())}
+    reaches, stretch by stretch.</b> ${rows.length} effect${rows.length > 1 ? "s" : ""} the board
+    has worked out across ${esc(sc.label)}${total ? `, covering about ${total.toLocaleString("en-GB", { maximumFractionDigits: 0 })} km of road` : ""}.
+    Worst first. Page one names only the worst of each kind, because a DEW sheet is read standing up.
+    <table class="rx"><thead><tr><th>District</th><th>Day</th><th>Effect</th><th>What the forecast implies for the road</th></tr></thead>
+    <tbody>${body}</tbody></table>
+    <i>A screening assessment, not an observation and not a closure: the board carries no live
+    road-closure feed, so every line is what a forecast implies for a road. The national network
+    (NHA codes) and the wider OpenStreetMap network overlap and are counted separately - the two
+    figures are never added. Kilometres are sampled every ${esc(String(doc.situation?.step_km || 0.5))} km along each
+    route.</i></div>`;
 }
 
 /**
@@ -931,6 +1069,18 @@ const ALERT_CSS = `
      page that is printed, photographed and circulated is the alert on its own. */
   .a .annex { page-break-before:always; break-before:page; }
   .a .annex .note:first-child { border-top:0; margin-top:0; padding-top:0; }
+  /* The road annex. A table, not a grid: Word reads tables and ignores grid. */
+  .a table.rx { width:100%; border-collapse:collapse; margin:4pt 0 3pt; font-size:8.2pt; }
+  /* 27 effects on a 7-day sheet runs past one page, so the header repeats and no row is split
+     across the break - the two things a printed table has to do that a screen table does not. */
+  .a table.rx thead { display:table-header-group; }
+  .a table.rx tr { break-inside:avoid; page-break-inside:avoid; }
+  .a table.rx th { text-align:left; background:#eef1f5; color:#1f3864; font-weight:700;
+    padding:2pt 3pt; border:.4pt solid #c3cad6; }
+  .a table.rx td { padding:2pt 3pt; border:.4pt solid #d7dce4; vertical-align:top; }
+  .a table.rx td.d { font-weight:700; white-space:nowrap; }
+  .a table.rx td.w, .a table.rx td.k { white-space:nowrap; color:#334155; }
+  .a .roadx i { display:block; margin-top:2pt; color:#5a6475; font-size:7.6pt; }
 `;
 
 /* ============================================================ B - Weekly weather report */
@@ -1800,6 +1950,9 @@ export async function exportBoardReport(kind, ctx, format, map) {
       // Framed on the province the alert is about, decided once here so the picture and the
       // heading cannot disagree about which region the sheet covers.
       const sc = alertScope(ctx);
+      // Named for the window it covers, for the same reason the weather sheet is: a 24-hour
+      // alert must not reach a registry as though it spoke for the hazard's whole horizon.
+      name = `ncop-alert-${sc.scope.slug}-${stamp}`;
       const [pic, crest] = await Promise.all([alertMap(ctx, sc, map), fetchCrest()]);
       if (pic) pics.set("alert", pic);
       if (crest) pics.set("alogo", crest);

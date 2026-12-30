@@ -98,12 +98,17 @@ class Composition(SimpleTestCase):
                          "import here means a level is being decided in two places")
 
     def test_board_calls_it_without_letting_it_break_the_board(self):
+        """Anchored on the compose CALL, not on the first import of the module. The board imports
+        board_outlook in more than one place now - the situation block publishes its SIT_HAZARD
+        map - and keying on the first import tested whichever one happened to come first."""
         src = open(os.path.join(HERE, "decision_board.py"), encoding="utf-8").read()
-        self.assertIn("board_outlook.compose(", src)
-        i = src.index("from . import board_outlook")
-        self.assertIn("try:", src[max(0, i - 400):i],
+        i = src.index("board_outlook.compose(")
+        head = src[max(0, i - 400):i]
+        self.assertIn("try:", head,
                       "the outlook is composed inside a try: a wording bug must cost the Outlook "
                       "tab, not the whole board")
+        self.assertIn("except Exception", src[i:i + 600],
+                      "and the except has to be right there, not swallowed by an outer handler")
 
     def test_compose_is_deterministic(self):
         a, b = _doc(), _doc()
@@ -465,3 +470,72 @@ class FrontendParity(SimpleTestCase):
         self.assertEqual(hits, [], "the Outlook tab must take every colour from an NCOP theme "
                                    "variable; only the hazard-level colours are set directly, and "
                                    f"those arrive inline from the board document: {hits}")
+
+
+class TheWorstKnockOnEffectIsTheOneQuoted(SimpleTestCase):
+    """One sentence per kind per record, and it must be the WORST of them.
+
+    Before this it was whichever district the loop met first. Measured on the 28 Dec 12Z run, the
+    day-4 fog line came out as "3 km of trunk, primary and secondary road" while Narowal, further
+    down the district list, had 219 km of it - the reader was shown the smallest example there
+    was. `mag` is the signal's size in its own unit (situation._sig); a kind that has no size
+    keeps first-come behaviour exactly as before.
+    """
+
+    def _dists(self, sigs):
+        return [{"i": i, "name": n, "province": "Punjab",
+                 "hazards": [{"h": "fog", "lvl": 2, "day": 0, "v": "fog", "src": "ECMWF IFS",
+                              "conf": 0.7}],
+                 "sit": [s]}
+                for i, (n, s) in enumerate(sigs)]
+
+    def _sig(self, what, mag=None, lvl=2, kind="fog_road", where=None):
+        s = {"k": kind, "lvl": lvl, "day": 0, "where": where if where is not None else [],
+             "why": "saturated air", "detail": None, "conf": 0.7, "what": what}
+        if mag is not None:
+            s["mag"] = mag
+        return s
+
+    def _fog_sit(self, dists):
+        doc = bo.compose(dists, HAZARDS, LADDER,
+                         situation={"kinds": {"fog_road": "Low visibility on roads"}},
+                         today=date(2026, 12, 8))
+        return [s for d in doc["days"] for r in d["recs"] if r["h"] == "fog" for s in r["sit"]]
+
+    def test_the_biggest_one_wins_whatever_order_it_arrives_in(self):
+        for order in ([("Small", 3.0), ("Narowal", 219.0)], [("Narowal", 219.0), ("Small", 3.0)]):
+            sit = self._fog_sit(self._dists([(n, self._sig(f"{km:,.0f} km", mag=km)) for n, km in order]))
+            self.assertEqual(len(sit), 1, "more than one sentence of a kind was kept")
+            self.assertIn("219 km", sit[0]["what"], f"arrival order {order} chose the smaller one")
+
+    def test_severity_still_beats_size(self):
+        """A road likely to be BLOCKED outranks one likely to have low visibility however many
+        kilometres of it there are, so the level leads and the size only separates equals."""
+        dists = self._dists([("A", self._sig("260 km of low visibility", mag=260.0, lvl=2)),
+                             ("B", self._sig("12 km likely blocked", mag=12.0, lvl=4))])
+        # Both are the same kind here only so that one of them has to be dropped.
+        sit = self._fog_sit(dists)
+        self.assertEqual(len(sit), 1)
+        self.assertIn("blocked", sit[0]["what"])
+
+    def test_a_kind_with_no_size_keeps_the_order_it_had(self):
+        sit = self._fog_sit(self._dists([("A", self._sig("first")), ("B", self._sig("second"))]))
+        self.assertEqual(len(sit), 1)
+        self.assertEqual(sit[0]["what"], "first")
+
+    def test_the_effect_says_where_it_is(self):
+        """A knock-on sentence used to arrive with no district on it, so a sheet filtered to one
+        province could print a road in another and the reader had no way to tell. The names come
+        off the signal, and board-reports.js filters and prefixes with them."""
+        sit = self._fog_sit(self._dists([("Narowal", self._sig("219 km", mag=219.0,
+                                                               where=["Narowal", "Sialkot"]))]))
+        self.assertEqual(sit[0]["where"], ["Narowal", "Sialkot"])
+
+    def test_how_the_choice_was_made_is_not_published(self):
+        sit = self._fog_sit(self._dists([("Narowal", self._sig("219 km", mag=219.0))]))
+        self.assertNotIn("_rank", sit[0])
+        self.assertEqual(sit[0]["lvl"], 2)
+        self.assertEqual(sit[0]["mag"], 219.0)
+
+    def test_low_visibility_on_roads_is_filed_under_fog(self):
+        self.assertEqual(bo.SIT_HAZARD["fog_road"], "fog")

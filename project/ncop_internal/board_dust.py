@@ -108,6 +108,37 @@ def _day_means(block):
     return {d: tot[d] / cnt[d] for d in tot if cnt[d] >= MIN_HOURS_FOR_A_DAY}
 
 
+ROLL_H = 24                     # the window BOUNDS are published over; see rolling_means
+
+
+def rolling_means(block):
+    """PKT hour -> the mean dust over the 24 hours ENDING at that hour, for one location.
+
+    The hourly values are already in the response `_day_means` reads; until now they were
+    averaged into whole days and thrown away. BOUNDS are a 24-HOUR mean (WHO's PM10 figures
+    are 24-hour guidelines), so a rolling 24-hour window is the only sub-daily read that
+    keeps them meaning what they say - a single hour graded against a 24-hour guideline
+    would over-read a dust front badly. This is the same reasoning board_hourly applies to
+    rain and snow, and the same reason it reaches into an earlier run: a window ending early
+    in the series needs hours from before it, which is what PAST_DAYS supplies.
+    """
+    h = block.get("hourly") or {}
+    times, vals = h.get("time") or [], h.get(VAR) or []
+    out = {}
+    buf = []                                   # the last ROLL_H (value, time) in order
+    for k, t in enumerate(times):
+        v = vals[k] if k < len(vals) else None
+        if v is None:
+            buf = []                           # a gap breaks the window rather than bridging it
+            continue
+        buf.append(float(v))
+        if len(buf) > ROLL_H:
+            buf.pop(0)
+        if len(buf) == ROLL_H:
+            out[t] = sum(buf) / ROLL_H
+    return out
+
+
 def forecast(force=False):
     """(state, doc) for the dust forecast. One request for every district, cached for an hour."""
     with _lock:
@@ -121,7 +152,12 @@ def forecast(force=False):
         r = hc._sess().get(URL, timeout=TIMEOUT_S, params={
             "latitude": ",".join(f"{p[3]:.3f}" for p in pts),
             "longitude": ",".join(f"{p[2]:.3f}" for p in pts),
-            "hourly": VAR, "forecast_days": DAYS, "timezone": "Asia/Karachi"})
+            # past_days=1 is what lets a rolling 24-hour window ending in the first hours of
+            # today close at all - without it the earliest steps of the board's 24 h window,
+            # the ones that matter most, would have no dust. It is the SAME single request,
+            # one extra day of hourly values out of eight.
+            "hourly": VAR, "forecast_days": DAYS, "past_days": 1,
+            "timezone": "Asia/Karachi"})
         r.raise_for_status()
         data = r.json()
     except Exception as e:                       # noqa: BLE001 - any failure means "no dust lane"
@@ -129,10 +165,13 @@ def forecast(force=False):
     blocks = data if isinstance(data, list) else [data]
     if len(blocks) != len(pts):
         return "unavailable", {"error": f"asked for {len(pts)} points, got {len(blocks)}"}
-    by_district = {}
+    by_district, roll = {}, {}
     for (i, _name, _lon, _lat), b in zip(pts, blocks):
         by_district[i] = _day_means(b)
-    doc = {"by_district": by_district, "n": len(pts),
+        roll[i] = rolling_means(b)
+    # `rolling` is server-side only: board_hourly samples it at the board's own steps and
+    # publishes those, so the whole hour-by-hour series never travels to a browser.
+    doc = {"by_district": by_district, "rolling": roll, "n": len(pts),
            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with _lock:
         _cache["at"], _cache["doc"] = time.time(), doc

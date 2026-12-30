@@ -55,6 +55,7 @@ class EveryModuleParses(SimpleTestCase):
         board = [c for c in RAIL_CONTROLS if "Snow on roads" in (c.get("description") or "")]
         self.assertEqual(len(board), 1)
         text = board[0]["description"]
-        for word in ("Snow slides", "Landslides", "Dense fog", "River floods"):
+        for word in ("Snow slides", "Landslides", "Dense fog", "River floods",
+                     "Water over roads", "Ice on roads"):
             self.assertIn(word, text)
-        self.assertEqual(len(bs.HAZARDS), 5)
+        self.assertEqual(len(bs.HAZARDS), 7)

@@ -1,5 +1,5 @@
 from django.urls import path
-from .chatbot import NcopAssistantChatView, NcopAssistantModelsView
+from .chatbot import NcopAssistantChatStreamView, NcopAssistantChatView, NcopAssistantModelsView
 from .translate import NcopTranslateView
 from .flood_model_views import FloodModelRunView, FloodModelStatusView, FloodModelAhpBuildingsInViewView, FloodModelPrewarmCustomAoiView, FloodModelExportView, FloodModelReportExportView
 from .iwmi_flood_views import (
@@ -283,6 +283,11 @@ urlpatterns = [
         "api/assistant/chat/",
         NcopAssistantChatView.as_view(),
         name="ncop-assistant-chat",
+    ),
+    path(
+        "api/assistant/chat/stream/",
+        NcopAssistantChatStreamView.as_view(),
+        name="ncop-assistant-chat-stream",
     ),
     # Model picker — see chat_engine.SUPPORTED_MODELS / NcopAssistantModelsView.
     path(

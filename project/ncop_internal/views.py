@@ -49,6 +49,7 @@ from xml.etree import ElementTree as ET
 from dataclasses import dataclass, asdict
 from urllib.parse import urlencode
 from datetime import datetime, timedelta
+from datetime import timezone as _dt_tz
 from requests.adapters import HTTPAdapter
 from PIL import Image, ImageDraw, ImageFont
 from functools import lru_cache
@@ -767,6 +768,81 @@ _metno_session.mount("https://", HTTPAdapter(max_retries=_heatwave_retry(),
                                              pool_connections=8, pool_maxsize=16))
 
 
+def _metno_daily_forecast(lat, lon):
+    """A daily forecast from MET Norway, for when Open-Meteo has nothing left to give.
+
+    WHY THIS EXISTS. Open-Meteo's free tier has a DAILY request limit, and when it is spent
+    it answers 429 "try again tomorrow" for the rest of the day. The quota gate
+    (_om_quota_blocked) then stops NCOP calling again - correctly, it must not hammer a
+    refusal - but that left HeatwaveDetailView with nothing to return but a 502, so every
+    popup chart and the assistant's own forecast tool went dark for up to ~15 hours.
+    Measured 23 Dec 2026: Islamabad returned 429 "Daily API request limit exceeded", and the
+    assistant answered "the forecast is currently unavailable". The current-conditions view
+    already falls back here (_metno_city); the forecast one did not.
+
+    WHAT IT CAN AND CANNOT REPLACE. MET Norway Locationforecast reaches about nine days, so
+    it stands in for type=forecast only. type=seasonal (six months) and type=climate (multi-
+    year projection) have no equivalent here and are deliberately left to fail as before -
+    a nine-day forecast must never be dressed up as a seasonal outlook.
+
+    WHAT IT PUBLISHES. Lowest temperature, highest temperature and total precipitation, and
+    nothing else. The Open-Meteo payload also carries humidity and apparent temperature;
+    those are NOT filled from a source that does not measure them in this form, exactly as
+    board_models does when the same fallback feeds a meteogram. A consumer that reads only
+    daily.time / temperature_2m_max / temperature_2m_min / precipitation_sum - which is what
+    the assistant's tool and the popup chart read - keeps working unchanged.
+
+    Returns the same {"daily": {...}} shape Open-Meteo returns, or None.
+    """
+    from datetime import timezone as _dt_timezone
+
+    from .board_models import METNO_FC_ATTRIB, _metno_days
+
+    pkt = _dt_timezone(timedelta(hours=5))
+    with _HEATWAVE_API_SEMAPHORE:
+        try:
+            r = _metno_session.get(METNO_URL, params={"lat": round(float(lat), 4),
+                                                      "lon": round(float(lon), 4)},
+                                   timeout=METNO_TIMEOUT)
+            if r.status_code != 200:
+                logger.warning("MET Norway forecast non-200 (%s) for %.3f,%.3f",
+                               r.status_code, lat, lon)
+                return None
+            doc = r.json()
+        except Exception as exc:                          # noqa: BLE001
+            logger.warning("MET Norway forecast fetch failed for %.3f,%.3f: %s", lat, lon, exc)
+            return None
+
+    series = ((doc.get("properties") or {}).get("timeseries") or [])
+    if not series:
+        return None
+
+    # Bucketed in PKT, because that is the day Open-Meteo was asked for (timezone=Asia/
+    # Karachi) and the one an operator in Pakistan means by "tomorrow".
+    by_day = _metno_days(series, tz=pkt)
+    # A part-day at either end reads as a cold day or a dry one: the first step is usually
+    # mid-morning and the last is a stub. Only days with a full enough set are published,
+    # which is the same guard board_models.metno_meteogram applies.
+    days = [d for d in sorted(by_day) if len(by_day[d]["t"]) >= 4]
+    if not days:
+        return None
+
+    return {
+        "daily": {
+            "time": days,
+            "temperature_2m_max": [round(max(by_day[d]["t"]), 1) for d in days],
+            "temperature_2m_min": [round(min(by_day[d]["t"]), 1) for d in days],
+            "precipitation_sum": [round(by_day[d]["p"], 1) if by_day[d]["seen"] else None
+                                  for d in days],
+        },
+        "source": "met_norway",
+        "attribution": METNO_FC_ATTRIB,
+        "source_note": ("Open-Meteo's daily allowance was spent, so this is MET Norway's "
+                        "forecast instead. It reaches about nine days and carries "
+                        "temperature and precipitation only - no humidity or feels-like."),
+    }
+
+
 def _metno_city(city):
     """One city's current conditions from MET Norway, from disk where still fresh, else fetched."""
     ck = f"metno-now:{city['name']}:{round(float(city['lat']), 3)}:{round(float(city['lon']), 3)}"
@@ -1323,6 +1399,26 @@ class HeatwaveDetailView(View):
                 stale_marked = dict(stale)
                 stale_marked["stale"] = True
                 return JsonResponse(stale_marked)
+
+            # Still nothing. For a plain forecast there is a second, free upstream that
+            # needs no key and no quota - see _metno_daily_forecast for what it can and
+            # cannot stand in for. Tried AFTER the stale entry on purpose: a four-hour-old
+            # Open-Meteo forecast is the series these charts were built on, so it is the
+            # better answer while it lasts. Cached under its OWN key so it can never be
+            # served later as though Open-Meteo had returned it, and so the moment the
+            # allowance resets Open-Meteo is used again.
+            if kind == "forecast":
+                metno_key = f"detail-metno:{key}"
+                fb = _heatwave_disk_get(metno_key, disk_ttl)
+                if fb is None:
+                    fb = _metno_daily_forecast(lat, lon)
+                    if fb is not None:
+                        _heatwave_disk_put(metno_key, fb)
+                if fb is not None:
+                    payload = {"type": kind, "lat": lat, "lon": lon, "data": fb,
+                               "source": "met_norway", "fallback": True}
+                    return JsonResponse(payload)
+
             return JsonResponse(
                 {"error": "upstream fetch failed", "type": kind, "detail": err or {}},
                 status=502,
@@ -9226,18 +9322,18 @@ def _mon_get_bytes(path, params=None, timeout=_MON_TIMEOUT):
 # element legend (nothing legend-shaped was findable in the SPA chunks).
 _MON_PRED_ELEMENTS = {
     # ---- Precipitation (accumulation windows) --------------------------
-    "hourtpe":   {"data_type": "WRFPRS", "element": "HOURTPE",   "label": "3h Precipitation",  "unit": "mm",
+    "hourtpe":   {"data_type": "WRFPRS", "element": "HOURTPE",   "dense_step_h": 1, "label": "3h Precipitation",  "unit": "mm",
                   "stops": [(0.1, (185, 244, 171)), (2.5, (111, 218, 111)), (5, (56, 188, 57)),
                             (10, (37, 144, 38)),    (25, (98, 184, 255)),  (50, (0, 0, 252)),
                             (100, (250, 0, 250))]},
-    "sixtpe":    {"data_type": "WRFPRS", "element": "SIXTPE",    "label": "6h Precipitation",  "unit": "mm",
+    "sixtpe":    {"data_type": "WRFPRS", "element": "SIXTPE",    "dense_step_h": 2, "label": "6h Precipitation",  "unit": "mm",
                   "stops": [(0.01, (166, 242, 143)), (2.5, (111, 218, 111)), (5, (56, 188, 57)),
                             (10, (37, 144, 38)),     (25, (98, 184, 255)),   (50, (0, 0, 252)),
                             (100, (250, 0, 250))]},
-    "twelvetpe": {"data_type": "WRFPRS", "element": "TWELVETPE", "label": "12h Precipitation", "unit": "mm",
+    "twelvetpe": {"data_type": "WRFPRS", "element": "TWELVETPE", "dense_step_h": 3, "label": "12h Precipitation", "unit": "mm",
                   "stops": [(0.1, (166, 242, 143)), (5, (61, 186, 61)),  (15, (97, 184, 255)),
                             (30, (0, 0, 255)),       (70, (250, 0, 250)), (140, (128, 0, 64))]},
-    "daytpe":    {"data_type": "WRFPRS", "element": "DAYTPE",    "label": "24h Precipitation", "unit": "mm",
+    "daytpe":    {"data_type": "WRFPRS", "element": "DAYTPE",    "dense_step_h": 6, "label": "24h Precipitation", "unit": "mm",
                   "stops": [(0.1, (166, 242, 143)), (10, (61, 186, 61)),  (25, (97, 184, 255)),
                             (50, (0, 0, 255)),       (100, (250, 0, 250)), (250, (128, 0, 64))]},
 
@@ -9245,7 +9341,7 @@ _MON_PRED_ELEMENTS = {
     # 2m Temperature — WRFPRS is the Pakistan-tuned model, first choice
     # over GDFS.  Ramp: purple → blue → cyan → green → yellow → red across
     # -30..+45 °C, freezing at cyan (0 °C).
-    "temp2m":       {"data_type": "WRFPRS", "element": "TEM",  "label": "2m Temperature",   "unit": "°C",
+    "temp2m":       {"data_type": "WRFPRS", "element": "TEM",  "dense_step_h": 1, "label": "2m Temperature",   "unit": "°C",
                      "stops": [(-30, (128, 0, 128)), (-15, (0, 0, 255)),   (0, (0, 255, 255)),
                                (10,  (0, 255, 0)),    (20,  (255, 255, 0)), (30, (255, 128, 0)),
                                (40,  (255, 0, 0)),    (45,  (128, 0, 0))]},
@@ -9259,7 +9355,7 @@ _MON_PRED_ELEMENTS = {
     # texture per layer, unusable in a browser).  Clipping to a generous
     # South-Asia box (55E-80E, 20N-40N) covers Pakistan + neighbours and
     # brings the texture down to <1 MB per frame.
-    "cloud_cover":  {"data_type": "GDFS",   "element": "TCC",  "label": "Total Cloud Cover", "unit": "%",
+    "cloud_cover":  {"data_type": "GDFS",   "element": "TCC",  "dense_step_h": 3, "label": "Total Cloud Cover", "unit": "%",
                      "bbox": (55, 20, 80, 40),
                      "stops": [(0, (220, 220, 220)), (25, (180, 180, 180)), (50, (140, 140, 140)),
                                (75, (100, 100, 100)), (100, (60, 60, 60))]},
@@ -9268,7 +9364,7 @@ _MON_PRED_ELEMENTS = {
     # instead, less operator-friendly).  Brown (dry) → tan → cream → blue
     # → deep blue (saturated) — standard met visualisation.  Same bbox
     # clipping rationale as cloud_cover — global GDFS grid.
-    "rel_humidity": {"data_type": "GDFS",   "element": "RHU",  "label": "Relative Humidity", "unit": "%",
+    "rel_humidity": {"data_type": "GDFS",   "element": "RHU",  "dense_step_h": 3, "label": "Relative Humidity", "unit": "%",
                      "bbox": (55, 20, 80, 40),
                      "stops": [(0, (140, 100, 60)), (20, (200, 170, 120)), (40, (240, 220, 180)),
                                (60, (200, 230, 250)), (80, (100, 150, 220)), (100, (0, 50, 180))]},
@@ -9283,7 +9379,7 @@ _MON_PRED_ELEMENTS = {
     # Data-type picks: TMAX2M / TMIN2M live in GDFS (80 frames — WRFPRS
     # does not publish these); VMAX10M lives in ICON (42 frames — no other
     # published model exposes it).
-    "ext_high_temp": {"data_type": "GDFS", "element": "TMAX2M",  "label": "24h Extreme High Temperature", "unit": "°C",
+    "ext_high_temp": {"data_type": "GDFS", "element": "TMAX2M",  "dense_step_h": 3, "label": "24h Extreme High Temperature", "unit": "°C",
                       "bbox": (55, 20, 80, 40),
                       # Extended range for heat extremes over Pakistan
                       # summer (up to 55 °C observed in Sindh).
@@ -9291,7 +9387,7 @@ _MON_PRED_ELEMENTS = {
                                 (35, (200, 220, 0)),  (40, (255, 165, 0)),  (45, (255, 0, 0)),
                                 (50, (180, 0, 60)),   (55, (100, 0, 0))]},
 
-    "ext_low_temp":  {"data_type": "GDFS", "element": "TMIN2M",  "label": "24h Extreme Low Temperature",  "unit": "°C",
+    "ext_low_temp":  {"data_type": "GDFS", "element": "TMIN2M",  "dense_step_h": 3, "label": "24h Extreme Low Temperature",  "unit": "°C",
                       "bbox": (55, 20, 80, 40),
                       # Winter extremes over the northern belt reach -30 °C.
                       "stops": [(-40, (80, 0, 128)),   (-20, (0, 0, 200)),    (-10, (0, 130, 255)),
@@ -9373,30 +9469,86 @@ def _mon_pred_ramp_file(element_key):
     return path
 
 
-_PRED_DENSE_HOURS       = 48   # keep every hour through this point
-_PRED_SPARSE_STEP_HOURS = 6    # then thin to every N hours
+# Measured against the live vendor API on 30 December 2026. The two models behind these nine
+# layers do NOT share a cadence or a reach, and neither matches what this thinning used to assume:
+#
+#   WRFPRS (hourtpe/sixtpe/twelvetpe/daytpe/temp2m)   1-hourly, +0..78 h, ONE run a day (00Z)
+#   GDFS   (cloud_cover/ext_high_temp/ext_low_temp)   3-hourly, +3..240 h, TWO runs a day (00/12Z)
+#   GDFS   (rel_humidity)                             RAGGED 3/6/9/12 h, +3..228 h
+#
+# Two things follow, and both used to be wrong here.
+#
+# 1. THE DENSE WINDOW IS MEASURED FROM NOW, NOT FROM THE RUN. WRFPRS runs once a day and was
+#    29.1 h old when this was measured, so "every hour through +48 h of the run" gave hourly
+#    detail only to 19 h ahead of the operator and 6-hourly after that - and registered 27 of
+#    hourtpe's 51 frames, and 30 of temp2m's 54, for times that had ALREADY PASSED. Each of those
+#    costs an auth HTTP fetch plus a GDAL warp plus a colour-relief pass, so they were the
+#    expensive half of the request as well as the useless half.
+#
+# 2. THE SPARSE TAIL SPACES BY ELAPSED TIME, NOT BY A MODULO. `hours_out % 6 == 0` assumes the
+#    source publishes on a regular grid. rel_humidity does not: its gaps run 3, 6, 9 and 12 h, and
+#    the modulo rule dropped 21 of its 55 frames including leads 141 and 147, leaving a 24-hour
+#    hole between 132 and 156. Greedy spacing keeps coverage wherever the frames actually land.
+# 3. THE USEFUL STEP SCALES WITH THE ACCUMULATION WINDOW. All four precipitation layers publish
+#    EVERY HOUR, and at leads 24, 25, 26 ... - a lead a discrete 24-hour bucket cannot have. They
+#    are ROLLING totals, so consecutive 24h frames an hour apart share 23 of their 24 hours and
+#    differ by about a twenty-fourth of their content. Sampling a rolling 24-hour total hourly is
+#    24x redundant; sampling a rolling 3-hour total hourly is not. So the dense step is set per
+#    element to roughly a quarter of its own window, which is what `dense_step_h` carries in
+#    _MON_PRED_ELEMENTS below. State quantities (temperature, cloud, humidity) have no window and
+#    take the model's native cadence.
+_PRED_DENSE_HOURS       = 48   # how far ahead OF NOW the dense step applies
+_PRED_SPARSE_STEP_HOURS = 6    # beyond that, at most one frame per this many hours
+_PRED_KEEP_PAST_HOURS   = 3    # one step behind now, so the current hour is always bracketed
+_PRED_STALE_TAIL        = 8    # if a run is so old that nothing is ahead, show this many anyway
 
 
-def _mon_pred_select_steps(ds_list):
-    """Thin the 76-hour frame list — Mapbox image sources are live GPU
-    textures, so registering every one for every layer would balloon
-    memory quickly.  Keep hourly for the first 48 h (the tactically
-    useful window), then 6-hourly for the long tail."""
+def _mon_pred_select_steps(ds_list, now=None, dense_step_h=None):
+    """Thin a frame list to what an operator can actually use.
+
+    Mapbox image sources are live GPU textures and every kept frame costs an auth fetch plus a
+    GDAL warp, so this has to be selective. It selects on VALID TIME against the wall clock, not
+    on lead hour against the run - see the note above _PRED_DENSE_HOURS for what that fixed and
+    what it was measured against.
+
+    Frames already past are dropped, bar one step behind now so the current hour is bracketed
+    rather than falling off the front of the slider. Inside the dense window frames are spaced by
+    `dense_step_h`, which is the element's own useful step - a rolling 24-hour total says nothing
+    new from one hour to the next. Past the window they are spaced by _PRED_SPARSE_STEP_HOURS.
+    Both are spacings in ELAPSED TIME rather than modulo tests, so a model with ragged gaps keeps
+    even coverage instead of holes.
+    """
     def _p(s):
         try: return datetime.fromisoformat(s)
         except Exception: return None
     if not ds_list:
         return []
-    run_dt = _p((ds_list[0] or {}).get("data_time") or "")
-    kept = []
+    now = now or datetime.now(_dt_tz.utc).replace(tzinfo=None)   # vendor times are naive UTC
+    dense = timedelta(hours=max(1, int(dense_step_h or 1)))
+    sparse = max(dense, timedelta(hours=_PRED_SPARSE_STEP_HOURS))
+    rows, unknown = [], []
     for item in ds_list:
-        fc = _p((item or {}).get("forecast_time") or "")
-        if not run_dt or not fc:
-            kept.append(item); continue
-        hours_out = (fc - run_dt).total_seconds() / 3600.0
-        if hours_out <= _PRED_DENSE_HOURS or int(round(hours_out)) % _PRED_SPARSE_STEP_HOURS == 0:
-            kept.append(item)
-    return kept
+        d = item or {}
+        fc = _p(d.get("forecast_time_utc") or d.get("forecast_time") or "")
+        (rows if fc else unknown).append((fc, item))
+    # A frame whose time cannot be read is kept rather than silently dropped: losing a frame is
+    # worse than keeping one too many, and it shows up as a visible oddity instead of a gap.
+    rows.sort(key=lambda r: r[0])
+    floor = now - timedelta(hours=_PRED_KEEP_PAST_HOURS)
+    horizon = now + timedelta(hours=_PRED_DENSE_HOURS)
+    kept, last = [], None
+    for fc, item in rows:
+        if fc < floor:
+            continue
+        step = dense if fc <= horizon else sparse
+        if last is None or (fc - last) >= step:
+            kept.append((fc, item)); last = fc
+    if not kept and rows:
+        # The run is old enough that its whole forecast is in the past - WRFPRS misses a day now
+        # and then (no 25 December run, measured 30 Dec 2026). Show the tail rather than a blank
+        # layer, which reads as broken; the card still prints the run time beside it.
+        kept = rows[-_PRED_STALE_TAIL:]
+    return [it for _, it in unknown] + [it for _, it in kept]
 
 
 def _mon_pred_convert_step(element_key, item):
@@ -9823,7 +9975,7 @@ class PmdMonitorPredictionsAPIView(APIView):
         # private-IP machine that we should not hammer with 30 concurrent
         # downloads.  Order is preserved by dispatching in-order and
         # collecting via the same iteration index.
-        selected = _mon_pred_select_steps(frame_list)
+        selected = _mon_pred_select_steps(frame_list, dense_step_h=cfg.get("dense_step_h"))
         results  = [None] * len(selected)
         if selected:
             from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -9925,7 +10077,7 @@ class PmdMonitorPredictionValueAPIView(APIView):
         except Exception:
             return JsonResponse({"error": "predictions unavailable"}, status=502)
 
-        selected = _mon_pred_select_steps(frame_list)
+        selected = _mon_pred_select_steps(frame_list, dense_step_h=cfg.get("dense_step_h"))
         if not selected:
             return JsonResponse({"error": "no forecast steps available"}, status=502)
 

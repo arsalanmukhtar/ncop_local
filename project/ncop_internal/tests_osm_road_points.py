@@ -43,16 +43,31 @@ class OnlyThroughTrafficClassesAreRated(SimpleTestCase):
         self.assertNotIn("motorway", orp.KEEP)
         self.assertIsNone(orp._base_class("motorway_link"))
 
-    def test_tertiary_is_off_because_it_buys_no_district_that_is_not_already_covered(self):
-        """Measured 14 Dec 2026: trunk+primary+secondary reaches 163/163 districts and gives a
-        rateable road to all 47 with no national road. Tertiary costs 2.3x the points for zero
-        extra reach. Its CODE is kept so a stored `cls` array never changes meaning."""
-        self.assertNotIn("tertiary", orp.KEEP)
+    def test_tertiary_is_on_because_the_question_changed_from_reach_to_depth(self):
+        """Measured 14 Dec 2026, when reach was the question: trunk+primary+secondary already
+        reached 163/163 districts, so tertiary bought 2.3x the points for zero extra reach and
+        was left off. Measured 29 Dec 2026, when DEPTH became the question - the alert sheets
+        now name the individual stretches a hazard reaches, and the fog belt is flat, densely
+        roaded Punjab where a tertiary road carries real traffic - it takes the national
+        network's 25.7% of all vehicle road instead of 10.7%, 161,159 km of 627,623 km, and
+        still fits under the ceiling.
+
+        What must NOT change either way is the code. A stored `cls` array has to keep meaning
+        the same thing across a rebuild, so the codes stay in the same order whatever is kept."""
+        self.assertIn("tertiary", orp.KEEP)
         self.assertIn("tertiary", orp.CLASSES)
-        self.assertIsNone(orp._base_class("tertiary"))
+        self.assertEqual(orp._base_class("tertiary"), "tertiary")
         self.assertEqual(orp.CLASS_CODE["tertiary"], 3)
-        self.assertEqual([orp.CLASS_CODE[c] for c in orp.KEEP], [0, 1, 2],
+        self.assertEqual([orp.CLASS_CODE[c] for c in orp.KEEP], [0, 1, 2, 3],
                          "the codes must stay stable whatever is sampled")
+
+    def test_the_classes_below_tertiary_are_still_refused(self):
+        """Unclassified, residential and service are where 2.3 million points and 466,000 km
+        live. They are also where a road is a lane between fields, which a 25 km forecast cell
+        cannot say anything useful about."""
+        for c in ("unclassified", "residential", "service", "track", "living_street"):
+            self.assertNotIn(c, orp.KEEP)
+            self.assertIsNone(orp._base_class(c))
 
     def test_every_kept_class_has_a_label_an_operator_would_recognise(self):
         for c in orp.KEEP:
@@ -346,8 +361,15 @@ class TheTerrainCacheSurvivesAChangeToGrouping(SimpleTestCase):
 
 class ItRefusesABuildThatWouldBeTooBig(SimpleTestCase):
     def test_there_is_a_ceiling_and_it_is_not_absurd(self):
-        self.assertGreater(orp.MAX_POINTS, 153_845, "the measured build must fit under it")
-        self.assertLess(orp.MAX_POINTS, 2_000_000)
+        """Measured 29 December 2026 with tertiary on: 1,404,184 ways read, 97,608 kept, 13,521
+        roads, 361,953 points. That is more than a kilometres-divided-by-step estimate predicts
+        (322,318), because each way is sampled along its OWN length and keeps a point at both
+        ends - so the ceiling has to be checked against the build, not against the estimate."""
+        self.assertGreater(orp.MAX_POINTS, 361_953, "the measured build must fit under it")
+        self.assertGreater(orp.MAX_POINTS, 361_953 * 1.25,
+                           "and with room for a newer extract, or the next rebuild is refused")
+        self.assertLess(orp.MAX_POINTS, 2_000_000,
+                        "but still below the all-classes build this guard exists to refuse")
 
     def test_the_module_says_where_its_terrain_comes_from(self):
         text = " ".join(orp.SOURCES)
@@ -355,3 +377,42 @@ class ItRefusesABuildThatWouldBeTooBig(SimpleTestCase):
         self.assertIn("ODbL", text)
         self.assertIn("SRTM 90 m", text)
         self.assertIn("identical rules", text)
+
+
+class ALongTerrainJobSurvivesAThrottle(SimpleTestCase):
+    """Earth Engine puts a noncommercial project into Restricted Mode when it exceeds its
+    concurrency limit, and then refuses whole requests rather than queueing them. Measured 29
+    December 2026 on the tertiary rebuild: the SDK's own five quick retries ran out on one batch
+    of 65 and the whole job died, losing every batch already fetched. A build this long must not
+    be all-or-nothing."""
+
+    def test_a_throttle_is_waited_out_in_minutes_not_seconds(self):
+        self.assertGreaterEqual(dr.TERRAIN_TRIES, 5)
+        self.assertGreaterEqual(dr.TERRAIN_WAIT_S, 10)
+        total = sum(dr.TERRAIN_WAIT_S * 2 ** i for i in range(dr.TERRAIN_TRIES - 1))
+        self.assertGreater(total, 300, "a batch must be able to wait out a multi-minute throttle")
+        self.assertLess(total, 3600, "but not hold a build open for an hour on one batch")
+
+    def test_every_wording_earth_engine_uses_for_a_rate_limit_is_recognised(self):
+        for msg in ("Too Many Requests: Exceeded Earth Engine concurrency limit. Your project "
+                    "is in Restricted Mode.",
+                    "Earth Engine capacity exceeded: too many requests",
+                    "429 Resource has been exhausted",
+                    "Quota exceeded for quota metric",
+                    "Rate limit exceeded"):
+            self.assertTrue(dr._is_throttle(Exception(msg)), msg)
+
+    def test_a_fault_that_will_not_heal_is_raised_at_once(self):
+        # Waiting ten minutes to rediscover a typo'd asset id helps nobody.
+        for msg in ("Image.load: Asset 'CGIAR/SRTM90_V5' not found.",
+                    "Invalid GeoJSON geometry",
+                    "Caller does not have required permission",
+                    "Request had invalid authentication credentials"):
+            self.assertFalse(dr._is_throttle(Exception(msg)), msg)
+
+    def test_a_bigger_network_asks_earth_engine_for_less_at_once(self):
+        """The limit is on CONCURRENCY, so the fix for a job that provokes it is fewer workers,
+        not smaller batches - a batch is one request either way."""
+        self.assertLess(dr.TERRAIN_WORKERS_BIG, dr.TERRAIN_WORKERS)
+        self.assertGreater(dr.TERRAIN_BIG, 155_163, "the old network must not be slowed down")
+        self.assertLess(dr.TERRAIN_BIG, 361_953, "the new one must be")

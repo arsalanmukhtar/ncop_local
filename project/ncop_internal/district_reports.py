@@ -2751,6 +2751,11 @@ class DistrictReportLegendView(View):
     that draws the legend on the map, so the printed key and the drawn one can never disagree.
     """
 
+    # ASSISTANT TOOL (assistant_route_tools.FLAG). Measured 23 Dec 2026: 381 bytes,
+    # instant, for each of the 21 layers - it is how the assistant can say what a
+    # band on a layer actually MEANS rather than describing a colour.
+    assistant_tool = True
+
     def get(self, request, key):
         if key not in ECMWF:
             return JsonResponse({"error": "unknown layer"}, status=404)
@@ -3053,7 +3058,32 @@ def _build_road_points(path, meta_path):
     log.info("road points: terrain %.1fs, settlements + susceptibility %.1fs", t1 - t0, time.time() - t1)
 
 
-def _terrain_at(lon, lat, batch=5000):
+# Earth Engine puts a noncommercial project into Restricted Mode when it exceeds its concurrency
+# limit, and then refuses whole requests rather than queueing them. The SDK's own retry gives up
+# after five quick attempts, which is far too short for a throttle that lasts minutes - so a
+# single refused batch used to lose the entire terrain job, half an hour of work and every batch
+# already fetched. These two settings make the job survive it: fewer workers once the network is
+# big enough to provoke the limit, and a batch-level retry that waits in minutes, not seconds.
+TERRAIN_WORKERS = 4                 # concurrent reduceRegions calls for a network up to ...
+TERRAIN_WORKERS_BIG = 2             # ... TERRAIN_BIG points; above that, this many
+TERRAIN_BIG = 200_000
+TERRAIN_TRIES = 6                   # attempts per batch
+TERRAIN_WAIT_S = 20.0               # first wait; doubles each time, so 20/40/80/160/320 s
+
+
+def _is_throttle(e):
+    """Is this worth waiting out? Only a rate limit is.
+
+    A bad geometry, a missing asset or an expired credential will fail again in five minutes
+    exactly as it failed now, so waiting ten minutes to find that out helps nobody. Earth Engine
+    reports a throttle in several different wordings, which is why this matches on all of them
+    rather than on one exception class."""
+    msg = str(e).lower()
+    return ("too many requests" in msg or "restricted mode" in msg or "concurrency" in msg
+            or "quota" in msg or "rate limit" in msg or "429" in msg)
+
+
+def _terrain_at(lon, lat, batch=5000, workers=None):
     """Terrain around each road point from SRTM 90 m, via Earth Engine (one reduceRegions per batch):
     elev (m), slope = mean hillside slope within 300 m (deg), aspect of that hillside, concavity
     (> 0: road in a hollow), elev_above = highest ground within 500 m, and for avalanche paths within
@@ -3080,10 +3110,25 @@ def _terrain_at(lon, lat, batch=5000):
     def one(start):
         pts = [ee.Feature(ee.Geometry.Point([float(lon[i]), float(lat[i])]), {"i": int(i)})
                for i in range(start, min(start + batch, len(lon)))]
-        got = img.reduceRegions(ee.FeatureCollection(pts), ee.Reducer.first(), scale=90).getInfo()
+        fc = ee.FeatureCollection(pts)
+        wait = TERRAIN_WAIT_S
+        for attempt in range(1, TERRAIN_TRIES + 1):
+            try:
+                got = img.reduceRegions(fc, ee.Reducer.first(), scale=90).getInfo()
+                break
+            except Exception as e:                                        # noqa: BLE001
+                if not _is_throttle(e) or attempt == TERRAIN_TRIES:
+                    raise
+                log.warning("road points: terrain batch %d throttled (attempt %d/%d), waiting %.0f s",
+                            start, attempt, TERRAIN_TRIES, wait)
+                time.sleep(wait)
+                wait *= 2
         return [(f["properties"]["i"], {k: f["properties"].get(k) for k in names}) for f in got["features"]]
 
-    with ThreadPoolExecutor(4) as ex:
+    if workers is None:
+        workers = TERRAIN_WORKERS_BIG if len(lon) > TERRAIN_BIG else TERRAIN_WORKERS
+    log.info("road points: terrain for %d points, %d at a time", len(lon), workers)
+    with ThreadPoolExecutor(workers) as ex:
         for rows in ex.map(one, range(0, len(lon), batch)):
             for i, vals in rows:
                 for k, v in vals.items():
