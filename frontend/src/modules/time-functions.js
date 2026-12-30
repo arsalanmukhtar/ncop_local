@@ -3926,7 +3926,14 @@ function _pmdPickLabelIndices(total, target = 8) {
   return picks;
 }
 
-function _pmdPredBuildEntry(step, index, itemKey, showLabel) {
+// The accumulation window each element publishes, in hours - measured against the vendor API on
+// 30 December 2026. Anything absent here is an instantaneous field, not a total.
+const _PMD_PRED_WINDOW_H = {
+  hourtpe: 3, sixtpe: 6, twelvetpe: 12, daytpe: 24,
+  ext_high_temp: 24, ext_low_temp: 24,          // "24h extreme" = the extreme OVER 24 h
+};
+
+function _pmdPredBuildEntry(step, index, itemKey, showLabel, windowH) {
   const id = `${itemKey}_${index}`;
   const fullLabel = _pmdPredFormatDate(step.date);
   return {
@@ -3957,30 +3964,74 @@ function _pmdPredBuildEntry(step, index, itemKey, showLabel) {
     // `dateFull` is always populated so the dynamic current-step display
     // in .ts-variable can show a date for every frame, including the ones
     // whose slider-label span was intentionally left empty for the thin.
-    dateFull: fullLabel,
+    // For a rolling total it names the WINDOW, because a 24-hour total stamped 08:00 is the
+    // 24 hours ending then - reading it as the day ahead would be off by a full day.
+    dateFull: _pmdPredMeaning(step.date, windowH),
   };
 }
 
+/**
+ * The vendor's stamp as a real instant.
+ *
+ * PMD Monitor sends NAIVE UTC - "2026-12-30T03:00:00", no zone marker - and JavaScript parses a
+ * bare stamp as LOCAL time, not UTC. The old formatter fed that straight into `new Date()` and
+ * then added five hours, so the two cancelled and every frame on every PMD slider was labelled
+ * with its raw UTC time dressed up as Pakistan time. Measured 30 December 2026 on a PKT host:
+ *
+ *   vendor 03:00Z  ->  shipped "Dec 30 - 03:00 AM"   correct "Dec 30 - 08:00 AM"
+ *   vendor 19:00Z  ->  shipped "Dec 30 - 07:00 PM"   correct "Dec 31 - 12:00 AM"   (wrong DAY)
+ *   vendor 22:00Z  ->  shipped "Dec 31 - 10:00 PM"   correct "Jan 01 - 03:00 AM"   (wrong DAY)
+ *
+ * It was not even a fixed five hours: the size of the error was the VIEWER's machine offset, so
+ * the same frame read differently on different desks. Putting the Z back fixes the instant, and
+ * formatting through Asia/Karachi rather than by adding 5 * 3600e3 keeps it right regardless of
+ * where the browser thinks it is - the convention the rest of NCOP already follows.
+ */
+function _pmdPredUtc(iso) {
+  if (!iso) return null;
+  const s = String(iso).trim();
+  const d = new Date(/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s) ? s : `${s}Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function _pmdPredFormatDate(iso) {
-  // Convert 2026-07-27T03:00:00 → "Jul 27 - 08:00 AM" in PKT (UTC+5),
-  // matching the label style used by DWD / IMERG entries so the shared
-  // timeline year-labels renderer displays them consistently.
-  if (!iso) return "";
+  // "Dec 30 - 08:00 AM", Pakistan time, in the same shape the DWD / IMERG entries use so the
+  // shared timeline renderer lays them out identically.
+  const d = _pmdPredUtc(iso);
+  if (!d) return iso ? String(iso) : "";
   try {
-    const utc = new Date(iso);
-    if (Number.isNaN(utc.getTime())) return String(iso);
-    const pkt = new Date(utc.getTime() + 5 * 60 * 60 * 1000);
-    const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-    const day = String(pkt.getUTCDate()).padStart(2, "0");
-    const mon = MONTHS[pkt.getUTCMonth()];
-    let h = pkt.getUTCHours();
-    const m = String(pkt.getUTCMinutes()).padStart(2, "0");
-    const ampm = h >= 12 ? "PM" : "AM";
-    h = h % 12 || 12;
-    return `${mon} ${day} - ${String(h).padStart(2, "0")}:${m} ${ampm}`;
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Karachi", day: "2-digit", month: "short",
+        hour: "2-digit", minute: "2-digit", hour12: true,
+      }).formatToParts(d).map((x) => [x.type, x.value])
+    );
+    return `${p.month} ${p.day} - ${p.hour}:${p.minute} ${(p.dayPeriod || "").toUpperCase()}`;
   } catch (_) {
     return String(iso);
   }
+}
+
+/**
+ * What the frame actually MEANS, for the panel beside the map.
+ *
+ * All four precipitation layers are ROLLING totals published hourly - measured at leads 24, 25,
+ * 26 ..., which a discrete bucket cannot have - so a frame stamped 08:00 is the window ENDING at
+ * 08:00, not starting there. "24h Precipitation ... Dec 30 - 08:00 AM" invites exactly the wrong
+ * reading, which is why the window is spelled out. State quantities (temperature, cloud cover,
+ * humidity) are instantaneous and get the plain time.
+ */
+function _pmdPredMeaning(iso, windowH) {
+  const label = _pmdPredFormatDate(iso);
+  if (!windowH || !label) return label;
+  const d = _pmdPredUtc(iso);
+  if (!d) return label;
+  const from = _pmdPredFormatDate(
+    new Date(d.getTime() - windowH * 3600e3).toISOString().replace(/\.\d+Z$/, "Z")
+  );
+  // Only the clock part of the start is needed when both ends fall on the same day.
+  const sameDay = from.slice(0, 6) === label.slice(0, 6);
+  return `${windowH} h to ${label} PKT (from ${sameDay ? from.slice(9) : from})`;
 }
 
 /**
@@ -4020,8 +4071,9 @@ export function generatePmdPredictionsLoader(elementKey, itemKey) {
     // Decide which indices should show a real label before we walk the list
     // — computed once per layer load rather than per-entry.
     const showAt = _pmdPickLabelIndices(steps.length, 8);
+    const windowH = _PMD_PRED_WINDOW_H[elementKey];
     const frames = steps.map((s, i) =>
-      _pmdPredBuildEntry(s, i, itemKey, showAt === null || showAt.has(i))
+      _pmdPredBuildEntry(s, i, itemKey, showAt === null || showAt.has(i), windowH)
     );
     _PMD_PRED_CACHE.set(elementKey, frames);
     return frames;

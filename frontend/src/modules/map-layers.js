@@ -2028,7 +2028,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD WRF 3h Precip (mm)",
           information:
-            "Pakistan Meteorological Department WRF model 3-hour precipitation-accumulation forecast (mm). Latest run auto-selected; 76 forecast steps thinned to every hour through +48 h then 6-hourly to the end of the run. Data authenticated-fetched from PMD Monitor as raw GeoTIFFs and colorized server-side using the vendor's own official mm ramp so the map reads identically to PMD's own dashboard.",
+            "Pakistan Meteorological Department WRF model ROLLING 3-hour precipitation total (mm), published every hour out to +78 h on a 5.4 km grid — about five times finer than the 25 km ECMWF fields elsewhere in NCOP. WRFPRS runs ONCE a day (00Z) and occasionally misses a day, so the slider is built from valid time against the clock, not from lead hour: frames already past are dropped and the next 48 hours are kept hourly. Data authenticated-fetched from PMD Monitor as raw GeoTIFFs and colorized server-side using the vendor's own official mm ramp so the map reads identically to PMD's own dashboard.",
         },
         pmd_pred_sixtpe: {
           label: "6h Precipitation",
@@ -2037,7 +2037,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD WRF 6h Precip (mm)",
           information:
-            "WRF 6-hour precipitation-accumulation forecast (mm). Same source pipeline as the 3-hour layer — vendor mm ramp preserved, thinning applied. Longer accumulation window renders detail across low-rain-rate days better than the 3-hour layer.",
+            "WRF ROLLING 6-hour precipitation total (mm). Same source pipeline and vendor mm ramp as the 3-hour layer. The longer window reads better across low-rain-rate days, and because it is rolling rather than bucketed it is sampled every 2 hours inside the slider’s dense window — two frames one hour apart would differ by a sixth of their content.",
         },
         pmd_pred_twelvetpe: {
           label: "12h Precipitation",
@@ -2046,7 +2046,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD WRF 12h Precip (mm)",
           information:
-            "WRF 12-hour precipitation-accumulation forecast (mm). Wider mm scale than the 3/6-hour layers so the ramp reads meaningfully across storm and dry days alike. Same authenticated PMD Monitor pipeline.",
+            "WRF ROLLING 12-hour precipitation total (mm). Wider mm scale than the 3/6-hour layers so the ramp reads meaningfully across storm and dry days alike. Sampled every 3 hours: the window rolls forward an hour at a time, so hourly frames would be eleven-twelfths the same picture. Same authenticated PMD Monitor pipeline.",
         },
         pmd_pred_daytpe: {
           label: "24h Precipitation",
@@ -2055,7 +2055,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD WRF 24h Precip (mm)",
           information:
-            "WRF daily (24-hour) precipitation-accumulation forecast (mm) — the deepest accumulation window the vendor publishes. Ideal for planning-horizon situational briefings; use the 3/6/12-hour layers for finer-grained tactical scrubbing.",
+            "WRF ROLLING 24-hour precipitation total (mm) — the deepest window the vendor publishes, and NOT a calendar-day total: it is published every hour, so each frame is the 24 hours ENDING at that frame’s time. Sampled every 6 hours in the slider, because a window that rolls forward an hour at a time repeats twenty-three twenty-fourths of itself. Ideal for planning-horizon briefings; use the 3/6/12-hour layers for tactical scrubbing.",
         },
         pmd_pred_temp2m: {
           label: "2m Temperature",
@@ -2073,7 +2073,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD Total Cloud Cover (%)",
           information:
-            "Total cloud cover forecast (%) from CMA-GOWFS (GDFS) global grid — PMD Monitor's own WRFPRS/TCC feed currently publishes empty frames upstream, so this layer is served from the GDFS feed which has full 80-frame coverage. Light grey through dark grey; adjust opacity via the blend control for a see-through map view.",
+            "Total cloud cover forecast (%) from CMA-GOWFS (GDFS) global grid — PMD Monitor's own WRFPRS/TCC feed currently publishes empty frames upstream, so this layer is served from the GDFS feed. GDFS runs TWICE a day (00Z and 12Z) and reaches +240 h, ten days, against WRFPRS’s +78 h, so this slider runs far longer than the precipitation ones. Light grey through dark grey; adjust opacity via the blend control for a see-through map view.",
         },
         pmd_pred_rel_humidity: {
           label: "Relative Humidity",
@@ -2082,7 +2082,7 @@ export const ncop_menu_items = {
           theme: "slider",
           title: "PMD Relative Humidity (%)",
           information:
-            "Relative humidity forecast (%) from CMA-GOWFS (GDFS) — brown (arid) through cream (moderate) to deep blue (near-saturated). Complementary to the 2m-temperature and precipitation layers for a full atmospheric moisture picture.",
+            "Relative humidity forecast (%) from CMA-GOWFS (GDFS) — brown (arid) through cream (moderate) to deep blue (near-saturated). Alone among these nine, GDFS publishes this on a RAGGED schedule: measured 30 December 2026 its gaps ran 3, 6, 9 and 12 hours out to +228 h. The slider spaces frames by elapsed time rather than by lead hour for that reason, so the ragged tail keeps even coverage instead of holes. Complementary to the 2m-temperature and precipitation layers for a full atmospheric moisture picture.",
         },
         pmd_pred_ext_high_temp: {
           label: "24h Extreme High Temperature",

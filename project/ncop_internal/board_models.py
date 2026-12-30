@@ -911,13 +911,20 @@ METNO_FC_VARS = (("tmin", "Lowest temperature"), ("tmax", "Highest temperature")
                  ("rain", "Total precipitation"))
 
 
-def _metno_days(series):
-    """Daily lowest, highest and total precipitation, by UTC date.
+def _metno_days(series, tz=timezone.utc):
+    """Daily lowest, highest and total precipitation, bucketed by date in `tz`.
 
     The meteogram asks Open-Meteo for UTC days, so these are bucketed the same way or the two
-    could not be compared. Precipitation is taken from the window each step actually covers -
-    next_1_hours while the series is hourly, next_6_hours once it goes six-hourly - chosen by
-    the gap to the NEXT step, so no hour is counted twice and none is missed.
+    could not be compared - hence the UTC default, which is what the meteogram still gets.
+    Precipitation is taken from the window each step actually covers - next_1_hours while the
+    series is hourly, next_6_hours once it goes six-hourly - chosen by the gap to the NEXT
+    step, so no hour is counted twice and none is missed.
+
+    `tz` exists because not every caller wants UTC days. HeatwaveDetailView asks Open-Meteo
+    for Asia/Karachi days, and a UTC day cuts at 05:00 PKT, which would put five hours of the
+    previous Pakistani afternoon into the wrong bucket and read as a warm night. That caller
+    passes PKT so its fallback lines up with the days it would otherwise have served, rather
+    than relabelling UTC days as local ones.
     """
     out = {}
     for i, st in enumerate(series):
@@ -925,7 +932,8 @@ def _metno_days(series):
             t = datetime.fromisoformat(st["time"].replace("Z", "+00:00"))
         except Exception:                                # noqa: BLE001
             continue
-        day = out.setdefault(t.date().isoformat(), {"t": [], "p": 0.0, "seen": False})
+        day = out.setdefault(t.astimezone(tz).date().isoformat(),
+                             {"t": [], "p": 0.0, "seen": False})
         det = ((st.get("data") or {}).get("instant") or {}).get("details") or {}
         if det.get("air_temperature") is not None:
             day["t"].append(float(det["air_temperature"]))

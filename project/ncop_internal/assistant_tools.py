@@ -32,6 +32,7 @@
 
 import json
 import logging
+import threading
 import re
 
 logger = logging.getLogger(__name__)
@@ -384,6 +385,13 @@ GET_FFD_WATERLEVELS_TOOL = {
     },
 }
 
+# The Decision Board / exposure / health tools live in their own module
+# (assistant_board_tools.py) because they are a different KIND of tool from
+# everything else here: these twelve fetch third-party weather pages, those
+# seven read NCOP's own state. Registered here so chatbot.py keeps a single
+# import and a single executor table.
+from .assistant_board_tools import BOARD_TOOL_EXECUTORS, BOARD_TOOL_NAMES, BOARD_TOOLS
+
 ALL_TOOLS = [
     GET_RAINFALL_REPORT_TOOL,
     GET_HEATWAVE_MONITORING_TOOL,
@@ -397,6 +405,7 @@ ALL_TOOLS = [
     GET_PAKISTAN_CLIMATE_REPORTS_TOOL,
     GET_NWFC_PRESS_RELEASES_TOOL,
     GET_FFD_WATERLEVELS_TOOL,
+    *BOARD_TOOLS,
 ]
 DATA_TOOL_NAMES = {
     "get_rainfall_report",
@@ -606,7 +615,7 @@ def run_get_weather_forecast(args):
     n = requested_days if isinstance(requested_days, int) and 1 <= requested_days <= 16 else 5
     n = min(n, len(dates))
 
-    return {
+    out = {
         "city": match["name"],
         "province": match.get("province"),
         "days": [
@@ -620,6 +629,19 @@ def run_get_weather_forecast(args):
         ],
         "map_location": {"name": match["name"], "lat": match["lat"], "lon": match["lon"]},
     }
+    # Say which upstream answered, so the assistant can too. When Open-Meteo's daily
+    # allowance is spent the view falls back to MET Norway (views._metno_daily_forecast),
+    # which reaches ~9 days and carries no humidity - an operator should be told the
+    # forecast changed hands rather than left to assume it is the usual series.
+    source = (data or {}).get("source") or ((data or {}).get("data") or {}).get("source")
+    if source and source != "open_meteo":
+        out["source"] = source
+        note = ((data or {}).get("data") or {}).get("source_note")
+        if note:
+            out["source_note"] = note
+    if (data or {}).get("stale"):
+        out["note"] = "Served from NCOP's last stored forecast; the upstream could not be reached."
+    return out
 
 
 # Unlike get_weather_forecast (which reuses HeatwaveDetailView, an EXISTING
@@ -951,3 +973,157 @@ TOOL_EXECUTORS = {
     "get_nwfc_press_releases": run_get_nwfc_press_releases,
     "get_ffd_waterlevels": run_get_ffd_waterlevels,
 }
+
+DATA_TOOL_NAMES = DATA_TOOL_NAMES | BOARD_TOOL_NAMES
+TOOL_EXECUTORS = {**TOOL_EXECUTORS, **BOARD_TOOL_EXECUTORS}
+
+# ---------------------------------------------------------------------------
+# TOOLS NOBODY WROTE A SCHEMA FOR (Phase 6 of NCOP_ASSISTANT_UPGRADE_PLAN.md)
+# ---------------------------------------------------------------------------
+# Everything above this line is hand-written: a schema here, an executor there,
+# kept in step by hand. The tools below are DERIVED from NCOP's own route table -
+# a view sets `assistant_tool = True` next to its own code and becomes a tool,
+# schema and all. See assistant_route_tools for what is derived from where, why
+# it reads the view rather than an OpenAPI document, and the measurements that
+# decided which routes are worth flagging at all.
+#
+# THESE ARE FUNCTIONS, NOT MODULE-LEVEL LISTS, because deriving reads the URL
+# table and the URL table imports this module (urls -> chatbot -> assistant_tools).
+# Touching the resolver at import time is a circular import; see the note at the
+# foot of assistant_route_tools.
+#
+# A hand-written tool always WINS over a derived one of the same name. The
+# hand-written tools summarise - get_board_hazard_districts answers "where is snow
+# raised" in a few hundred bytes - and a summary beats a raw endpoint payload in a
+# prompt every time. A derived tool is for reaching something no hand-written tool
+# covers, not for duplicating one.
+
+_derived_lock = threading.Lock()
+_derived = None
+
+
+def _derive():
+    global _derived
+    with _derived_lock:
+        if _derived is None:
+            try:
+                from .assistant_route_tools import executors, schemas
+                written = {t["function"]["name"] for t in ALL_TOOLS}
+                _derived = (
+                    [s for s in schemas() if s["function"]["name"] not in written],
+                    {k: v for k, v in executors().items() if k not in TOOL_EXECUTORS},
+                )
+            except Exception:
+                # A broken derivation must never take the assistant down with it:
+                # the hand-written tools are the ones an operator depends on.
+                logger.exception("assistant_tools: could not derive route tools")
+                _derived = ([], {})
+        return _derived
+
+
+def all_tools():
+    """Every tool to bind this turn - hand-written first, then derived."""
+    return ALL_TOOLS + _derive()[0]
+
+
+def executor_for(name):
+    """The executor for one tool name, or None.
+
+    TOOL_EXECUTORS is consulted FIRST and by reference, so a test that patches it
+    (tests_chatbot does, with patch.dict) still wins over anything derived.
+    """
+    return TOOL_EXECUTORS.get(name) or _derive()[1].get(name)
+
+
+def is_data_tool(name):
+    """True if this tool runs server-side rather than being handed to the UI."""
+    return name in DATA_TOOL_NAMES or name in _derive()[1]
+
+
+# ------------------------------------------------------------------ tool retrieval
+# Why a turn does not bind all 21 tools.
+#
+# The schemas are the single largest line item in the prompt: MEASURED at
+# 3,064 tokens for 21 tools (mean 583 chars each), sent on EVERY call,
+# whether or not the question wants a tool. On Groq's free tier that is 38%
+# of the entire 8,000 tokens-per-minute allowance before the question is
+# even read, and a turn makes up to three calls. The observed failure was a
+# user typing "hey": call 1 spent 2,786 tokens, call 2 asked for 5,732, and
+# 2,786 + 5,732 > 8,000.
+#
+# So the tools are RETRIEVED, with the embedder NCOP already runs (Chroma's
+# bundled ONNX MiniLM, CPU) — no GPU, no new dependency, no new model.
+#
+# Measured against a HAND-WRITTEN set of 21 operator questions. Hand-written
+# on purpose: a golden set extracted from the tool descriptions themselves
+# would score ~1.0 by construction, which is the exact artefact
+# assistant_eval.py already warns about for chunk retrieval.
+#
+#     recall@1 0.762   recall@3 0.857   recall@5 0.952   recall@8 1.000
+#     index build 0.89 s (one-off, cached)     query embed 20 ms (CPU)
+#
+# TOP_K = 8 is where recall reaches 1.000 and is deliberately NOT 5: top-5
+# would save a further ~500 tokens a call, but a wrongly-dropped tool costs
+# the answer, and an answer is worth more than 500 tokens.
+#
+# Every tool stays REGISTERED and callable; this only decides which schemas
+# travel on the wire for one question. NAVIGATE_TOOL and SEARCH_KB_TOOL are
+# bound unconditionally by chatbot.py and never go through here.
+TOOL_TOP_K = 8
+
+_tool_index_lock = threading.Lock()
+_tool_index = None                      # (names tuple, unit-normalised matrix)
+
+
+def _tool_text(tool):
+    """What gets embedded for one tool: its name and description.
+
+    The name carries real signal ("get_board_hazard_readiness"), so it is
+    indexed alongside the prose rather than thrown away.
+    """
+    fn = tool.get("function", tool)
+    return f"{fn.get('name', '')}: {fn.get('description', '')}"
+
+
+def _tool_matrix(tools):
+    """Embed every tool once, cached. Keyed on the tool NAMES, so a registry
+    that gains a route-derived tool rebuilds instead of serving a stale index."""
+    global _tool_index
+    names = tuple((t.get("function", t)).get("name", "") for t in tools)
+    with _tool_index_lock:
+        if _tool_index is not None and _tool_index[0] == names:
+            return _tool_index[1]
+        import numpy as np
+        from . import chat_engine
+        vecs = np.asarray(chat_engine.get_embedding_function()([_tool_text(t) for t in tools]),
+                          dtype=np.float32)
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        vecs = vecs / np.where(norms == 0, 1.0, norms)
+        _tool_index = (names, vecs)
+        return vecs
+
+
+def tools_for(query, top_k=TOOL_TOP_K):
+    """The data tools worth binding for one question, most relevant first.
+
+    Degrades to EVERY tool — today's behaviour — if anything at all goes
+    wrong: a missing embedder, a cold ONNX model, a numpy problem. The same
+    best-effort contract hybrid_retrieve has, and for the same reason: a turn
+    that binds too many tools is merely expensive, while a turn that binds
+    none cannot answer. Expense is the failure we can afford.
+    """
+    tools = all_tools()
+    if top_k is None or top_k >= len(tools):
+        return tools
+    try:
+        import numpy as np
+        from . import chat_engine
+        mat = _tool_matrix(tools)
+        q = np.asarray(chat_engine.get_embedding_function()([query or ""]), dtype=np.float32)[0]
+        n = float(np.linalg.norm(q))
+        q = q / (n if n else 1.0)
+        order = np.argsort(-(mat @ q))[:top_k]
+        return [tools[i] for i in order]
+    except Exception:
+        logger.exception("assistant_tools: tool retrieval failed, binding every tool")
+        return tools

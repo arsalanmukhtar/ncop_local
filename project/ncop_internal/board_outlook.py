@@ -473,7 +473,7 @@ COPY = {
 # choice has to be made deliberately rather than by default.
 SIT_HAZARD = {
     "snow_road": "snow", "avalanche_road": "avalanche", "landslide_road": "landslide",
-    "water_road": "rain", "runoff": "rain", "ice_road": "cold",
+    "water_road": "rain", "runoff": "rain", "ice_road": "cold", "fog_road": "fog",
     "barrage": "flood", "reservoir": "flood", "glofas": "flood", "floodhub": "flood",
     "snowmelt": "flood", "glof_blind": "glof",
 }
@@ -765,20 +765,42 @@ def _records_for_day(districts, day, hazards, situation_kinds):
                 kind = s.get("k")
                 if SIT_HAZARD.get(kind) != h:
                     continue
-                if any(x["k"] == kind for x in b["sit"]):
+                # One sentence per kind, and it should be the WORST one, not whichever district
+                # came first in the loop. Before this the day-4 fog line read "3 km of trunk,
+                # primary and secondary road" because that district sorted ahead of Narowal's
+                # 219 km. `mag` is the signal's size in its own unit (situation._sig); a kind
+                # with no size keeps first-come behaviour exactly as before.
+                have = next((x for x in b["sit"] if x["k"] == kind), None)
+                rank = (int(s.get("lvl") or 0), float(s.get("mag") or 0))
+                if have is not None:
+                    if rank <= have["_rank"]:
+                        continue
+                    b["sit"].remove(have)
+                elif len(b["sit"]) >= MAX_CHAIN_SIT:
                     continue
-                if len(b["sit"]) >= MAX_CHAIN_SIT:
-                    continue
+                # WHERE the effect is, carried through. A knock-on sentence used to arrive with
+                # no district on it at all, so an alert sheet filtered to one province could
+                # print a road in another and the reader had no way to tell - the same defect
+                # the worked example (`eg`) already had fixed. The names are the signal's own.
                 b["sit"].append({"k": kind, "label": (situation_kinds or {}).get(kind) or kind,
-                                 "what": s.get("what") or ""})
+                                 "what": s.get("what") or "",
+                                 "where": [x for x in (s.get("where") or []) if x][:4],
+                                 # How bad and how big, so a sheet collecting effects from several
+                                 # days can read them worst-first instead of in day order. A
+                                 # blocked road (level 4) must still outrank 260 km of low
+                                 # visibility (level 2), which is why the level leads.
+                                 "lvl": rank[0], "mag": rank[1] or None, "_rank": rank})
     recs = []
     for (h, lvl), b in buckets.items():
         src = max(b["src"].items(), key=lambda kv: kv[1])[0] if b["src"] else None
         conf = round(sum(b["conf"]) / len(b["conf"]), 2) if b["conf"] else None
         x = {k: (round(v, 1) if k.endswith("_km2") else int(round(v))) for k, v in b["x"].items()}
+        # `_rank` is how the worst sentence of each kind was chosen above and is of no use to a
+        # reader, so it is dropped rather than published on every record.
+        sit = [{k: v for k, v in s.items() if k != "_rank"} for s in b["sit"]]
         recs.append({"h": h, "lvl": lvl, "where": _group_where(b["prov"]), "n": b["n"],
                      "people": b["people"] or None, "x": x or None, "eg": b["eg"],
-                     "src": src, "conf": conf, "sit": b["sit"]})
+                     "src": src, "conf": conf, "sit": sit})
     order = {h: i for i, h in enumerate(HAZARD_ORDER)}
     recs.sort(key=lambda r: (-r["lvl"], order.get(r["h"], 99)))
     return recs[:MAX_RECORDS_DAY]

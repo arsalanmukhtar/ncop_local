@@ -120,7 +120,7 @@ def has_fallback_key():
     return bool(getattr(settings, "GROQ_API_KEY_FALLBACK", ""))
 
 
-def get_llm(model_name=None, key_index=0):
+def get_llm(model_name=None, key_index=0, timeout=None):
     """Lazy, per-(model, key) singleton — Groq via langchain-groq's
     ChatGroq, which wraps the same Groq Cloud chat-completions endpoint the
     raw `groq` SDK hits (confirmed live: identical `api.groq.com/openai/v1/
@@ -152,15 +152,47 @@ def get_llm(model_name=None, key_index=0):
     if model_name not in SUPPORTED_MODELS:
         model_name = DEFAULT_MODEL
     use_fallback = key_index == 1 and has_fallback_key()
-    cache_key = (model_name, 1 if use_fallback else 0)
+    # TIMEOUT IS PART OF THE CACHE KEY because it is baked into the ChatGroq
+    # handle at construction. A caller running out of turn budget needs a SHORTER
+    # call than the default, and silently getting the cached 20-second handle
+    # instead would defeat the whole budget (see chatbot.TURN_BUDGET_SECONDS).
+    # Quantised to whole seconds so the cache cannot grow one entry per
+    # microsecond of remaining budget: at most LLM_TIMEOUT_SECONDS distinct
+    # values per model and key slot, all lightweight client handles.
+    secs = LLM_TIMEOUT_SECONDS if timeout is None else max(1, int(timeout))
+    cache_key = (model_name, 1 if use_fallback else 0, secs)
     if cache_key not in _llm_cache:
         from langchain_groq import ChatGroq
         api_key = settings.GROQ_API_KEY_FALLBACK if use_fallback else settings.GROQ_API_KEY
         _llm_cache[cache_key] = ChatGroq(
             model=model_name,
             api_key=api_key,
-            timeout=LLM_TIMEOUT_SECONDS,
-            max_retries=1,
+            timeout=secs,
+            # max_retries=0 — the SDK must NOT back off inside the call.
+            #
+            # Measured 29 December 2026: on a tokens-per-minute 429 the groq
+            # SDK slept "15.000000 seconds" while the server's own body said
+            # "try again in 3.885s", then failed again anyway. That sleep is a
+            # third of TURN_BUDGET_SECONDS, and it is invisible to the budget:
+            # `timeout=secs` above is per REQUEST, so an SDK retry makes the
+            # real wall time ~2x the timeout plus backoff and silently breaks
+            # the contract chatbot._round_limits computed the number from.
+            #
+            # Retrying is not being given up, it is being moved somewhere that
+            # can see the clock. chatbot._invoke_with_tool_retry already owns
+            # it, and handles a 429 BETTER than a sleep can: it switches to
+            # GROQ_API_KEY_FALLBACK, a separate Groq account with its own
+            # allowance, instead of waiting for this one to refill. It also
+            # keeps its own 1 s pause for bare connection blips.
+            #
+            # Known trade-off, recorded honestly: _invoke_with_tool_retry's
+            # docstring notes one live case where the SDK's own 8 s backoff let
+            # a 429 through. With no fallback key configured, such a request now
+            # fails where it might have waited and won. That is the intended
+            # exchange - a bounded turn that answers or says it cannot, over an
+            # unbounded one that might answer - and it is the same judgement
+            # NCOP already made for Open-Meteo's Retry-After.
+            max_retries=0,
             **SUPPORTED_MODELS[model_name]["kwargs"],
         )
     return _llm_cache[cache_key]
@@ -168,17 +200,23 @@ def get_llm(model_name=None, key_index=0):
 
 def retrieve(query, top_k=5):
     """Embeds `query` (same ONNX model used at ingestion) and returns up to
-    `top_k` chunks as a list of {text, metadata, distance} dicts, nearest
-    first. Returns [] on any failure — retrieval is best-effort, never a
-    hard dependency for the chat view (see chatbot.py's fallback)."""
+    `top_k` chunks as a list of {id, text, metadata, distance} dicts,
+    nearest first. Returns [] on any failure — retrieval is best-effort,
+    never a hard dependency for the chat view (see chatbot.py's fallback).
+
+    `id` is the chunk's deterministic ingest id. It costs nothing to carry
+    (Chroma returns ids with every query whether or not they are asked
+    for) and it is what assistant_eval.py scores retrieval against, so a
+    retrieval change can be stated as a number."""
     try:
         result = get_collection().query(query_texts=[query], n_results=top_k)
     except Exception:
         return []
+    ids = (result.get("ids") or [[]])[0]
     docs = (result.get("documents") or [[]])[0]
     metadatas = (result.get("metadatas") or [[]])[0]
     distances = (result.get("distances") or [[]])[0]
     return [
-        {"text": doc, "metadata": meta or {}, "distance": dist}
-        for doc, meta, dist in zip(docs, metadatas, distances)
+        {"id": cid, "text": doc, "metadata": meta or {}, "distance": dist}
+        for cid, doc, meta, dist in zip(ids, docs, metadatas, distances)
     ]

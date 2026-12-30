@@ -91,6 +91,18 @@ LANES = {
                   "title": "Landslides on roads", "what": "rain over 1-3 days on ground that slides"},
     "fog": {"key": None, "lines": "fog", "zone": "fog",
             "title": "Low visibility on roads", "what": "saturated, stable air at dawn"},
+    # Water and ice. Both were ALREADY modelled and already quoted as knock-on effects
+    # (situation.py's water_road and ice_road) - they simply had no map layer and no card, so an
+    # operator who picked Heavy rain or Cold had to go and tick Landslides to see what the day did
+    # to the road. Neither costs a new fetch: the rain lane reads the same ecmwf_total_precip
+    # report the landslide lane reads, and the ice lane reads the ecmwf_precip_type report the
+    # board's own precipitation-form lane already has. They take the CLASS lines only, like snow -
+    # water on a road and ice on a road are properties of the weather over the road, not of
+    # particular ground, so there is no zone to draw and claiming one would invent a boundary.
+    "rain": {"key": "ecmwf_total_precip", "lines": "class", "zone": None,
+             "title": "Water over roads", "what": "what this day's rain implies for the road"},
+    "cold": {"key": "ecmwf_precip_type", "lines": "class", "zone": None,
+             "title": "Ice on roads", "what": "the form the precipitation reaches the road as"},
     # Rivers are the one lane with NO forecast field of its own here. A flood swath is a property
     # of the river and the valley, not of a day, so this lane answers the susceptibility question
     # - which rivers can reach this district, how wide, and what is inside - and leaves WHICH
@@ -435,6 +447,175 @@ def _fog_exposure(level_px, idx, nlev=3):
     return out or None
 
 
+# ----------------------------------------------- fog on roads, for the WHOLE country at once
+# The card above answers "this district, this day". The Decision Board's outlook and its alert
+# sheets need the other shape - every district at once - so that a fog alert can say what snow
+# and snow-slide alerts have always said: which roads it lands on.
+#
+# WHY THIS IS CHEAP ENOUGH TO RUN INSIDE THE BOARD BUILD (measured 29 Dec 2026)
+#   road_points() load                 0.015 s, once per process
+#   osm_road_points.points() load      0.074 s, once per process
+#   pixel_of over 66,737 + 155,163 points  under 1 ms, once per process - the network and the
+#                                      forecast grid are both fixed, so the mapping is reused
+#                                      for every day and every run
+#   all five fog days, both networks   0.03 s
+# Nothing is modelled here either: the class at a road point is the fog level of the forecast
+# cell that point falls in, which is hazard_fog.pixel_levels() - the board's own fog lane.
+#
+# WHY BOTH NETWORKS, MEASURED - and this is the finding that decides the shape
+# Only 117 of 163 districts carry ANY point of the 11,363 km national table, and the winter fog
+# belt is where it is thinnest: Narowal, Sialkot, Mandi Bahauddin and Bhimber have none at all.
+# On the 28 Dec 12Z run the national network carried 187 km of high-chance fog on day 0 and
+# NOTHING on days 3 and 4, while the local network carried 2,397 km, 333 km and 953 km on those
+# same days. A fog road statement built on the national table alone would have been silent on
+# exactly the days the fog is forecast, which is why the local network is not an optional extra
+# here.
+FOG_ROAD_KM_MIN = 1.0            # under a kilometre is inside the 0.5 km sampling step's noise
+FOG_ROAD_NAMES = 2               # roads named per district: a sentence, not a list
+_FOG_PIX = {}                    # network -> each road point's forecast pixel, computed once
+_FOG_ROADS_CACHE = {}
+
+
+def _fog_pixels(net, A):
+    """Each road point's forecast pixel. Both the network and the grid are fixed for the life of
+    the process, so this is computed once and reused for every day and every run."""
+    hit = _FOG_PIX.get(net)
+    if hit is not None and hit[0] == len(A["lon"]):
+        return hit[1]
+    pix = dr.pixel_of(A["lon"].astype(np.float64), A["lat"].astype(np.float64))
+    _FOG_PIX[net] = (len(A["lon"]), pix)
+    return pix
+
+
+def _road_label(rec):
+    """'Sialkot - Pasrur - Narowal Road (primary)', or None for a road with no real name.
+
+    2,637 of the 5,999 local ways are grouped by CELL rather than by name and carry a class
+    label as their name ("Secondary road"), which is not a route an operator can act on. Their
+    kilometres still count towards the district total; they are simply never named."""
+    if not isinstance(rec, dict):
+        return None
+    if (rec.get("named") or "name") not in ("name", "ref"):
+        return None
+    name = (rec.get("name") or "").strip()
+    kind = (rec.get("kind") or "").strip()
+    if not name:
+        return None
+    return f"{name} ({kind})" if kind and kind.lower() not in name.lower() else name
+
+
+def _fog_net_day(net, A, lut, meta):
+    """{district index: {km, roads}} for one network on one day, per fog class."""
+    pix = _fog_pixels(net, A)
+    lv = lut[np.where(pix >= 0, pix, -1)]
+    km_all = np.asarray(A["km"], np.float64)
+    dist_all = np.asarray(A["district"], np.int64)
+    road_all = np.asarray(A["road"], np.int64)
+    roads = A["roads"]
+    out = {}
+    for cls in (2, 1):
+        # Compressed FIRST: a day's fog touches a few thousand of 155,163 points, and masking the
+        # full arrays once per district instead would be 30x the work for the same answer.
+        sel = np.nonzero((lv == cls) & (dist_all >= 0) & (km_all > 0))[0]
+        if not len(sel):
+            continue
+        d, r, k = dist_all[sel], road_all[sel], km_all[sel]
+        per = np.bincount(d, weights=k, minlength=len(meta))
+        for i in np.nonzero(per >= FOG_ROAD_KM_MIN)[0]:
+            m = d == i
+            tot = np.bincount(r[m], weights=k[m])
+            named = []
+            for ri in np.argsort(-tot):
+                if tot[ri] < FOG_ROAD_KM_MIN or len(named) >= FOG_ROAD_NAMES:
+                    break
+                lab = _road_label(roads[int(ri)] if int(ri) < len(roads) else None)
+                if lab:
+                    named.append(lab)
+            out.setdefault(int(i), {})[cls] = {"km": round(float(per[i]), 1), "roads": named}
+    return out
+
+
+def fog_road_summary(lead_of, meta=None):
+    """Which roads the fog lane lands on, every district and every forecast day at once.
+
+    Returns plain rows - no numpy, no arrays - so that situation.py can stay what it is: pure
+    composition from documents already built. One row per district, per day, per fog class:
+
+        {"i", "district", "day", "cls", "national_km", "national_roads",
+         "local_km", "local_roads", "date", "run"}
+
+    `cls` is hazard_fog's own per-pixel class: 2 high chance, 1 moderate chance. Class -1, the
+    ground above 850 hPa where the index cannot be computed, is NOT a class and is never counted
+    as "no fog"; measured on the 28 Dec run, no road point of either network falls on one.
+
+    NEVER builds the fog run and never warms it. This is called from inside the board build,
+    which must not wait on a 10 s Earth Engine job, so a cold fog cache simply means no fog road
+    rows this time - the board's own fog lane warms it, and the next build has them.
+    """
+    from . import hazard_fog as hfog
+
+    if not hfog._S.get("doc"):
+        return []
+    state, doc = hfog.get(wait=False)
+    dates = (doc or {}).get("dates") or {}
+    if state not in ("ok", "stale") or not dates:
+        return []
+    run = doc.get("run")
+    ck = (run, VERSION, "fogroads")
+    with _lock:
+        hit = _FOG_ROADS_CACHE.get(ck)
+    if hit is not None:
+        return hit
+
+    if meta is None:
+        meta = dr.raster()["meta"]
+    nets = []
+    P = dr.road_points()
+    if P is not None:
+        nets.append(("national", P))
+    Q = _local_points()
+    if Q is not None:
+        nets.append(("local", Q))
+    if not nets:
+        return []
+
+    npix = len(dr.raster()["lon"])
+    rows = {}
+    for day_iso in sorted(dates):
+        lead = lead_of(day_iso)
+        if lead is None or lead < 0:
+            continue
+        packed = (doc.get("_level_px") or {}).get(day_iso)
+        if packed is None:
+            continue
+        # -1 (no figure) and every class share one lookup table; index -1 lands on the trailing
+        # 0 slot, which is why a point outside the grid reads as "not in a fog class" and not as
+        # the level of whatever pixel happens to sit at the end of the array.
+        lut = np.zeros(npix + 1, np.int16)
+        lut[:-1] = np.asarray(hfog.unpack_px(packed, npix), np.int16)
+        for net, A in nets:
+            try:
+                found = _fog_net_day(net, A, lut, meta)
+            except Exception:                    # noqa: BLE001 - one network failing is not fatal
+                log.warning("fog road summary: %s network failed on %s", net, day_iso, exc_info=True)
+                continue
+            for i, by_cls in found.items():
+                for cls, got in by_cls.items():
+                    key = (i, lead, cls)
+                    row = rows.setdefault(key, {
+                        "i": i, "district": (meta[i].get("name") if i < len(meta) else None),
+                        "day": lead, "cls": cls, "date": day_iso, "run": run,
+                        "national_km": 0.0, "national_roads": [], "local_km": 0.0, "local_roads": []})
+                    row[f"{net}_km"] = got["km"]
+                    row[f"{net}_roads"] = got["roads"]
+    out = [r for r in rows.values() if r["district"]]
+    out.sort(key=lambda r: (r["day"], -r["cls"], -(r["national_km"] + r["local_km"])))
+    with _lock:
+        _FOG_ROADS_CACHE[ck] = out
+        _bounded(_FOG_ROADS_CACHE, 4)
+    return out
+
+
 # ------------------------------------------------------------------ the one entry point
 def build(name, day, hazard="snow"):
     """The susceptibility slice for one district, one forecast day and one hazard.
@@ -579,10 +760,20 @@ def _build_fog(name, idx, day):
             lvl = np.zeros(len(dr.raster()["lon"]) + 1, np.int8)
             lvl[:-1] = np.asarray(lp, np.int8)
             fog_lv = np.where(pix >= 0, lvl[np.where(pix >= 0, pix, -1)], 0).astype(np.int8)
+            # -1 is "the ground here rises above the level the stability term is read at", which
+            # is NO FIGURE and not a class. Left as -1 it indexes FOG_LABELS[-1] - "High chance" -
+            # and paints the road as the most severe class, the exact opposite of what the number
+            # means. Measured 29 December 2026 it was 0 km on both networks nationwide, because
+            # roads follow valley floors; it is still reachable on a run with a lower 850 hPa
+            # surface, and the local network now reaches further up the valleys than it did.
+            unknown = fog_lv < 0
+            no_fig_nat = round(float(P["km"][sel][unknown].sum()), 1) if unknown.any() else 0.0
+            fog_lv = np.where(unknown, 0, fog_lv).astype(np.int8)
             full_lv = np.zeros(len(P["road"]), np.int8)
             full_lv[sel] = fog_lv
             zero = np.zeros(len(P["road"]), np.int8)
             out.update(_lines(P, sel, full_lv, zero, FOG_LABELS, FOG_COLORS, name, idx, None, day))
+            out["no_figure_km"] = no_fig_nat
     # The local network takes the fog level of its own forecast cell the same way.
     try:
         Q = _local_points()
@@ -591,8 +782,14 @@ def _build_fog(name, idx, day):
             lvl[:-1] = np.asarray(lp, np.int8)
             qpix = dr.pixel_of(Q["lon"].astype(np.float64), Q["lat"].astype(np.float64))
             qlv = np.where(qpix >= 0, lvl[np.where(qpix >= 0, qpix, -1)], 0).astype(np.int8)
+            qsel = np.nonzero(Q["district"] == idx)[0]
+            qunknown = qlv[qsel] < 0
+            no_fig_loc = round(float(Q["km"][qsel][qunknown].sum()), 1) if qunknown.any() else 0.0
+            qlv = np.where(qlv < 0, 0, qlv).astype(np.int8)
             out.update(_local(Q, qlv, np.zeros(len(qlv), np.int8), FOG_LABELS, FOG_COLORS,
                               name, idx, day))
+            if out.get("local") is not None:
+                out["local"]["no_figure_km"] = no_fig_loc
     except Exception:                        # noqa: BLE001
         log.warning("local roads for %s (fog) unavailable", name, exc_info=True)
     grid, dist = _fog_zone_grid(lp)
@@ -823,7 +1020,7 @@ def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=
 
 # ---------------------------------------------------------------- the local road network
 # The national table NAMES 11,363 km and nothing else. Everything below trunk level used to be
-# drawn and counted but never RATED, so 45 districts - and every district whose evacuation route
+# drawn and counted but never RATED, so 46 districts - and every district whose evacuation route
 # is a provincial road - were told "no national highway or motorway runs through here".
 #
 # osm_road_points.py closes that: OpenStreetMap's trunk, primary, secondary and tertiary network,
@@ -838,7 +1035,22 @@ def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=
 # A ceiling on how many local stretches one card will draw. The longest go first, so a card that
 # hits it shows the stretches that matter and says how many it left out, rather than growing a
 # payload without limit in a district with thousands of rated kilometres.
-LOCAL_MAX_FEATURES = 400
+# MEASURED 29 December 2026, after tertiary roads joined the network. The cap keeps the LONGEST
+# stretches first, so what it sheds is always the shortest ones - and a short stretch is two or
+# three coordinates. Across all 163 districts, sending every rated stretch instead of 400 costs:
+#   Lahore         1,115 stretches   39.4 -> 45.2 kB gzipped   (+5.8 kB, the worst in the country)
+#   Rawalpindi       717             44.8 -> 47.5             (+2.6)
+#   Islamabad        485             23.5 -> 23.9             (+0.4)
+#   Faisalabad       434             51.9 -> 52.1             (+0.2)
+#   East / South Karachi 409 / 401   12.7 -> 12.8             (+0.0)
+# Six districts, and under 6 kB in the worst of them. The old 400 was therefore dropping 64% of
+# Lahore's affected roads off the map to save a tenth of a percent of the payload, which is a bad
+# trade in both directions - an operator looking for a named city road found it missing. The
+# payload is bounded by a district's POINT count, not by its stretch count, and that is bounded by
+# the network itself: uncapped, the median district is 7.6 kB gzipped, the 90th percentile 24.7
+# and the worst 51.8. 2,000 clears the worst district with room for a denser extract while
+# staying a real ceiling - no district is within half of it.
+LOCAL_MAX_FEATURES = 2_000
 LOCAL_KINDS = [("trunk", "trunk roads"), ("primary", "primary roads"),
                ("secondary", "secondary roads"), ("tertiary", "tertiary roads")]
 
@@ -880,6 +1092,9 @@ def _local(Q, lv_full, adv_full, labels, colors, name, idx, day, amount=None):
     feats.sort(key=lambda f: -(f["properties"].get("km") or 0))
     dropped = max(0, len(feats) - LOCAL_MAX_FEATURES)
     block["roads"] = {"type": "FeatureCollection", "features": feats[:LOCAL_MAX_FEATURES]}
+    # The classes the LOADED file actually holds, so the card never names a class this box has
+    # not sampled. Production takes its code from git and its network from a separate copy.
+    block["classes"] = [c for c in (meta.get("classes") or []) if c]
     st = block["stats"] or {}
     km = Q["km"][sel]
     lv = lv_full[sel]
@@ -931,7 +1146,7 @@ def _band(doc, day, idx):
     ground. EVERY exposure class is carried, not a chosen few - this is where the snow lane gets
     its all-roads kilometres from, because snow has no susceptibility zone of its own.
 
-    It hangs off the REPORT, not off the road network, which is the whole point of it: 45 districts
+    It hangs off the REPORT, not off the road network, which is the whole point of it: 46 districts
     carry no national road point, and for those this block is the only figure there is.
     """
     recs = (doc or {}).get("records") or []
@@ -1123,8 +1338,12 @@ RIVER_CITES = [
 
 # What the card says about the local network, with its OWN measured figures rather than a number
 # typed in here - so the sentence can never drift from the file on disk.
-LOCAL_TXT = ("Beyond the national table, and reported apart from it: OpenStreetMap's trunk, "
-             "primary, secondary and tertiary network - {km:,.0f} km on {roads:,} named roads, "
+# The CLASS LIST is read from the stored network for the same reason the numbers are. Until 29
+# December 2026 this sentence named tertiary while the sampled set did not include it, which was
+# simply wrong; and a box running an older network file than this code - production gets the code
+# from git and the network from a separate copy - would be wrong again in the other direction.
+LOCAL_TXT = ("Beyond the national table, and reported apart from it: OpenStreetMap's {classes} "
+             "network - {km:,.0f} km on {roads:,} named roads, "
              "sampled every {step} km into {points:,} points, the same step as the national "
              "network. Its terrain is the SAME nine SRTM fields at the same radii, and its level "
              "is decided by the SAME function, so a provincial road and a national highway are "
@@ -1134,6 +1353,12 @@ LOCAL_TXT = ("Beyond the national table, and reported apart from it: OpenStreetM
              "km - stays drawn and counted but is NOT rated, because NCOP has no terrain sampled "
              "at those points and a 25 km forecast cell says nothing different about them than "
              "about the road they hang off.")
+
+
+def _listed(items):
+    """'trunk, primary, secondary and tertiary' - an operator's list, not a Python one."""
+    items = [str(x) for x in items]
+    return items[0] if len(items) < 2 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 def _local_info():
@@ -1151,7 +1376,9 @@ def _method(hazard):
              else FOG_METHOD if hazard == "fog" else METHOD)
     i = _local_info()
     if i.get("ready") and i.get("total_km"):
+        cls = [c for c in (i.get("classes") or []) if c]
         m["network"] = m["network"] + " " + LOCAL_TXT.format(
+            classes=_listed(cls) if cls else "through-traffic",
             km=i["total_km"], roads=i.get("roads") or 0,
             step=i.get("step_km") or dr.ROAD_STEP_KM, points=i.get("points") or 0)
     return m
@@ -1186,6 +1413,29 @@ FOG_LIMITS = (
     "and belong to the air hazard.")
 
 
+# Water and ice get their own, because the generic text above is written about snow and reading
+# "the snow-slide layer screens for release ground" under a rain card would be nonsense.
+WATER_LIMITS = (
+    "A screening assessment, not an observation. NCOP carries no live road-closure feed, so every "
+    "class here is what a day's forecast rain implies for a road, never a reported closure. The "
+    "classes are rain IN A DAY read at the road point from a 25 km forecast cell, which cannot "
+    "resolve the cloudburst that actually cuts a road; the two heaviest classes are applied only "
+    "where the stretch itself is steep, because water that runs off a hillside onto a road is a "
+    "different thing from water that stands on a plain. Whether it ponds at all depends on "
+    "culverts, camber and drainage, none of which OpenStreetMap records and none of which NCOP "
+    "models - so a flat stretch may flood where this says it will not.")
+ICE_LIMITS = (
+    "A screening assessment, not an observation. NCOP carries no live road-closure feed. The "
+    "classes are the FORM the precipitation is forecast to reach the ground as - wet, slushy, "
+    "snow, or the freezing-rain glaze that is the most slippery case of all - read at the road "
+    "point from a 25 km forecast cell. The decisive thing it does not know is the ROAD SURFACE "
+    "temperature: a glaze forms when rain lands on a surface below freezing, and NCOP models air "
+    "temperature, not pavement, which holds the day's warmth after the air has dropped and loses "
+    "it first on a bridge deck. This therefore reads EARLY on bridges and high shaded stretches "
+    "and late on a road that has been in the sun, and high sections are flagged first for that "
+    "reason.")
+
+
 def _limits(hazard):
     if hazard == "flood":
         return RIVER_LIMITS
@@ -1193,6 +1443,10 @@ def _limits(hazard):
         return LANDSLIDE_LIMITS
     if hazard == "fog":
         return FOG_LIMITS
+    if hazard == "rain":
+        return WATER_LIMITS
+    if hazard == "cold":
+        return ICE_LIMITS
     return LIMITS
 
 

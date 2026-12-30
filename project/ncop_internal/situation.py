@@ -198,7 +198,8 @@ def _road_signals(kind, rec, name, lead, conf_scale):
             if high >= KM_MIN:
                 why += f"; {high:,.0f} km of it above 2,000 m"
             out.append(_sig("snow_road", lvl, lead, what, where, why,
-                            _stretch_txt(rec.get("stretches")), 0.9 * conf_scale))
+                            _stretch_txt(rec.get("stretches")), 0.9 * conf_scale,
+                            mag=max(blocked, hard)))
         av_warn, av_watch = float(rec.get("km_av_warning") or 0), float(rec.get("km_av_watch") or 0)
         if av_warn >= KM_MIN or av_watch >= KM_MIN:
             lvl = 3 if av_warn >= KM_MIN else 2
@@ -207,7 +208,7 @@ def _road_signals(kind, rec, name, lead, conf_scale):
             out.append(_sig("avalanche_road", lvl, lead,
                             f"{name}: snow slides onto the road {word} along {km:,.0f} km", where,
                             "new snow over 3 days on avalanche terrain (30 cm critical, 10 cm in poor conditions)",
-                            _stretch_txt(rec.get("danger_stretches")), 0.75 * conf_scale))
+                            _stretch_txt(rec.get("danger_stretches")), 0.75 * conf_scale, mag=km))
     elif kind == "landslide_road":
         ls_warn, ls_watch = float(rec.get("km_ls_warning") or 0), float(rec.get("km_ls_watch") or 0)
         if ls_warn >= KM_MIN or ls_watch >= KM_MIN:
@@ -225,25 +226,116 @@ def _road_signals(kind, rec, name, lead, conf_scale):
                 why += "; " + ", ".join(extra)
             out.append(_sig("landslide_road", lvl, lead,
                             f"{name}: landslides {word} along {km:,.0f} km", where, why,
-                            _stretch_txt(rec.get("danger_stretches")), 0.75))
+                            _stretch_txt(rec.get("danger_stretches")), 0.75, mag=km))
         flood_km = _km(rec, 3) + _km(rec, 4)
         if flood_km >= KM_MIN:
             out.append(_sig("water_road", 3 if _km(rec, 4) >= KM_MIN else 2, lead,
                             f"{name}: {flood_km:,.0f} km with water over the road or washouts likely", where,
                             f"up to {rec.get('max')} mm of rain in a day",
-                            _stretch_txt(rec.get("stretches")), 0.85))
+                            _stretch_txt(rec.get("stretches")), 0.85, mag=flood_km))
     elif kind == "ice_road":
         ice = _km(rec, 4)
         if ice >= KM_MIN:
             out.append(_sig("ice_road", 3, lead, f"{name}: {ice:,.0f} km of ice glaze likely - the most slippery case",
                             where, "freezing rain or freezing drizzle forecast (NWS ice-storm criteria)",
-                            _stretch_txt(rec.get("stretches")), 0.7))
+                            _stretch_txt(rec.get("stretches")), 0.7, mag=ice))
     return out
 
 
-def _sig(kind, lvl, day, what, where, why, detail, conf):
-    return {"k": kind, "lvl": int(lvl), "day": day, "what": what, "where": list(where or []),
-            "why": why, "detail": detail or None, "conf": round(float(conf), 2)}
+# ================================================================== fog on the roads
+# The ONE road signal that does not come from a district report. Snow, snow slides, landslides
+# and ice all ride on ROAD_SPECS + road_impacts(), which the ECMWF reports already build; the fog
+# lane has no report of its own, so board_susceptibility.fog_road_summary() prepares the numbers
+# (both networks, every district, every forecast day, 0.09 s) and this turns them into sentences.
+# Nothing is measured here, exactly as nothing is measured anywhere else in this module.
+#
+# WHY THE TWO NETWORK FIGURES ARE NEVER ADDED
+# OpenStreetMap's trunk/primary/secondary set COVERS the national corridors - the N-5 appears in
+# it as "Grand Trunk Road" - so the two counts overlap. osm_road_points.py keeps them apart on
+# purpose ("a card must be able to say which it is quoting"), and so does the wording below: the
+# named national stretch leads, because that is the one with an official code and an operator who
+# can be called, and the wider figure follows as its own count.
+#
+# WHY A MODERATE-CHANCE ROW IS WRITTEN BUT RARELY READ
+# It is filed at level 1, and board_outlook quotes nothing under level 2. That is deliberate and
+# matches the board's own fog lane, which raises an Advisory on the high-chance class and only a
+# Watch on the weaker evidence. Measured on the 28 Dec 12Z run, the moderate class carried 0 km
+# on all five days of either network, so this costs a row almost no reader will ever see rather
+# than a claim the lane would not make.
+FOG_ROAD_HIGH, FOG_ROAD_MODERATE = 2, 1        # hazard_fog.pixel_levels' own per-pixel classes
+FOG_ROAD_CONF = 0.7                            # the index is a FORECAST of conditions, not a sighting
+FOG_ROAD_WIDER = "trunk, primary and secondary road"
+# Worth a SENTENCE, which is not the same as worth counting. KM_MIN (1 km) is the sampling step's
+# noise floor and is right for the totals the card shows. A sentence has to be locatable, and the
+# fog index is computed on the IFS's 25 km cell: under about ten kilometres the honest answer is
+# "somewhere in this district", which the sentence already says by naming the district. Without
+# this the outlook quoted "2 km of trunk, primary and secondary road likely to have low
+# visibility" on a day when 333 km of it was flagged a few districts away.
+FOG_ROAD_SAY_KM = 10.0
+
+
+def _fog_roads(rows, gate_rh=None, fsi_high=None):
+    """Signals for roads likely to be in fog, from prepared per-district rows."""
+    out = []
+    for r in rows or []:
+        cls = int(r.get("cls") or 0)
+        if cls not in (FOG_ROAD_HIGH, FOG_ROAD_MODERATE):
+            continue
+        nat = float(r.get("national_km") or 0)
+        loc = float(r.get("local_km") or 0)
+        if max(nat, loc) < FOG_ROAD_SAY_KM:
+            continue
+        # "likely" / "possible" are the board's own two words for these two classes, and the noun
+        # is visibility rather than closure: NCOP has no road-closure feed and never asserts one.
+        word = "likely" if cls == FOG_ROAD_HIGH else "possible"
+        nat_roads = [x for x in (r.get("national_roads") or []) if x]
+        loc_roads = [x for x in (r.get("local_roads") or []) if x]
+        if nat >= KM_MIN:
+            lead_txt = (f"{nat_roads[0]}: {nat:,.0f} km" if nat_roads
+                        else f"{nat:,.0f} km of national highway")
+            what = (f"{lead_txt} {word} to have low visibility"
+                    if cls == FOG_ROAD_HIGH else f"{lead_txt} with low visibility {word}")
+            if loc >= KM_MIN:
+                what += f"; {loc:,.0f} km on the wider {FOG_ROAD_WIDER} network"
+        else:
+            # The usual case in the fog belt, and the reason the wider network is read at all:
+            # Narowal, Sialkot, Mandi Bahauddin and Bhimber carry no national road point at all.
+            where_txt = f", mostly {_listed(loc_roads)}" if loc_roads else ""
+            what = (f"{loc:,.0f} km of {FOG_ROAD_WIDER} {word} to have low visibility{where_txt}"
+                    if cls == FOG_ROAD_HIGH
+                    else f"{loc:,.0f} km of {FOG_ROAD_WIDER} with low visibility {word}{where_txt}")
+        why = (f"dawn humidity at {gate_rh:g}% or more with a fog index in the published "
+               f"{'high' if cls == FOG_ROAD_HIGH else 'moderate'}-chance class"
+               f"{f' (under {fsi_high:g} is high chance)' if fsi_high else ''}"
+               if gate_rh else "saturated, stable air at dawn over the road")
+        if nat >= KM_MIN and loc >= KM_MIN:
+            why += "; the two networks overlap and are counted separately, so the figures are not added"
+        detail = _listed(nat_roads + [x for x in loc_roads if x not in nat_roads][:2]) or None
+        out.append(_sig("fog_road", 2 if cls == FOG_ROAD_HIGH else 1, r.get("day"),
+                        what, [r.get("district")], why, detail, FOG_ROAD_CONF,
+                        mag=max(nat, loc)))
+    return out
+
+
+def _listed(items):
+    """'A and B', 'A, B and C' - the same joining the outlook uses."""
+    xs = [str(x) for x in items if x]
+    if not xs:
+        return ""
+    if len(xs) == 1:
+        return xs[0]
+    return f"{', '.join(xs[:-1])} and {xs[-1]}"
+
+
+def _sig(kind, lvl, day, what, where, why, detail, conf, mag=None):
+    """One signal. `mag` is HOW BIG it is in its own unit - kilometres for a road, left out where
+    a kind has no size - and exists so that a consumer picking one signal of a kind can pick the
+    worst rather than the first it happens to meet. See board_outlook._records."""
+    sig = {"k": kind, "lvl": int(lvl), "day": day, "what": what, "where": list(where or []),
+           "why": why, "detail": detail or None, "conf": round(float(conf), 2)}
+    if mag is not None:
+        sig["mag"] = round(float(mag), 1)
+    return sig
 
 
 # ====================================================================== water
@@ -439,19 +531,27 @@ def _runoff(docs, lead_of, meta):
 
 
 ORDER = ["barrage", "reservoir", "runoff", "snow_road", "avalanche_road", "landslide_road", "water_road",
-         "ice_road", "snowmelt", "glofas", "floodhub", "glof_blind"]
+         "ice_road", "fog_road", "snowmelt", "glofas", "floodhub", "glof_blind"]
 KIND_LABEL = {
     "barrage": "River flow at a barrage", "reservoir": "Reservoir storage",
     "snow_road": "Road blocked by snow", "avalanche_road": "Snow slides onto a road",
     "landslide_road": "Landslides onto a road", "water_road": "Water over a road",
-    "ice_road": "Ice on a road", "snowmelt": "Snowmelt into the streams",
+    "ice_road": "Ice on a road", "fog_road": "Low visibility on roads",
+    "snowmelt": "Snowmelt into the streams",
     "glofas": "GloFAS river outlook", "floodhub": "Google Flood Hub",
     "runoff": "Water running off the ground", "glof_blind": "Glacial-lake sensors",
 }
 
 
-def build(docs, flood, lead_of, meta, name_index):
-    """(per-district {index: [signal]}, national [signal]). Pure composition - no network, no Earth Engine."""
+def build(docs, flood, lead_of, meta, name_index, fog_roads=None, fog_gate=None):
+    """(per-district {index: [signal]}, national [signal]). Pure composition - no network, no Earth Engine.
+
+    `fog_roads` are the rows board_susceptibility.fog_road_summary() prepares; absent or empty
+    simply means no fog road sentences this build, which is what a cold fog cache gives. It is an
+    argument rather than something read here because this module composes from documents already
+    built and touches no dataset of its own - the one rule it has.
+    `fog_gate` is (RH_GATE, FSI_HIGH) from hazard_fog, so the reason sentence quotes the live
+    thresholds instead of a second copy of them that could drift."""
     per, national = {}, []
 
     def add(district_names, sig, direct=None):
@@ -472,6 +572,12 @@ def build(docs, flood, lead_of, meta, name_index):
             add(sig.get("where"), sig)
     except Exception:
         log.warning("situation: road signals failed", exc_info=True)
+    try:
+        gate = tuple(fog_gate or (None, None))[:2]
+        for sig in _fog_roads(fog_roads, *gate):
+            add(sig.get("where"), sig)
+    except Exception:
+        log.warning("situation: fog road signals failed", exc_info=True)
     try:
         for districts, sig in _water(flood):
             add(districts, sig)
@@ -505,5 +611,11 @@ def build(docs, flood, lead_of, meta, name_index):
     return per, national[:40], summary
 
 
+# Which of these effects are about a ROAD. Declared rather than inferred from the "_road" suffix:
+# the alert sheet's road annex lists exactly these and nothing else, and a barrage reading under
+# a heading that says "roads this hazard reaches" would be a plain mistake.
+ROAD_KINDS = [k for k in ORDER if k.endswith("_road")]
+
+
 def labels():
-    return {"kinds": KIND_LABEL, "order": ORDER}
+    return {"kinds": KIND_LABEL, "order": ORDER, "road_kinds": ROAD_KINDS}

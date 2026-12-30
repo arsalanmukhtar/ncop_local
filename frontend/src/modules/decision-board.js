@@ -23,7 +23,7 @@
 // "beta" entries (low-confidence gridded fills) are marked and never counted in
 // people totals.
 
-import { exportBoardReport, watchScope, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
+import { exportBoardReport, watchScope, reportScope, scopeSentence, REPORT_KINDS, REPORT_FORMATS } from "./board-reports.js";
 import { boundaryTileUrl } from "./boundary-tiles.js";
 import { createWeatherFx } from "./weather-effects.js";
 import { osmRoadSpec } from "./road-layers.js";
@@ -74,14 +74,23 @@ const SUS_RIV_PRE = "decision-board-sus-river-";
 const RIVER_MAX_ZOOM = 16;
 const SUS_LEGEND_ID = "decisionBoardSusLegend";
 const LEGEND_HOST_ID = "decisionBoardLegends";
-// The four hazards that have a susceptibility answer, and what each offers. Snow deliberately has
-// no zone: how much snow falls is a forecast field over the whole district, not a property of
-// particular ground, and drawing it as a zone would claim something the data does not say.
+// The hazards that have a susceptibility answer, and what each offers. Snow, rain and cold
+// deliberately have no zone: how much snow or rain falls, and what form it arrives in, is a
+// forecast field over the whole district, not a property of particular ground, and drawing it as
+// a zone would claim something the data does not say.
+//
+// Water and ice were modelled and quoted as knock-on effects long before they were drawn. An
+// operator who picked Heavy rain or Cold had to go and tick Landslides to see what the day did to
+// the road, which is a thing nobody discovers. Neither costs a fetch: the rain lane reads the same
+// ecmwf_total_precip report the landslide lane reads, and the ice lane reads the ecmwf_precip_type
+// report the board's precipitation-form lane already holds.
 const SUS_HAZARDS = {
   snow: { road: "Snow on roads" },
   avalanche: { road: "Snow slides on roads", zone: "Snow-slide zones", ground: "The slide ground" },
   landslide: { road: "Landslides on roads", zone: "Landslide zones", ground: "The slope classes" },
   fog: { road: "Low visibility on roads", zone: "Low-visibility zones" },
+  rain: { road: "Water over roads" },
+  cold: { road: "Ice on roads" },
   // Rivers have no "road" toggle and no forecast day: NCOP cannot rate a stretch of road against
   // a flood (no flood depth along the network), and a swath belongs to the river, not to Tuesday.
   flood: { zone: "River flood swaths" },
@@ -96,6 +105,8 @@ const SUS_TIPS = {
   "landslide:ground": "The slope classes themselves — gentle, moderate, steep — whatever the weather is doing",
   "fog:road": "The national network coloured by the fog level in each road point's own forecast cell, plus every other road from OpenStreetMap drawn underneath",
   "fog:zone": "The whole district: where dawn air is saturated and the column stable enough for fog",
+  "rain:road": "The national network through this district, coloured by what this day's rain implies for it - wet, water on the road, cut - plus every other road from OpenStreetMap drawn underneath",
+  "cold:road": "The national network coloured by the form the precipitation reaches the road as, from wet through slushy to an ice glaze, plus every other road from OpenStreetMap drawn underneath",
   "flood:zone": "The published river flood envelopes that reach this district — high, medium and low flood magnitude — and everything inside each one. A susceptibility map, not a forecast of today",
 };
 // Screening-advisory colours, and the dashed release-ground colour. Hazard colours are DATA
@@ -293,6 +304,7 @@ export class DecisionBoardControl {
   #playTimer = null;                   // the day player's own interval; see #player()
   #hourly = null;
   #hourIdxCache = null;              // the 3-hourly series, fetched only for a rolling window
+  #lastDayCache = null;              // hazard -> the furthest day it actually has an entry on
   #hourState = "idle";
   #ui = { win: 2, winH: null, mapStep: null, method: "worst", hazards: new Set(), chips: true, province: "", q: "", tab: "situation", sel: null, mapOn: true, mapDay: "win", fx: false, dq: "", dsel: "", rptFmt: "pdf", inboxHome: false, playMs: 1200, pmdEl: new Set(),
     // Hands-free reading for a wall screen. Off by default, so nothing moves unless it is
@@ -730,12 +742,28 @@ export class DecisionBoardControl {
     const win = this.#ui.win;
     const picked = Object.keys(doc.hazards || {}).filter((k) => this.#hzOn(k));
     if (!picked.length) return "";
-    const cap = (k) => (per[k] == null ? (hz.default ?? 6) : per[k]);
+    // For a hazard whose source sets its own horizon (`horizon.own`) the published cap is
+    // only "NCOP does not cap this one" - 14 for every one of them - so it says nothing about
+    // where the source actually ends. Fog is the case that matters: it is published as 14 and
+    // hazard_fog computes five days, so a 15-day window used to pass over it in silence, which
+    // is precisely the reading this note exists to prevent. Measured off the document instead.
+    const own = new Set(hz.own || []);
+    const cap = (k) => (own.has(k) ? this.#lastDay(k) : per[k] == null ? (hz.default ?? 6) : per[k]);
     // A hazard is "short" when its last forecast day falls INSIDE the window: the window is
     // asking for days it has nothing to say about. Naming the ones that STOP is the useful
     // half - with every hazard picked, fourteen of eighteen reach day 14 and listing those
     // says nothing, while the four that stop at day 6 are what an operator needs to know.
-    const short = picked.filter((k) => cap(k) < win);
+    //
+    // A lane that sits ENTIRELY on day 0 is left out, and so is one with no entry at all.
+    // Measured: drought, food insecurity and seawater intrusion carry exactly one day-0 entry
+    // each, because they are standing assessments and not forecasts that ran out, and the
+    // quiet lanes (earthquake, river flood, coastal, GLOF, tsunami) carry none. Including them
+    // put "food insecurity, drought and seawater in the delta stop at day 1" at the head of
+    // every note three days or longer, under a tail that promises "later days repeat the last
+    // day forecast" - which is not what a monthly drought assessment is. A note nobody finishes
+    // reading warns nobody, so the constant clause is dropped and the lanes that genuinely
+    // stop keep the space.
+    const short = picked.filter((k) => cap(k) >= 1 && cap(k) < win);
     if (!short.length) return "";
     if (short.length === picked.length && picked.length > 1) {
       return `every hazard picked stops before day ${win + 1} – the later days repeat each one's last forecast day`;
@@ -988,8 +1016,28 @@ export class DecisionBoardControl {
 
   /** Why the Alert report may or may not be run, in the words the button carries. */
   #alertTip(noPick) {
-    return noPick ? "Pick a hazard first: an alert report is written about one hazard."
-      : `${REPORT_KINDS.alert.title}. Uses the hazard and province now selected.`;
+    if (noPick) return "Pick a hazard first: an alert report is written about one hazard.";
+    const sc = this.#alertScope();
+    return `${REPORT_KINDS.alert.title}. Uses the hazard and province now selected. `
+      + scopeSentence(sc);
+  }
+
+  /** "Alert", with the window appended once it is not the board's default week. The SLUG is
+   *  used rather than the long label, because this row already carries three buttons and
+   *  "15-day alert report" would reflow it; "Alert (15d)" says the same in a third of the
+   *  width. The Weekly button next to it relabels itself the same way. */
+  #alertLabel() {
+    const sc = this.#alertScope();
+    return sc.slug === "6d" ? "Alert" : `Alert (${sc.slug})`;
+  }
+
+  /** The window an alert sheet would cover if it were made now - the same timescale the board
+   *  is showing, rolling or calendar. Kept beside #watchScope so the two cannot drift. */
+  #alertScope() {
+    const ui = this.#ui;
+    const from = Date.now();
+    return reportScope({ days: ui.win + 1,
+      win: ui.winH ? { hours: ui.winH, days: ui.win + 1, from, to: from + ui.winH * 3600e3 } : null });
   }
 
   /** The header is rendered ONCE by #drawAll(); #draw() rewrites only the controls and the
@@ -1004,6 +1052,10 @@ export class DecisionBoardControl {
       btn.disabled = noPick;
       btn.toggleAttribute("data-nopick", noPick);
       btn.title = this.#alertTip(noPick);
+      // The LABEL carries the window too, and the header is rendered once, so it has to be
+      // patched here beside the title or it keeps whichever window the board opened on.
+      const lbl = this.#alertLabel();
+      if (btn.textContent !== lbl) btn.textContent = lbl;
     }
     // The weather sheet is named for the window, and the window is a control in the BODY, so
     // this button changes without the header being rebuilt. Same trap as the Alert button.
@@ -1031,7 +1083,7 @@ export class DecisionBoardControl {
           </select>
           <button type="button" data-db-act="report" data-kind="advisory" title="${esc(REPORT_KINDS.advisory.title)}">Advisory</button>
           <button type="button" data-db-act="report" data-kind="weekly" title="${esc(this.#watchTip(this.#watchScope()))}">${esc(this.#watchScope().label)}</button>
-          <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${esc(this.#alertTip(!!noPick))}">Alert</button></span>` : ""}
+          <button type="button" data-db-act="report" data-kind="alert"${noPick} title="${esc(this.#alertTip(!!noPick))}">${esc(this.#alertLabel())}</button></span>` : ""}
         <button type="button" data-db-act="refresh" title="Refresh now">↻</button>
         <button type="button" data-db-act="reset" title="Reset size and position" aria-label="Reset size and position">⤢</button>
         <button type="button" data-db-act="close" aria-label="Close" title="Close">×</button>
@@ -1093,13 +1145,22 @@ export class DecisionBoardControl {
   // fetches nothing, costs nothing, and can never show a day the board itself would not.
   //
   // WHERE IT APPLIES, AND WHERE IT DOES NOT
-  // A day player only means something for hazards whose level actually MOVES from day to
-  // day. `horizon.capped` is the server's own list of those - the hazards NCOP forecasts
-  // itself and caps by lead - so a selection of nothing but PMD warnings, river swaths or
-  // the background lanes gets NO player, rather than a slider that paints the same map
-  // five times and implies a forecast nobody made. The last day it offers is the furthest
-  // the SELECTED hazards may still set a level: playing a snow selection out to day 14
+  // A player only means something for hazards whose level actually MOVES over the frames it
+  // would draw, so a selection of nothing but standing assessments - drought, food insecurity,
+  // seawater intrusion, one day-0 entry each - gets NO player, rather than a slider that paints
+  // the same map five times and implies a forecast nobody made. The last frame it offers is the
+  // furthest the SELECTED hazards may still set a level: playing a snow selection out to day 14
   // would animate ten empty maps.
+  //
+  // THAT QUESTION IS ASKED TWICE, BECAUSE A WINDOW HAS TWO UNITS.
+  //   days  - a hazard NCOP caps by lead (`horizon.capped`) is limited by the server's cap; one
+  //           whose source sets its own horizon (`horizon.own`) is limited by where the source
+  //           ends, which only the document knows. See #lastDay for why the published cap
+  //           cannot answer it, and #hzReach for the split.
+  //   hours - the hazard needs a published 3-hourly series, which is board_hourly.LANES and
+  //           nothing to do with the lead cap. Fog is the case that separates the two: it sets
+  //           its own horizon, so it is NOT capped, yet it has a gate lane and is the hazard
+  //           that moves most inside a single night.
   /** Where the player is: a step index in an hour window, a day otherwise. */
   #posGet() {
     if (this.#hourMode()) { const n = Number(this.#ui.mapStep); return Number.isFinite(n) ? n : null; }
@@ -1125,19 +1186,81 @@ export class DecisionBoardControl {
     this.#setMapDay(v, light);
   }
 
+  /** The furthest day hazard `h` actually carries an entry on, read off the document.
+   *
+   *  `horizon.per_hazard` is a CAP, not a reach. For the hazards whose source sets its own
+   *  horizon (`horizon.own`) it is published as HORIZON_DAYS-1 = 14, which means only "NCOP
+   *  does not cap this one" - see hazard_horizon() in decision_board.py. Measured on the live
+   *  board, 29 Dec 2026: fog carries entries on days 0, 3 and 4 and nothing further, because
+   *  hazard_fog computes five days of index and no more. Trusting the published 14 would have
+   *  offered a fifteen-day player and animated eleven empty maps, which is the exact failure
+   *  the reach exists to prevent. The document already in the browser knows the answer, so it
+   *  is measured here instead of guessed.
+   *
+   *  Returns -1 when the hazard has no entry at all. Province and the PMD type filter are
+   *  honoured, because the player's strip is drawn under the same filters.
+   */
+  #lastDay(h) {
+    const key = `${this.#ui.province}|${[...this.#ui.pmdEl].sort().join(",")}`;
+    if (this.#lastDayCache?.doc !== this.#doc || this.#lastDayCache.key !== key) {
+      const m = new Map();
+      for (const d of this.#doc?.districts || []) {
+        if (this.#ui.province && d.province !== this.#ui.province) continue;
+        for (const e of d.hazards) {
+          if (e.h === "pmd" && this.#ui.pmdEl.size && !this.#ui.pmdEl.has(String(e.el || ""))) continue;
+          const k = e.day ?? 0;
+          if (k > (m.get(e.h) ?? -1)) m.set(e.h, k);
+        }
+      }
+      // One walk of 163 districts per document and per filter, not per frame: #playable() is
+      // asked once a frame while the player runs, and #posMax() on every drag of the slider.
+      this.#lastDayCache = { doc: this.#doc, key, m };
+    }
+    return this.#lastDayCache.m.get(h) ?? -1;
+  }
+
+  /** How far a single picked hazard may still move the map, inside the window as it stands. */
+  #hzReach(h, capped, per, def) {
+    // A capped hazard keeps the server's own answer: the cap is a deliberate policy decision
+    // and can be SHORTER than the data (EXTENDED_MIN_LEVEL drops bottom-rung entries past the
+    // medium range), so measuring it here would quietly overrule decision_board.py.
+    if (capped.has(h)) return Math.min(this.#ui.win, per[h] ?? def);
+    // Everything else is limited by its own source, and the document is where that shows.
+    return Math.min(this.#ui.win, this.#lastDay(h));
+  }
+
   #playable() {
     const doc = this.#doc, ui = this.#ui;
-    if (!doc || !ui.mapOn || ui.win < 1 || this.#nothingPicked()) return null;
+    if (!doc || !ui.mapOn || this.#nothingPicked()) return null;
     const hz = doc.horizon || {};
     const capped = new Set(hz.capped || []);
     const per = hz.per_hazard || {};
     const def = hz.default ?? 6;
-    const chosen = [...ui.hazards].filter((h) => capped.has(h));
-    if (!chosen.length) return null;
     // An hour window is played over the 3-hourly steps, so its range is the series', not the
     // week's - and a 24 h window has eight steps to walk where it had one day.
-    if (this.#hourMode()) return { reach: this.#hourSteps().length - 1, chosen, hour: true };
-    const reach = Math.min(ui.win, Math.max(...chosen.map((h) => per[h] ?? def)));
+    //
+    // WHAT MAKES A HAZARD PLAYABLE HERE IS NOT `capped`. In an hour window the question is
+    // whether the server publishes a sub-daily series for the lane, and board_hourly.LANES is
+    // the list of those. Fog is the case that separates the two: it sets its own horizon, so
+    // it is NOT in horizon.capped, yet it has a 3-hourly gate lane - and it is the hazard that
+    // moves most within a night (measured 28 Dec 2026: raised 18:00Z-03:00Z, zero through every
+    // daytime step). #hourLevelAt was already stepping fog correctly; only this gate was
+    // hiding the player a fog-only selection should have had.
+    if (this.#hourMode()) {
+      const fine = this.#hourSplit().fine;
+      const chosen = [...new Set([...fine, ...[...ui.hazards].filter((h) => capped.has(h))])];
+      if (!chosen.length) return null;
+      return { reach: this.#hourSteps().length - 1, chosen, hour: true };
+    }
+    if (ui.win < 1) return null;
+    // A DAY player only means something for hazards whose level actually moves from day to
+    // day, which is why a reach of 0 contributes nothing: drought, food security and seawater
+    // intrusion carry a single day-0 entry each (measured), so a selection of nothing but
+    // those still gets no player rather than a slider that paints the same map five times.
+    const reaches = [...ui.hazards].map((h) => [h, this.#hzReach(h, capped, per, def)]);
+    const chosen = reaches.filter(([, r]) => r >= 1).map(([h]) => h);
+    if (!chosen.length) return null;
+    const reach = Math.max(...reaches.map(([, r]) => r));
     return reach >= 1 ? { reach, chosen } : null;
   }
 
@@ -2982,7 +3105,11 @@ export class DecisionBoardControl {
     // window the operator is looking at rather than a week they did not select.
     const now = Date.now();             // one reading, so the two edges cannot straddle a tick
     const ctx = { doc: this.#doc, win: ui.winH
-      ? { hours: ui.winH, days: ui.win + 1, from: now, to: now + ui.winH * 3600e3 } : null };
+      ? { hours: ui.winH, days: ui.win + 1, from: now, to: now + ui.winH * 3600e3 } : null,
+      // The alert reads CALENDAR windows as well (Today, 3, 7, 10, 15 days), which carry no
+      // `win` object because they are not rolling. The weather sheet is a weekly product and
+      // ignores this on purpose; see reportScope.
+      days: ui.win + 1 };
     if (kind === "alert") {
       // The lead hazard of the current selection: worst level first, then the most districts.
       const want = [...ui.hazards];
@@ -3412,6 +3539,7 @@ export class DecisionBoardControl {
           .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
         out.push(`<div class="db-susrow"><span>National network here</span><b>${esc(num(sv.km_network))} km</b></div>
           <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+          ${this.#noFigureRow(doc, sv)}
           ${split ? `<div class="db-susrow"><span>Of which</span><b>${split}</b></div>` : ""}
           ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
           ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
@@ -3433,7 +3561,7 @@ export class DecisionBoardControl {
 
     // --- the report's own district-wide band counts, which are a different measurement again.
     // These hang off the REPORT, not off the road network, so a district with no national road
-    // still gets them - which is the only figure 45 districts have.
+    // still gets them - which is the only figure 46 districts have.
     const band = doc.band;
     if (band?.counts) {
       const bits = (band.keys || []).filter(([, l]) => band.counts[l] != null && band.counts[l] !== 0)
@@ -3470,15 +3598,41 @@ export class DecisionBoardControl {
     const kinds = (L.by_kind || []).filter((k) => k.km_affected > 0)
       .map((k) => `<b>${esc(num(k.km_affected))} km</b> of ${esc(k.label)}`).join(" · ");
     return `<div class="db-susav"><b>Beyond the national network — provincial and district roads</b>
-      <small>OpenStreetMap trunk / primary / secondary / tertiary, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
+      <small>OpenStreetMap ${esc((L.classes || []).join(" / ") || "through-traffic roads")}, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
       <div class="db-susrow"><span>Local network here</span><b>${esc(num(sv.km_network))} km</b></div>
       <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      ${this.#noFigureRow(doc, sv, L)}
       ${kinds ? `<div class="db-susrow"><span>Of which</span><b>${kinds}</b></div>` : ""}
       ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
       ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
       ${cls ? `<div class="db-suslegend">${cls}</div>` : ""}
       ${(L.places || []).length ? `<p class="db-note"><b>Nearest places along those stretches:</b> ${L.places.map(esc).join(", ")}</p>` : ""}
       <p class="db-note">These are drawn <b>thinner</b> than the national lines and their names come from <b>OpenStreetMap, not from NHA</b> — a community name, which is why they are counted here instead of being added to the national total. Everything below tertiary level stays drawn but unrated.</p></div>`;
+  }
+
+  /**
+   * Why a zero is a zero. Fog is the one lane that can decline to answer: the stability term is
+   * read at 850 hPa, so where the ground rises above that level there is NO FIGURE, which is a
+   * different statement from "no fog". The district's assessable share is printed higher up, but
+   * that is an AREA share and a reader naturally applies it to the road figure underneath - and
+   * for roads it is usually wrong, because roads follow valley floors. Mansehra on 29 December
+   * 2026: 31% of the district assessable, and 100% of its 248 km of national road assessed, all
+   * of it clear. So the road says its own assessed share rather than leaving the area share to
+   * be misread.
+   */
+  #noFigureRow(doc, sv, L) {
+    if (!doc || doc.hazard !== "fog") return "";
+    const nf = Number((L ? L.no_figure_km : doc.no_figure_km) || 0);
+    const net = Number(sv?.km_network || 0);
+    if (!net) return "";
+    if (nf > 0) {
+      return `<div class="db-susrow"><span>No figure</span><b>${esc(num(nf))} km</b>
+        <small>above the 850 hPa level the index is read at</small></div>`;
+    }
+    if (Number(sv?.km_affected || 0) > 0) return "";
+    return `<p class="db-note">Every kilometre of this network is low enough to be assessed, and
+      came back clear &mdash; this is a measured zero, not a gap. The share quoted above is of the
+      district&rsquo;s AREA; roads here follow ground below the level the index is read at.</p>`;
   }
 
   /** The method, the limits and the sources. Every lane ends with these, river swaths included:
@@ -3628,13 +3782,20 @@ export class DecisionBoardControl {
         filter: [">=", ["coalesce", ["get", "avc"], 0], 2],
         layout: { "line-cap": "round" },
         paint: { "line-width": 7, "line-opacity": 0.5, "line-dasharray": [1, 1.4], "line-color": SUS_GROUND_COLOR } });
+      // Thinner for a provincial road: rated by the same rules, but a community-named road
+      // should not read as loudly as a national highway an operator can call in.
+      //
+      // THE CASE GOES INSIDE THE STOPS, NOT AROUND THEM. `["zoom"]` may only be the input of a
+      // TOP-LEVEL "step" or "interpolate", so wrapping two zoom curves in a `case` is rejected
+      // by the style spec - and Mapbox drops the WHOLE property when it is, which left every
+      // rated road at the 1 px default and is how this was found. Interpolating between two
+      // per-feature outputs is exactly equivalent and is the shape the hover outline above
+      // already uses: the widths below are the same six numbers as before.
+      const byNet = (osm, nat) => ["case", ["==", ["get", "net"], "osm"], osm, nat];
       map.addLayer({ id: SUS_ROAD_ID, type: "line", source: SUS_SRC,
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: { "line-width": ["case", ["==", ["get", "net"], "osm"],
-                   // Thinner: rated by the same rules, but a community-named provincial road
-                   // should not read as loudly as a national highway an operator can call in.
-                   ["interpolate", ["linear"], ["zoom"], 6, 0.9, 10, 2.0, 13, 3.2],
-                   ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.4, 13, 5]],
+        paint: { "line-width": ["interpolate", ["linear"], ["zoom"],
+                   6, byNet(0.9, 1.6), 10, byNet(2.0, 3.4), 13, byNet(3.2, 5)],
                  // The colour travels ON the feature: four hazards share one source, and each has
                  // its own palette, so a match expression here could only be right for one.
                  "line-color": ["coalesce", ["get", "__c"], "#64748b"] } });

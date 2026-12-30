@@ -154,6 +154,31 @@ def pixel_levels(fsi, rh):
                                       np.where(fsi <= FSI_MODERATE, 1, 0)))).astype(np.int16)
 
 
+def district_levels(fsi_px, rh_px):
+    """District fog level from per-pixel index and humidity: THE place the rule lives.
+
+    Extracted so the board's 3-hourly series (board_hourly) grades a step by exactly the
+    rule a day is graded by, rather than a second copy of it that could drift. Takes RAW
+    pixel values - the sentinel cleaning is part of the rule, not of the caller - and
+    returns (level, cumulative shares, per-pixel level, cleaned fsi, cleaned rh).
+    """
+    fsi = np.asarray(fsi_px, np.float32)
+    rh = np.asarray(rh_px, np.float32)
+    fsi = np.where(fsi >= NODATA_MIN, np.nan, fsi)        # sentinel -> genuinely missing
+    rh = np.where(rh <= -NODATA_MIN, np.nan, rh)
+    level_px = pixel_levels(fsi, rh)
+    lvl, cum = _area_levels(level_px, 3)
+    # Fog is a point-and-corridor hazard, not an area one, and the 10% area rule that suits
+    # rain systematically misses it - see the measurement in _build's own comment. Where the
+    # gate passes somewhere in the district but not over a tenth of it, the district still
+    # gets a Watch rather than silence.
+    starts = dr.raster()["starts"]
+    wet_anywhere = (np.fmax.reduceat(np.where(np.isfinite(rh), rh, np.nan), starts) >= RH_GATE)
+    fsi_anywhere = (np.fmin.reduceat(np.where(np.isfinite(fsi), fsi, np.nan), starts) < FSI_HIGH)
+    lvl = np.where((lvl == 0) & wet_anywhere & fsi_anywhere, 1, lvl).astype(np.int16)
+    return lvl, cum, level_px, fsi, rh
+
+
 def _pack_px(level_px):
     """One day's per-pixel fog level (0/1/2) as two packed bit planes."""
     a = np.asarray(level_px)
@@ -190,38 +215,7 @@ def _fsi_images(ee, run_dt, days):
             h = int(round((want - run_dt).total_seconds() / 3600))
             if h < 0:
                 continue
-            im = ee.Image(col.filter(ee.Filter.eq("forecast_hours", h)).first())
-            t2 = im.select("temperature_2m_sfc")                    # already deg C in this collection
-            td = im.select("dewpoint_temperature_2m_sfc")
-            t850 = im.select("temperature_pl850")
-            u = im.select("u_component_of_wind_pl850")
-            v = im.select("v_component_of_wind_pl850")
-            w = u.hypot(v).multiply(MS_TO_KNOTS)
-            fsi = t2.multiply(4).subtract(t850.add(td).multiply(2)).add(w)
-            # FSI is only meaningful where the 850 hPa level is genuinely ABOVE the ground.
-            # Over the Karakoram and Hindu Kush the surface sits far above 850 hPa, so the
-            # model's 850 hPa temperature there is an extrapolation into rock, and the
-            # (T_sfc - T_850) stability term becomes nonsense - it made every mountain
-            # district read as near-certain fog on the first run of this module, with the
-            # Karakoram scoring "most favourable" in the country. Masking to where surface
-            # pressure exceeds 860 hPa is the same guard the cloud-cover layer already uses
-            # (ews_layers.build_cloud: sp.gt(level + 10)), and it confines fog to the plains
-            # and the lower valleys, which is where Pakistan's fog hazard actually lives.
-            sp = im.select("surface_pressure_sfc").divide(100)
-            # NOT updateMask: ee.data.computePixels returns ZERO for a masked pixel, not NaN, and
-            # zero is a perfectly good FSI - it reads as "high chance of fog". Masking the
-            # Karakoram this way made every mountain district score 0.0 and flagged the whole
-            # range as near-certain fog. An explicit out-of-range sentinel is the only safe way
-            # to carry "no valid ground here" through computePixels.
-            fsi = fsi.where(sp.lte(P850_HPA + P_MARGIN_HPA), NODATA)
-            # Relative humidity from the same two fields, by the Magnus form NCOP already uses
-            # (ews_layers.rh_from_dewpoint). Clamped at 100: where the model carries a dewpoint a
-            # hair above the temperature, Magnus returns a little over 100%, which is a numerical
-            # artefact and not supersaturated air.
-            rh = (td.multiply(17.625).divide(td.add(243.04)).exp()
-                  .divide(t2.multiply(17.625).divide(t2.add(243.04)).exp()).multiply(100).min(100))
-            rh = rh.where(sp.lte(P850_HPA + P_MARGIN_HPA), -NODATA)
-            per_step.append((fsi.rename("fsi"), rh.rename("rh")))
+            per_step.append(step_fsi_rh(ee, col, h))
         if not per_step:
             out.append(None)
             continue
@@ -233,6 +227,49 @@ def _fsi_images(ee, run_dt, days):
         rhs = ee.ImageCollection([r.updateMask(r.gt(-NODATA_MIN)) for _, r in per_step])
         out.append((fsis.min().unmask(NODATA), rhs.max().unmask(-NODATA)))
     return out
+
+
+def step_fsi_rh(ee, col, h):
+    """The Fog Stability Index and the relative humidity at ONE IFS lead hour.
+
+    Every term is an INSTANTANEOUS field, so the index is computable at any step the run
+    publishes - the dawn restriction above is a meteorological choice about when radiation
+    fog forms, not a limit of the data. That is what lets board_hourly step this lane
+    three-hourly through a rolling window, reading fog form overnight and clear by mid
+    morning, using this same function.
+    """
+    im = ee.Image(col.filter(ee.Filter.eq("forecast_hours", int(h))).first())
+    t2 = im.select("temperature_2m_sfc")                    # already deg C in this collection
+    td = im.select("dewpoint_temperature_2m_sfc")
+    t850 = im.select("temperature_pl850")
+    u = im.select("u_component_of_wind_pl850")
+    v = im.select("v_component_of_wind_pl850")
+    w = u.hypot(v).multiply(MS_TO_KNOTS)
+    fsi = t2.multiply(4).subtract(t850.add(td).multiply(2)).add(w)
+    # FSI is only meaningful where the 850 hPa level is genuinely ABOVE the ground.
+    # Over the Karakoram and Hindu Kush the surface sits far above 850 hPa, so the
+    # model's 850 hPa temperature there is an extrapolation into rock, and the
+    # (T_sfc - T_850) stability term becomes nonsense - it made every mountain
+    # district read as near-certain fog on the first run of this module, with the
+    # Karakoram scoring "most favourable" in the country. Masking to where surface
+    # pressure exceeds 860 hPa is the same guard the cloud-cover layer already uses
+    # (ews_layers.build_cloud: sp.gt(level + 10)), and it confines fog to the plains
+    # and the lower valleys, which is where Pakistan's fog hazard actually lives.
+    sp = im.select("surface_pressure_sfc").divide(100)
+    # NOT updateMask: ee.data.computePixels returns ZERO for a masked pixel, not NaN, and
+    # zero is a perfectly good FSI - it reads as "high chance of fog". Masking the
+    # Karakoram this way made every mountain district score 0.0 and flagged the whole
+    # range as near-certain fog. An explicit out-of-range sentinel is the only safe way
+    # to carry "no valid ground here" through computePixels.
+    fsi = fsi.where(sp.lte(P850_HPA + P_MARGIN_HPA), NODATA)
+    # Relative humidity from the same two fields, by the Magnus form NCOP already uses
+    # (ews_layers.rh_from_dewpoint). Clamped at 100: where the model carries a dewpoint a
+    # hair above the temperature, Magnus returns a little over 100%, which is a numerical
+    # artefact and not supersaturated air.
+    rh = (td.multiply(17.625).divide(td.add(243.04)).exp()
+          .divide(t2.multiply(17.625).divide(t2.add(243.04)).exp()).multiply(100).min(100))
+    rh = rh.where(sp.lte(P850_HPA + P_MARGIN_HPA), -NODATA)
+    return fsi.rename("fsi"), rh.rename("rh")
 
 
 def _gfs_images(ee, days):
@@ -359,13 +396,9 @@ def _build():
     dates = {}
     px_packed = {}                 # per day, the per-pixel level as two bit planes (see _pack_px)
     for (d, _), (fgrid, rgrid) in zip(live, grids):
-        v = dr.pixel_values(fgrid, idx)
-        v = np.where(v >= NODATA_MIN, np.nan, v)          # sentinel -> genuinely missing
-        rh = dr.pixel_values(rgrid, idx)
-        rh = np.where(rh <= -NODATA_MIN, np.nan, rh)
-        level_px = pixel_levels(v, rh)
+        lvl, cum, level_px, v, rh = district_levels(dr.pixel_values(fgrid, idx),
+                                                    dr.pixel_values(rgrid, idx))
         px_packed[d.isoformat()] = _pack_px(level_px)
-        lvl, cum = _area_levels(level_px, 3)
         # Fog is a point-and-corridor hazard, not an area one, and the 10% area rule that suits
         # rain systematically misses it. Measured on 7 December 2026 against the 9 districts where
         # a station was reporting fog, the area rule alone reproduced 6: it missed Bahawalpur,
@@ -375,9 +408,6 @@ def _build():
         # tenth of a district. So where the gate passes somewhere in the district but not over a
         # tenth of it, the district still gets a Watch rather than silence, and the value text
         # says how small the affected share is so nobody reads it as widespread.
-        wet_anywhere = (np.fmax.reduceat(np.where(np.isfinite(rh), rh, np.nan), dr.raster()["starts"]) >= RH_GATE)
-        fsi_anywhere = (np.fmin.reduceat(np.where(np.isfinite(v), v, np.nan), dr.raster()["starts"]) < FSI_HIGH)
-        lvl = np.where((lvl == 0) & wet_anywhere & fsi_anywhere, 1, lvl).astype(np.int16)
         mean, _mx, cov = dr.district_mean_max(v)
         _rm, rh_dist, _rc = dr.district_mean_max(rh)        # the district's wettest dawn pixel
         # The minimum matters here, not the maximum: the most fog-favourable corner of the district.
