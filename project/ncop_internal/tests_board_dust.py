@@ -117,3 +117,56 @@ class TheLaneIsWiredInHonestly(SimpleTestCase):
 
     def test_it_asks_for_one_variable_only(self):
         self.assertEqual(bd.VAR, "dust")
+
+
+class TheGriddedDustForecastWasAuditedAndNotAdoptedTests(SimpleTestCase):
+    """Item 11 asked for WMO SDS-WAS dust optical depth to 72 h. It was measured and refused.
+
+    Not because a gridded dust forecast is a bad idea - because the board already has one, with a
+    longer published reach than SDS-WAS offers, on the stack it already runs on. What it does NOT
+    have is any reason to put a column-integral quantity on the same ladder as a surface
+    concentration, and this pins the statement so it cannot be quietly softened into adoption.
+    """
+
+    def _limits(self):
+        from ncop_internal import board_method as bm
+        for g in bm.CATALOG:
+            if g.get("group") == "Blowing dust":
+                return " ".join(r.get("limits", "") for r in g["rows"])
+        self.fail("no Blowing dust group in the method table")
+
+    def test_the_existing_gridded_dust_layer_is_named(self):
+        from ncop_internal import ews_layers as ews
+        self.assertIn("dust", ews.CAMS)
+        self.assertEqual(ews.CAMS["dust"]["bands"],
+                         ["dust_aerosol_optical_depth_at_550nm_surface"])
+        self.assertEqual(ews.CAMS["dust"]["unit"], "AOD")
+
+    def test_the_method_row_says_the_board_already_had_one(self):
+        self.assertIn("the board already had one", self._limits())
+
+    def test_it_states_why_the_grid_is_not_on_the_ladder(self):
+        t = self._limits()
+        self.assertIn("COLUMN", t)
+        self.assertIn("SURFACE", t)
+        self.assertIn("passing overhead", t)
+
+    def test_it_publishes_the_measured_run_age_rather_than_a_claimed_horizon(self):
+        t = self._limits()
+        self.assertIn("2026-12-29", t)
+        self.assertIn("50 hours old", t)
+        self.assertIn("three frames", t)
+
+    def test_the_lane_still_reaches_further_than_the_grid(self):
+        from ncop_internal import board_dust as bd
+        from ncop_internal import ews_layers as ews
+        self.assertGreater(bd.DAYS, ews.CAMS_DAYS,
+                           "if the grid ever outreaches the lane, this audit needs redoing")
+
+    def test_the_lane_takes_no_earth_engine_call(self):
+        """The dust lane costs one keyless HTTP request. Reading the grid would add an EE call."""
+        import inspect
+        from ncop_internal import board_dust as bd
+        src = inspect.getsource(bd)
+        for marker in ("ee.Image", "ee.ImageCollection", "computePixels", "_ee("):
+            self.assertNotIn(marker, src)

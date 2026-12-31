@@ -267,6 +267,43 @@ function people(n) {
   return String(Math.round(n));
 }
 // Infrastructure inside the affected area, as the backend sent it (doc.infra_labels names each class).
+// The wet bulb on a heat card. A SECOND reading of the same forecast, never a level: the two
+// published human limits disagree (31 degC measured, 35 degC theoretical), so the card says
+// where the number sits between them and refuses to pick one. The dry-heat case is the one
+// that matters most in Pakistan and is the easiest to read backwards - at a given wet bulb,
+// dry air means a much higher air temperature and a much heavier radiant load, so the limit
+// there is LOWER, not higher. See district_reports.WETBULB_NOTE.
+function wetBulbLine(e, wb) {
+  if (e.wb == null || !wb) return "";
+  const [lo, hi] = wb.band || [31, 35];
+  let where;
+  if (e.wb >= hi) {
+    where = `at or past ${hi} \u00b0C, the theoretical limit of human adaptability`;
+  } else if (e.wb >= lo) {
+    where = `inside the ${lo}\u2013${hi} \u00b0C band where the published limits disagree`;
+  } else {
+    where = `below the ${lo} \u00b0C humid limit \u2014 but in DRY heat the measured limit is lower still, about 25\u201328 \u00b0C`;
+  }
+  return `<div class="db-hzwb" title="${esc(wb.note || "")}"><b>Wet-bulb ${e.wb.toFixed(1)} \u00b0C</b> \u2014 ${esc(where)}. <small>The heat index says how hot the air feels; this says whether a body can shed heat at all. No level is assigned from it.</small></div>`;
+}
+
+// The satellite-observed water reading on a river-flood row.
+//
+// Drawn with the level words deliberately absent. This is an OBSERVATION of how much unusually
+// wet land radar saw, and nothing maps square kilometres onto the ladder - so it carries no
+// colour from doc.colors and no band name, only the number, the window it covers, and what it
+// cannot see. Same treatment as the wet bulb above, for the same reason.
+function observedWaterLine(e) {
+  const w = e.water_obs;
+  if (!w) return "";
+  const km = Math.round(w.km2).toLocaleString();
+  const seen = w.observed_km2 != null
+    ? ` <small>Radar covered ${Math.round(w.observed_km2).toLocaleString()} km&sup2; of this district in that window.</small>`
+    : "";
+  const old = w.stale ? " <b>(reading is old)</b>" : "";
+  return `<div class="db-hzwater"><b>Water seen from orbit: about ${km} km&sup2; unusually wet</b>${old}. <small>${esc(w.text)}</small>${seen}</div>`;
+}
+
 function infraLine(e, labels) {
   if (!e.x || !labels) return "";
   const parts = Object.keys(labels)
@@ -1703,6 +1740,9 @@ export class DecisionBoardControl {
         <div class="db-hzhead"><span>${esc(doc.hazards[e.h])}</span><span class="db-lvl sm" style="background:${doc.colors[e.lvl]};color:${textOn(doc.colors[e.lvl])}">${esc(doc.ladder[e.lvl])}</span></div>
         <div class="db-bar"><i style="width:${(e.lvl / 4) * 100}%;background:${doc.colors[e.lvl]}"></i></div>
         <div class="db-hzmeta">${esc(e.v)} · ${esc(whenTxt(e.day))} · ${esc(e.src)} · confidence ${CONF_WORD(e.conf).toLowerCase()}${e.stale ? " · <b>source is stale</b>" : ""}${e.beta ? ' · <b class="db-beta" title="Low-confidence gridded fill where no measured source covers the district; not counted in people figures">beta</b>' : ""}</div>
+        ${wetBulbLine(e, doc.wetbulb)}
+        ${e.air_note ? `<div class="db-hzair">${esc(e.air_note)}</div>` : ""}
+        ${observedWaterLine(e)}
         ${infraLine(e, doc.infra_labels)}
         ${e.note ? `<div class="db-hznote">${esc(e.note)}</div>` : ""}
         ${e.hist ? `<div class="db-hzhist${e.hist.prominent ? " db-hzhist-peak" : ""}"><b>Past floods here:</b> ${esc(e.hist.sentence)} <small>${esc(e.hist.src)} · ${esc(e.hist.caveat)}</small></div>` : ""}
@@ -2315,12 +2355,17 @@ export class DecisionBoardControl {
 
       <section class="db-lit-group">${this.#modelAgreement()}</section>
 
+      ${this.#areaRule()}
+
+      ${this.#calibration()}
+
       <section class="db-lit-group">
         <header class="db-lit-gh"><h4>How to read all of this</h4>
           <span class="db-lit-count">${cites} reference${cites === 1 ? "" : "s"}</span></header>
         <div class="db-acc-read">
           <div><span>Truth is a reanalysis, not a rain gauge</span><p>${esc(a.truth_note)}</p></div>
           <div><span>Scored on the grid, not per district</span><p>${esc(a.grid_note)}</p></div>
+          ${a.tradeoff_note ? `<div><span>Fewer false alarms costs detection and lead time</span><p>${esc(a.tradeoff_note)}</p></div>` : ""}
         </div>
         ${cites ? `<details class="db-lit-src"><summary>${cites} reference${cites === 1 ? "" : "s"} behind these scores</summary>
           <ol class="db-cites">${a.cites.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></details>` : ""}
@@ -2333,6 +2378,95 @@ export class DecisionBoardControl {
    *  two models over a dry Pakistan is as misleading as an unconditional hit rate: it was
    *  97.8% for gusts, against 9.4% once at least one of the two models actually raised a gale.
    */
+  // Whether correcting the forecast against its own recent errors helps. Published even though
+  // it is switched off: the measurement is the point, and a reader who is told the cold forecast
+  // runs warm deserves to know by how much and what was done about it.
+  #calibration() {
+    const c = this.#doc?.accuracy?.calibration;
+    if (!c) return "";
+    const WHAT = {
+      raw: "no correction (what the board serves today)",
+      national: "one national offset per lead day",
+      per_cell: "each cell's own error, subtracted",
+      per_cell_x: "each cell's own error, as a multiplier",
+    };
+    const rows = (hz, res) => Object.keys(res).map((k) => {
+      const s = res[k];
+      const worse = k !== "raw" && s.mae > res.raw.mae;
+      return `<tr><td>${esc(hz)}</td><td>${esc(WHAT[k] || k)}</td>
+        <td>${s.bias > 0 ? "+" : ""}${s.bias}</td>
+        <td class="${worse ? "db-badnum" : ""}">${s.mae}</td>
+        <td>${s.base}</td><td>${s.raised}</td><td>${s.pod}</td>
+        <td class="${s.far >= 0.5 ? "db-badnum" : ""}">${s.far}</td>
+        <td>${s.csi}</td><td>${s.pss}</td></tr>`;
+    }).join("");
+    const where = (c.bias_by_observed || []).map((b) =>
+      `<tr><td>${esc(b.band)}</td><td>${b.n.toLocaleString()}</td>
+       <td>${b.bias > 0 ? "+" : ""}${b.bias}</td><td>${b.mae}</td></tr>`).join("");
+    const decay = (c.decay || []).map((d) =>
+      `<tr><td>${d.age_days} days old</td><td>${d.mae}</td><td>${d.csi}</td><td>${d.far}</td></tr>`).join("");
+    const on = (c.enabled || []).length
+      ? `Applied to: ${c.enabled.map(esc).join(", ")}.`
+      : "Not applied to anything yet - see the verdict below.";
+    return `<section class="db-lit-group">
+      <header class="db-lit-gh"><h4>Would correcting the forecast against its own errors help?</h4>
+        <span class="db-lit-count">measured ${esc(c.measured_on)}</span></header>
+      <p class="db-acc-note">${esc(on)}</p>
+      <div class="db-tablewrap"><table class="db-table db-src db-nums"><thead><tr>
+        <th>field</th><th>correction</th>
+        <th title="Forecast minus observed. Positive means the forecast reads too warm, or too wet.">bias</th>
+        <th title="Mean absolute error. If this gets worse while CSI improves, the correction is only raising more alerts.">MAE</th>
+        <th title="How often the event actually happened. Every rate to its right is meaningless without this.">base</th>
+        <th title="Share of district-days the board would raise. Compare it with the base rate beside it.">raised</th>
+        <th>POD</th><th>FAR</th><th>CSI</th>
+        <th title="Peirce skill score: detection minus false-alarm rate.">PSS</th></tr></thead>
+        <tbody>${rows("cold", c.cold)}${rows("rain", c.rain)}</tbody></table></div>
+      <div class="db-acc-read">
+        <div><span>Where the cold error actually is</span>
+          <p>The error is not spread evenly, which is why one national number was rejected. By the
+          observed lowest temperature of the day:</p>
+          <div class="db-tablewrap"><table class="db-table db-src db-nums"><thead><tr>
+            <th>observed</th><th>cell-days</th><th>bias °C</th><th>MAE °C</th></tr></thead>
+            <tbody>${where}</tbody></table></div></div>
+        <div><span>How fast a correction goes off</span><p>${esc(c.decay_note)}</p>
+          <div class="db-tablewrap"><table class="db-table db-src db-nums"><thead><tr>
+            <th>age when applied</th><th>MAE °C</th><th>CSI</th><th>FAR</th></tr></thead>
+            <tbody>${decay}</tbody></table></div></div>
+        <div><span>How it was measured</span><p>${esc(c.how)}</p></div>
+        <div><span>The verdict</span><p>${esc(c.verdict)}</p></div>
+      </div>
+      <details class="db-lit-src"><summary>What the measurement found, in four parts</summary>
+        <ol class="db-cites">${(c.findings || []).map((f) => `<li>${esc(f)}</li>`).join("")}</ol>
+      </details></section>`;
+  }
+  // The 10% area rule measured against its two obvious alternatives. This is NOT the skill of a
+  // lane: it is the skill of the step that turns every lane's grid into one level per district,
+  // which board_accuracy's own grid note used to say had never been checked.
+  #areaRule() {
+    const r = this.#doc?.accuracy?.area_rule;
+    if (!r) return "";
+    const row = (hz, rules) => Object.keys(r.what).map((k) => {
+      const s = rules[k] || {};
+      const bad = s.far != null && s.far >= 0.5 ? " db-badnum" : "";
+      return `<tr><td>${esc(hz)}</td><td>${esc(k)}${k === "area" ? " <b>(today)</b>" : ""}</td>
+        <td>${s.base ?? "-"}</td><td>${s.raised ?? "-"}</td><td>${s.pod ?? "-"}</td>
+        <td class="${bad.trim()}">${s.far ?? "-"}</td><td>${s.csi ?? "-"}</td><td>${s.pss ?? "-"}</td></tr>`;
+    }).join("");
+    return `<section class="db-lit-group">
+      <header class="db-lit-gh"><h4>Is the 10% area rule the right rule?</h4>
+        <span class="db-lit-count">measured ${esc(r.measured_on)}</span></header>
+      <div class="db-tablewrap"><table class="db-table db-src db-nums"><thead><tr><th>hazard</th><th>rule</th><th title="How often the event actually happened. Every rate to its right is meaningless without this.">base</th>
+        <th title="How often the rule fired at all. A rule that fires more often buys detection with false alarms.">raised</th>
+        <th>POD</th><th>FAR</th><th>CSI</th><th title="Peirce skill score: detection minus false-alarm rate.">PSS</th></tr></thead>
+        <tbody>${row("Rain", r.rain)}${row("Cold", r.cold)}</tbody></table></div>
+      <div class="db-acc-read">
+        <div><span>The verdict: leave it alone</span><p>${esc(r.verdict)}</p></div>
+        ${(r.findings || []).map((f, i) => `<div><span>What it did show (${i + 1} of ${r.findings.length})</span><p>${esc(f)}</p></div>`).join("")}
+        <div><span>How it was measured</span><p>${esc(r.how)}</p></div>
+        <div><span>What the sample cannot support</span><p>${esc(r.sample_limit)}</p></div>
+      </div></section>`;
+  }
+
   #modelAgreement() {
     const m = this.#doc.models;
     if (!m || !m.rows?.length) return "";

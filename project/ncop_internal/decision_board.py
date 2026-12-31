@@ -63,6 +63,12 @@ RETRY_PREPARING_S = 60          # a board built while a source was still being p
 PMD_EVERY_S = 1800
 GCOP = getattr(settings, "GCOP_BASE_URL", "http://172.18.7.21:8000")
 AREA_SHARE = 0.10            # a level counts for a district when it covers >= 10% of the district (as elsewhere in NCOP)
+# Below this wet-bulb temperature no published human limit is in play for anyone, so printing
+# the number would be noise on a heat card that already carries the heat index. 25 degC is not
+# a round number chosen for neatness: it is the BOTTOM of the measured dry-heat range in
+# Vecellio et al. (2022), the lowest wet bulb at which that study found heat stress becoming
+# uncompensable in any condition. See district_reports.WETBULB_NOTE.
+WETBULB_FLOOR = 25.0
 PAK_BOX = (60.5, 23.3, 78.0, 37.2)      # lon/lat window for Pakistan and its borders (board_inbox marks these "at home")
 
 HAZARDS = {
@@ -721,9 +727,21 @@ def _ecmwf(entries, status):
                                    f"{round(AREA_SHARE * 100)}% of the district")
                     elif txt and doc["spec"].get("value") != "max" and bounds and val[i] < bounds[int(lvl) - 1]:
                         txt = _area_note(f"{txt} on average", int(lvl), bounds, " cm" if code == "snow" else f" {unit.split()[0]}")
-                    entries.append((i, {"h": code, "lvl": int(lvl), "day": lead, "v": txt,
-                                        "src": "ECMWF IFS", "conf": _conf_forecast(lead), "people": people,
-                                        "x": _infra(rec, i) if people is not None else None}))
+                    e = {"h": code, "lvl": int(lvl), "day": lead, "v": txt,
+                         "src": "ECMWF IFS", "conf": _conf_forecast(lead), "people": people,
+                         "x": _infra(rec, i) if people is not None else None}
+                    # A SECOND reading of the same forecast on the heat card, never a level of
+                    # its own. The heat index says how hot the air feels; the wet bulb says
+                    # whether a body can shed heat at all, which is the quantity the South Asian
+                    # mortality literature is built on. Attached only above WETBULB_FLOOR and
+                    # only to heat, so it costs nothing on the other three lanes or in winter.
+                    if code == "heat":
+                        wbf = (doc.get("wetbulb") or [])
+                        wbv = (wbf[fi].get("max") or []) if fi < len(wbf) else []
+                        w = wbv[i] if i < len(wbv) else None
+                        if w is not None and w >= WETBULB_FLOOR:
+                            e["wb"] = round(float(w), 1)
+                    entries.append((i, e))
     # LAST of the ECMWF work, so the form of the precipitation can be written onto every
     # rain, snow and cold reading the lane has just made. Annotates only - see board_precip_type.
     try:
@@ -2346,6 +2364,136 @@ def _glof_and_lakes(entries, status):
                        "detail": f"{type(e).__name__}: {str(e)[:110]}"})
 
 
+# ------------------------------------------------------- fog x air pollution
+# Particulate pollution does not CREATE fog - the 94% dawn humidity gate decides that, and NCOP
+# deliberately keeps the two lanes apart so smog is not counted as fog (hazard_fog.NOT_FOG_WORDS
+# sets smoke, haze and dust aside). What pollution does is make fog that has already formed last
+# LONGER. A WRF-Chem case study over the central and eastern Indo-Gangetic Plain (December 2017)
+# found that with aerosol-radiation interaction and aqueous-phase chemistry fog began 1-2 hours
+# EARLIER and lasted longer, because the feedback weakens turbulence, lowers the boundary layer
+# and raises both PM2.5 and humidity inside it. An observational study over the whole IGP found
+# positive aerosol-to-fog-duration links at hourly and monthly scales.
+#
+# So this ANNOTATES and never adjusts a level, for two honest reasons. The evidence is
+# Indo-Gangetic rather than Pakistani - the same gap already recorded against the fog
+# climatology - and the model result is a single case, which demonstrates a mechanism, not a
+# magnitude. Converting it into a level would invent a calibration nobody has measured. What it
+# does change is what an operator expects: a polluted fog clears LATER than the index alone
+# suggests, which is a road and airport decision, not a meteorological one.
+FOG_AIR_NOTE_CITES = [
+    "Particulate Pollution Increases Fog Duration Over the Indo-Gangetic Plain, Geophys. Res. "
+    "Lett. (2025), doi:10.1029/2024GL114095 - positive aerosol/fog-duration links, hourly and "
+    "monthly",
+    "Role of atmospheric aerosols in severe winter fog over the Indo-Gangetic Plain of India: a "
+    "case study, Atmos. Chem. Phys. 24:6635 (2024) - fog began 1-2 h earlier and lasted longer "
+    "with aerosol-radiation interaction and aqueous-phase chemistry",
+]
+
+
+def _fog_pollution_note(entries):
+    """Write the air lane's reading onto each fog entry for the same district.
+
+    A POST-PASS over the finished entry list, deliberately, rather than a lookup inside _fog.
+    The task list happens to run _ecmwf (which carries the air lane) before _fog today, but a
+    coupling that depends on that order would go silently blank the day somebody reorders the
+    list - and silence is the one failure nobody notices. Running last, it cannot. This is the
+    same shape as board_precip_type.annotate, which writes the form of the precipitation onto
+    the rain, snow and cold readings after all of them exist.
+
+    Never raises, never changes a level, never adds or removes an entry.
+    """
+    air = {}
+    for i, e in entries:
+        if e.get("h") == "air" and int(e.get("lvl") or 0) >= 1:
+            # Worst air for the district on each day; day 0 (observed) is the fallback for any
+            # fog day the forecast does not reach.
+            k = (i, e.get("day"))
+            if int(e["lvl"]) > int(air.get(k, {"lvl": 0})["lvl"]):
+                air[k] = e
+    if not air:
+        return 0
+    done = 0
+    for i, e in entries:
+        if e.get("h") != "fog":
+            continue
+        hit = air.get((i, e.get("day"))) or air.get((i, 0))
+        if not hit:
+            continue
+        word = AQ_WORD[int(hit["lvl"])] if int(hit["lvl"]) < len(AQ_WORD) else "poor"
+        same_day = air.get((i, e.get("day"))) is not None
+        when = "that day" if same_day and e.get("day") else "today"
+        e["air_note"] = (
+            f"Air here is {word} {when}. Particulate pollution does not cause fog, but it makes "
+            f"fog that has formed last longer - measured over the Indo-Gangetic Plain, where fog "
+            f"began 1-2 hours earlier and cleared later in polluted air - so expect this to clear "
+            f"LATER than the index alone suggests, and treat road and airport timings "
+            f"accordingly. The fog level is NOT adjusted for it: that effect has never been "
+            f"measured in Pakistan, and a number here would be invented.")
+        done += 1
+    return done
+
+
+# How much unusually-wet land a district must show before the board says anything at all. Below
+# this the figure is noise: measured 31 December 2026, a DRY December window still left 4-10 km2
+# per district in the Indus corridor, against 140-484 km2 in the September 2025 flood. Ten km2
+# sits above that floor and far below the signal.
+OBSERVED_WATER_MIN_KM2 = 10.0
+
+
+def _observed_water_note(entries):
+    """Write the observed surface-water reading onto each district's river-flood entry.
+
+    A POST-PASS for the same reason as _fog_pollution_note: it must not depend on where in the
+    task list the flood lane runs. It reads a STORED file that build_flood_observed produced and
+    never touches Earth Engine, so it cannot slow or fail a board build.
+
+    It ANNOTATES ONLY. It does not set, raise or lower a level, and it adds no entry, because
+    nothing maps square kilometres of observed water onto NCOP's ladder: there is no validated
+    threshold, the sensor cannot see urban flooding at all, and a district it did not observe is
+    indistinguishable from a dry one. Publishing a level here would be inventing one.
+    """
+    try:
+        from . import flood_observed as fobs
+    except Exception:
+        return 0
+    rows = fobs.by_district()
+    if not rows:
+        return 0
+    doc = fobs.load() or {}
+    meta = dr.raster()["meta"]
+    age = fobs.age_s()
+    lo = doc.get("from") or "?"
+    hi = doc.get("to") or "?"
+    when = f"{lo} to {hi}"
+    stale = bool(age is not None and age >= fobs.MAX_AGE_S)
+    done = 0
+    for i, e in entries:
+        if e.get("h") != "flood" or i >= len(meta):
+            continue
+        r = rows.get((meta[i].get("name") or "").strip())
+        if not r or r.get("unusual_km2") is None:
+            continue
+        km2 = float(r["unusual_km2"])
+        if km2 < OBSERVED_WATER_MIN_KM2:
+            continue
+        total = float(r.get("water_km2") or 0.0)
+        e["water_obs"] = {
+            "km2": round(km2, 1),
+            "water_km2": r.get("water_km2"),
+            "observed_km2": r.get("observed_km2"),
+            "window": when,
+            "stale": stale,
+            "text": (
+                f"Satellite radar saw about {km2:,.0f} km2 of water here between {when} that is "
+                f"not normally wet, out of {total:,.0f} km2 of water in all. This is an "
+                f"OBSERVATION, not a forecast, and it sets no level: it cannot see street "
+                f"flooding in a city, and a place the radar did not pass over reads the same as "
+                f"a dry one."),
+        }
+        done += 1
+    return done
+
+
 def _pmd_layers(entries, status, inbox):
     from . import board_pmd_layers as pl
     # Each feed is independent: one being down must not take the other four with it - and "down"
@@ -2476,6 +2624,21 @@ def build():
     except Exception as e:
         _task("inbox", "fail", f"{type(e).__name__}: {e}", t)
         log.warning("decision board: inbox failed", exc_info=True)
+    # Cross-lane annotation, deliberately AFTER every lane has run so no ordering in the task
+    # list above can make it silently blank. Annotates only - see _fog_pollution_note.
+    try:
+        n = _fog_pollution_note(entries)
+        if n:
+            log.info("decision board: air reading written onto %d fog entries", n)
+    except Exception:
+        log.warning("decision board: fog/air annotation failed", exc_info=True)
+    try:
+        n = _observed_water_note(entries)
+        if n:
+            log.info("decision board: observed water written onto %d flood entries", n)
+    except Exception:
+        log.warning("decision board: observed-water annotation failed", exc_info=True)
+
     by = {}
     for i, e in entries:
         by.setdefault(i, []).append(e)
@@ -2568,6 +2731,9 @@ def build():
            "ladder": LADDER, "colors": LADDER_COLORS, "hazards": HAZARDS, "lanes": LANES, "mappings": MAPPINGS,
            "hazard_sources": HAZARD_SOURCES, "not_ready_states": list(NOT_READY_STATES),
            "area_share": AREA_SHARE, "infra_labels": INFRA_LABELS, "situation": sit, "sources": status,
+           # Published ONCE for the whole document, not on every heat entry: the explanation is
+           # ~900 bytes and would otherwise be repeated for each district and day.
+           "wetbulb": {"band": list(dr.WETBULB_BAND), "floor": WETBULB_FLOOR, "note": dr.WETBULB_NOTE},
            "horizon": _horizon, "provinces": provinces,
            "method": board_method.catalogue(), "accuracy": board_accuracy.report(), "models": _model_agreement(),
            "inbox_meta": _INBOX_META["v"],

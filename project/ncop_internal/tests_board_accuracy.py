@@ -201,7 +201,7 @@ class TheMethodIsStatedNotAsserted(SimpleTestCase):
     def test_the_report_carries_everything_the_tab_draws(self):
         r = ba.report()
         for k in ("version", "measured_on", "how", "truth_note", "grid_note",
-                  "headline", "tests", "lanes", "cites"):
+                  "tradeoff_note", "headline", "tests", "lanes", "cites"):
             self.assertIn(k, r)
 
 
@@ -239,3 +239,92 @@ class TheHeadlineMatchesTheNumbers(SimpleTestCase):
         self.assertIn(f"{c['measured']} have been measured", h)
         self.assertIn(f"{c['not-checked']} have never been scored", h)
         self.assertIn(f"{len(ba.LANES)} lanes in all", h)
+
+class LoweringFalseAlarmsHasAPriceAndItIsStated(SimpleTestCase):
+    """Detection, false alarms and lead time are three readings of ONE threshold.
+
+    Rain's false-alarm rate is flagged in TESTS as the single most important number on the page,
+    so it is the number most likely to be challenged. The cost of lowering it has to be on the
+    page BEFORE that request arrives - otherwise a threshold gets moved and the lost detection
+    and lost lead time are discovered afterwards, in an event.
+    """
+
+    def test_the_tradeoff_is_published(self):
+        self.assertIn("tradeoff_note", ba.report())
+        self.assertGreater(len(ba.TRADEOFF_NOTE), 200)
+
+    def test_it_names_all_three_quantities_that_move_together(self):
+        t = ba.TRADEOFF_NOTE.lower()
+        for word in ("detection", "false alarm", "lead time"):
+            self.assertIn(word, t, f"the trade-off note must name {word}")
+
+    def test_it_does_not_promise_the_tradeoff_away(self):
+        """It must not read as "this can be fixed". It is a choice between errors."""
+        t = ba.TRADEOFF_NOTE.lower()
+        self.assertIn("not a repair", t)
+        for banned in ("eliminate", "no cost", "without cost", "free"):
+            self.assertNotIn(banned, t)
+
+    def test_it_keeps_the_base_rate_attached(self):
+        """Every other rate on the page is guarded by the base rate; this one too."""
+        self.assertIn("base rate", ba.TRADEOFF_NOTE.lower())
+
+    def test_the_measurement_behind_it_is_cited(self):
+        """A claim this load-bearing needs a checkable source, per the project's citation rule."""
+        joined = " ".join(ba.CITES)
+        self.assertIn("2510.25011", joined)
+        self.assertRegex(joined, r"0\.75")
+
+    def test_the_tab_actually_draws_it(self):
+        """A field nothing renders is a field nobody reads."""
+        import os
+        js = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(ba.__file__)))),
+                          "frontend", "src", "modules", "decision-board.js")
+        with open(js, encoding="utf-8") as f:
+            body = f.read()
+        # Both halves: the GUARD that decides whether to draw it, and the value itself.
+        # Checking only for the field name passes even when the block has been disabled,
+        # because the name survives inside the dead branch - measured, 31 Dec 2026.
+        self.assertIn("a.tradeoff_note ?", body)
+        self.assertIn("esc(a.tradeoff_note)", body)
+        self.assertIn("Fewer false alarms costs detection and lead time", body)
+
+
+class TheDocsPageDoesNotDriftFromTheLaneTable(SimpleTestCase):
+    """The docs page quotes the lane counts in words, and it HAD drifted.
+
+    Measured 31 December 2026: the page said "eighteen lanes ... five measured, seven published,
+    six never scored" while counts() gave 21 at 5/9/7. The headline sentence is computed from the
+    table so it cannot drift; the docs page is hand-written, so it needs this guard instead. The
+    docs page is also what feeds the assistant's retrieval, so a stale number there is answered
+    back to operators as fact.
+    """
+
+    WORDS = {18: "eighteen", 19: "nineteen", 20: "twenty", 21: "twenty-one", 22: "twenty-two",
+             23: "twenty-three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight",
+             9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
+
+    def _page(self):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(ba.__file__)))
+        with open(os.path.join(root, "templates", "documentation.html"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_total_lane_count_on_the_page_is_current(self):
+        page = self._page()
+        total = len(ba.LANES)
+        self.assertIn(f"{self.WORDS[total]}</strong> lanes the board carries", page,
+                      f"the docs page must say there are {total} lanes")
+
+    def test_the_three_state_counts_on_the_page_are_current(self):
+        page, c = self._page(), ba.counts()
+        want = (f"<strong>{self.WORDS[c['measured']]} have been measured by NCOP, "
+                f"{self.WORDS[c['published']]} rest on published work, and "
+                f"{self.WORDS[c['not-checked']]} have never been scored</strong>")
+        self.assertIn(want, page,
+                      "the docs page's measured/published/unscored split is stale")
+
+    def test_the_page_documents_the_tradeoff(self):
+        page = self._page()
+        self.assertIn("2510.25011", page)
+        self.assertIn("one decision threshold", page)

@@ -142,3 +142,96 @@ class EcmwfLayerTests(SimpleTestCase):
         self.assertEqual([float(x) for x in js_list("SNOW_LEGEND", "bounds")], L.SNOW_BOUNDS[1:])
         self.assertEqual(js_list("STORM_LEGEND", "colors"), L.STORM_COLORS)
         self.assertEqual([float(x) for x in js_list("STORM_LEGEND", "bounds")], L.STORM_BOUNDS[1:])
+
+
+def _psychrometric_tw(T, rh, P=101.325):
+    """An INDEPENDENT wet bulb: bisection on the psychrometer equation, not Stull's fit.
+
+    This exists so the test does not merely check wet_bulb_c against itself. Saturation
+    vapour pressure is Magnus/Tetens; A = 6.6e-4 /degC is the standard ventilated
+    psychrometer constant at sea level.
+    """
+    import math
+
+    def es(t):
+        return 0.61094 * math.exp(17.625 * t / (t + 243.04))
+
+    e = rh / 100.0 * es(T)
+    lo, hi = -60.0, T
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if es(mid) - 6.6e-4 * P * (T - mid) < e:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+class WetBulbTests(SimpleTestCase):
+    """Stull (2011). The wet bulb is the second heat metric, and the one the South Asian
+    mortality literature is actually built on - see district_reports.WETBULB_NOTE."""
+
+    def test_the_papers_own_worked_value(self):
+        # Stull (2011) Fig. 1 / Table 1: 20 degC air at 50% RH gives a 13.7 degC wet bulb.
+        self.assertAlmostEqual(L.wet_bulb_c(20, 50), 13.7, delta=0.1)
+
+    def test_it_agrees_with_an_independent_psychrometric_solution_where_it_matters(self):
+        # The warm half is the half Pakistan's heat season lives in. Measured 31 Dec 2026, the
+        # two methods part company by at most 0.92 degC, at 50 degC and 20% RH - hot and very
+        # dry. That is two APPROXIMATIONS disagreeing (Stull's fit against a bisection on the
+        # psychrometer equation with a fixed constant), not a measured error of either, so the
+        # tolerance is set just above it rather than tuned to hide it.
+        for t in range(20, 51, 5):
+            for rh in range(10, 100, 10):
+                self.assertAlmostEqual(
+                    L.wet_bulb_c(t, rh), _psychrometric_tw(t, rh), delta=1.0,
+                    msg=f"Stull drifts from the psychrometric solution at {t} degC / {rh}% RH")
+
+    def test_the_wet_bulb_never_exceeds_the_dry_bulb(self):
+        """The one hard physical law here. Measured 31 Dec 2026 over all 4,307 ECMWF cells
+        of a live run: zero violations. A fit left unguarded breaks this near saturation."""
+        for t in range(-20, 51, 5):
+            for rh in (5, 25, 50, 75, 95, 99, 100):
+                self.assertLessEqual(
+                    L.wet_bulb_c(t, rh), t + 1e-9,
+                    msg=f"wet bulb above dry bulb at {t} degC / {rh}% RH - physically impossible")
+
+    def test_saturated_air_returns_the_dry_bulb(self):
+        """Closely, not exactly, because RH is clamped at 99 first - and the gap depends on
+        temperature, which an earlier version of this test got wrong by checking only 35 degC.
+        Measured 31 Dec 2026: 0.09 degC or less from 25 to 50 degC, widening to 0.32 degC at
+        -20 degC. Both bounds are asserted so neither can drift unnoticed."""
+        for t in (25, 30, 35, 40, 45, 50):
+            self.assertAlmostEqual(L.wet_bulb_c(t, 100), t, delta=0.09,
+                                   msg=f"saturated gap too wide in the heat range at {t} degC")
+        for t in (-20, -10, 0, 15):
+            self.assertAlmostEqual(L.wet_bulb_c(t, 100), t, delta=0.32)
+        # and it must err COOL, never warm, wherever it is not exact
+        for t in range(-20, 51, 5):
+            self.assertLessEqual(L.wet_bulb_c(t, 100), t + 1e-9)
+
+    def test_humidity_outside_the_fitted_range_is_clamped_not_extrapolated(self):
+        self.assertEqual(L.wet_bulb_c(30, 1), L.wet_bulb_c(30, L.STULL_RH[0]))
+        self.assertEqual(L.wet_bulb_c(30, 140), L.wet_bulb_c(30, L.STULL_RH[1]))
+
+    def test_it_rises_with_humidity_and_with_temperature(self):
+        self.assertLess(L.wet_bulb_c(35, 30), L.wet_bulb_c(35, 60))
+        self.assertLess(L.wet_bulb_c(30, 50), L.wet_bulb_c(38, 50))
+
+    def test_dry_heat_is_far_cooler_than_the_air_and_humid_heat_is_not(self):
+        """Why the metric earns its place: 45 degC dry air is survivable and 35 degC humid
+        air can be worse. An operator reading only the air temperature gets this backwards."""
+        dry = L.wet_bulb_c(45, 15)
+        humid = L.wet_bulb_c(35, 80)
+        self.assertLess(dry, humid)
+        self.assertGreater(45 - dry, 15)        # a huge wet-bulb depression in dry heat
+        self.assertLess(35 - humid, 5)          # almost none in humid heat
+
+    def test_the_fitted_range_is_published_not_hidden(self):
+        self.assertEqual(L.STULL_LIMIT, (-20.0, 50.0))
+        self.assertEqual(L.STULL_RH, (5.0, 99.0))
+
+    def test_the_citation_is_checkable(self):
+        doc = L.wet_bulb_c.__doc__
+        self.assertIn("Stull (2011)", doc)
+        self.assertIn("10.1175/JAMC-D-11-0143.1", doc)

@@ -260,3 +260,127 @@ class FogCatalogueTests(SimpleTestCase):
         self.assertIn("fog", db.HAZARDS)
         self.assertIn("fog", db.MAPPINGS)
         self.assertIn(f"{hf.RH_GATE:g}%", db.MAPPINGS["fog"])
+
+
+# ------------------------------------------------------------------ MHVRA seismic honesty
+class MhvraSeismicTermTests(SimpleTestCase):
+    """The static risk index carries GEM 475-year shaking, and two things about it bite.
+
+    It is ON ROCK, so it misses the amplification soft alluvium adds - which is what most
+    Pakistani cities sit on. And it is NOT the Building Code of Pakistan: published hazard
+    analyses find the code understates the hazard, so an operator who reads this layer as a
+    design check gets the wrong answer in the safe-looking direction.
+    """
+
+    def setUp(self):
+        self.rows = {r["what"]: r for g in board_method.CATALOG for r in g["rows"]}
+        self.row = self.rows["Static risk index for every district"]
+
+    def test_the_row_exists_and_names_gem(self):
+        self.assertIn("GEM 475-year shaking", self.row["formula"])
+
+    def test_the_rock_site_limit_is_stated(self):
+        """Rock PGA without a site term reads LOW on soft ground, which is the dangerous way."""
+        lim = self.row["limits"].lower()
+        self.assertIn("rock", lim)
+        for word in ("amplification", "alluvium"):
+            self.assertIn(word, lim)
+        self.assertIn("harder than this layer says", lim)
+
+    def test_it_refuses_to_be_read_as_a_building_code_check(self):
+        lim = self.row["limits"]
+        self.assertIn("Building Code of Pakistan", lim)
+        self.assertIn("UNDERSTATE", lim)
+        self.assertIn("not be read as a design check", lim.lower())
+
+    def test_the_two_hazard_analyses_are_cited(self):
+        """Per the project citation rule a load-bearing claim needs a checkable source."""
+        joined = " ".join(self.row["cites"])
+        self.assertIn("Peshawar", joined)
+        self.assertIn("Hazara-Kashmir", joined)
+
+    def test_it_does_not_claim_ncop_uses_the_code_values(self):
+        """The earlier draft of this note said NCOP carried BCP-2007 PGA. It does not."""
+        lim = self.row["limits"]
+        self.assertNotIn("BCP-2007", lim)
+        self.assertNotRegex(lim, r"NCOP (carries|uses) the code")
+
+
+class WetBulbIsASecondReadingNotALaneTests(SimpleTestCase):
+    """The wet bulb must stay a second opinion on the heat card: no level, no ladder, and",
+    every limit stated - above all the DRY-heat one, which points the dangerous way."""
+
+    def setUp(self):
+        self.rows = {r["what"]: r for g in board_method.CATALOG for r in g["rows"]}
+        self.row = self.rows["Wet-bulb temperature (second reading on the heat card)"]
+
+    def test_the_row_exists_and_costs_no_extra_request(self):
+        self.assertIn("SAME ECMWF", self.row["data"])
+        self.assertIn("no extra request", self.row["data"].lower())
+
+    def test_it_assigns_no_level(self):
+        self.assertIn("NO level", self.row["formula"])
+
+    def test_the_band_is_two_limits_that_disagree(self):
+        f = self.row["formula"]
+        self.assertIn("31-35", f)
+        self.assertIn("disagree", f)
+
+    def test_the_dry_heat_limit_is_stated_and_points_the_dangerous_way(self):
+        lim = self.row["limits"].lower()
+        self.assertIn("lower", lim)
+        self.assertIn("25-28", lim)
+        self.assertIn("under-warns", lim)
+        self.assertIn("sindh and balochistan", lim)
+
+    def test_the_extrapolation_above_fifty_is_stated(self):
+        lim = self.row["limits"].lower()
+        self.assertIn("50 \u00b0c", lim)
+        self.assertIn("extrapolation", lim)
+
+    def test_it_refuses_to_be_read_as_a_trigger(self):
+        self.assertIn("never be read as a trigger", self.row["limits"].lower())
+
+    def test_all_three_citations_are_checkable(self):
+        joined = " ".join(self.row["cites"])
+        self.assertIn("10.1175/JAMC-D-11-0143.1", joined)        # Stull 2011
+        self.assertIn("PNAS 107:9552", joined)                   # Sherwood & Huber 2010
+        self.assertIn("10.1152/japplphysiol.00738.2021", joined)  # Vecellio et al. 2022
+
+    def test_the_accuracy_lane_no_longer_claims_humidity_is_unanswered(self):
+        """The heat lane's gap USED to end "it says nothing about humidity extremes". The wet
+        bulb answers that, so leaving the old sentence would understate what the board now
+        carries - and dropping it without naming the new gaps would overstate it."""
+        from . import board_accuracy as ba
+        lane = next(x for x in ba.LANES if x["h"] == "heat")
+        self.assertNotIn("says nothing about humidity", lane["gap"])
+        self.assertIn("wet bulb", lane["gap"].lower())
+        self.assertIn("under-warns", lane["gap"].lower())
+        self.assertIn("extrapolation", lane["gap"].lower())
+        self.assertIn("not scored the wet bulb", lane["says"].lower())
+
+    def test_the_card_actually_draws_it(self):
+        """Both halves - the guard and the value - for the reason the accuracy tab's
+        trade-off test had to be strengthened: the field name survives inside a dead branch."""
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(board_method.__file__))))
+        js = os.path.join(root, "frontend", "src", "modules", "decision-board.js")
+        with open(js, encoding="utf-8") as f:
+            body = f.read()
+        self.assertIn("function wetBulbLine(", body)
+        self.assertIn("wetBulbLine(e, doc.wetbulb)", body)
+        self.assertIn("e.wb == null", body)
+        self.assertIn("Wet-bulb ${e.wb.toFixed(1)}", body)
+        # the dry-heat warning must survive on the card itself, not only in the tooltip
+        self.assertIn("in DRY heat the measured limit is lower", body)
+
+    def test_the_note_is_published_once_for_the_document_not_per_entry(self):
+        """~1.1 kB of explanation. Repeated per heat entry it would be 163 districts x 15 days
+        of the same paragraph, which is the mistake the hourly windows already had to undo."""
+        import inspect
+        from . import decision_board as db
+        src = inspect.getsource(db)
+        self.assertIn('"wetbulb": {"band": list(dr.WETBULB_BAND)', src)
+        self.assertEqual(src.count("dr.WETBULB_NOTE"), 1)
+        self.assertIn('if code == "heat":', src)
+        self.assertIn("w >= WETBULB_FLOOR", src)

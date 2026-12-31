@@ -718,3 +718,102 @@ class AMonthOldExposureFileIsStillUsed(SimpleTestCase):
         """The fix is what is SERVED past the deadline, not moving the deadline. Stretching
         the window would only hide how old the file is."""
         self.assertEqual(dr.EXPOSURE_MAX_AGE_S, 30 * 86400)
+
+
+class WetBulbReportTests(SimpleTestCase):
+    """The wet bulb rides the heat report: same Earth Engine call, no level of its own."""
+
+    def setUp(self):
+        p = mock.patch.dict(dr._R, {"data": _fake_raster()})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_it_reports_a_mean_and_a_peak_per_district_per_frame(self):
+        grid = np.array([[20, 22, 24, 26], [30, 30, 30, 36]], np.float32)
+        recs = dr._wetbulb_records([grid, grid], np.arange(8))
+        self.assertEqual(len(recs), 2)
+        self.assertEqual(recs[0]["mean"], [23.0, 31.5])
+        self.assertEqual(recs[0]["max"], [26.0, 36.0])
+
+    def test_it_assigns_no_level_and_no_area_share(self):
+        """The whole point. Two laboratories disagree about where the human limit is, so a
+        level here would be an invented threshold - see WETBULB_NOTE. If a future edit routes
+        this through frame_record, a `bounds` key would silently start producing levels."""
+        recs = dr._wetbulb_records([np.full((2, 4), 33.0, np.float32)], np.arange(8))
+        self.assertEqual(set(recs[0]), {"mean", "max"})
+        for banned in ("level", "area_pct", "share", "bounds"):
+            self.assertNotIn(banned, recs[0])
+
+    def test_cells_outside_the_grid_become_missing_not_zero(self):
+        idx = np.array([0, 1, 2, 3, -1, -1, -1, -1])
+        recs = dr._wetbulb_records([np.array([[5, 5, 5, 5], [9, 9, 9, 9]], np.float32)], idx)
+        self.assertEqual(recs[0]["mean"][0], 5.0)
+        self.assertIsNone(recs[0]["mean"][1])
+
+    def test_the_band_is_the_two_published_limits(self):
+        self.assertEqual(dr.WETBULB_BAND, (31.0, 35.0))
+
+    def test_the_note_names_both_studies_that_disagree(self):
+        n = dr.WETBULB_NOTE
+        self.assertIn("Sherwood & Huber 2010", n)
+        self.assertIn("Vecellio et al. 2022", n)
+        self.assertIn("Stull 2011", n)
+
+    def test_the_note_states_the_two_limits_that_point_the_dangerous_way(self):
+        n = dr.WETBULB_NOTE.lower()
+        # Dry heat: the measured limit is LOWER, so this band under-warns in Sindh/Balochistan.
+        self.assertIn("under-warns", n)
+        self.assertIn("sindh and balochistan", n)
+        # And the formula is fitted only to 50 degC, which Pakistan exceeds.
+        self.assertIn("50 degc", n)
+        self.assertIn("extrapolation", n)
+
+    def test_the_note_refuses_to_be_read_as_a_trigger(self):
+        n = dr.WETBULB_NOTE.lower()
+        self.assertIn("no level", n)
+        self.assertIn("never a trigger", n)
+        for soft in ("is safe", "guarantees", "proven threshold", "definitive"):
+            self.assertNotIn(soft, n, f"the note has been softened with {soft!r}")
+
+
+class WetBulbCostsNoExtraEarthEngineCallTests(SimpleTestCase):
+    """The optimisation claim, pinned in source.
+
+    Wet bulb is a function of the two bands the heat index already pulls, so it must ride the
+    SAME computePixels request. Measured 31 Dec 2026: 3 bands 0.7 s, 6 bands 1.3 s, one round
+    trip either way - and Earth Engine was returning 429s that day, so a second request on the
+    most expensive key is exactly what must not be added.
+    """
+
+    def _src(self):
+        import inspect
+        return inspect.getsource(dr.build_ecmwf)
+
+    def test_both_metrics_go_into_one_compute_stack(self):
+        src = self._src()
+        self.assertIn("_compute_stack(ee, imgs + wb_imgs)", src)
+        self.assertEqual(src.count("_compute_stack("), 1,
+                         "a second _compute_stack would be a second Earth Engine round trip")
+
+    def test_the_prose_is_not_repeated_on_every_report_response(self):
+        """DistrictReportView passes through every key that does not start with "_", so a note
+        left in `extra` would ship ~1.1 kB of unchanging text on every heat district-report
+        response in addition to the board document that already carries it once."""
+        src = self._src()
+        self.assertIn('extra["wetbulb"] = _wetbulb_records(wb_grids, idx)', src)
+        self.assertNotIn('extra["wetbulb_note"]', src)
+        self.assertNotIn('extra["wetbulb_band"]', src)
+
+    def test_wet_bulb_is_only_computed_for_the_heat_key(self):
+        self.assertIn('if key == "heat_index_fc" else []', self._src())
+
+    def test_the_wet_bulb_reuses_the_heat_windowing_rule(self):
+        """It passes heat_fn rather than copying the measured 144 h rule, which is the one
+        piece of this pipeline most likely to drift if transcribed twice."""
+        import inspect
+        self.assertIn("heat_fn=ews._wet_bulb_image", self._src())
+        img_src = inspect.getsource(dr._ecmwf_images)
+        self.assertIn("heat_fn = heat_fn or ews._heat_index_image", img_src)
+        # and the heat index must still be what you get when nobody asks for anything
+        self.assertNotIn("ews._heat_index_image(ee, i)", img_src)
+        self.assertIn("heat_fn(ee, i)", img_src)

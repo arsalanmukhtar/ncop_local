@@ -1,6 +1,8 @@
 """Tests for the Decision Board (decision_board.py) - small synthetic inputs, no network."""
 import ast
+import inspect
 import os
+from pathlib import Path
 from datetime import date
 from unittest import mock
 
@@ -652,3 +654,344 @@ class GaugePositionSourceTests(SimpleTestCase):
         row = [r for r in status if r["id"] == "glacier_lakes"]
         self.assertEqual(len(row), 1, "a failed gap check must still report itself")
         self.assertEqual(row[0]["state"], "unavailable")
+
+
+def _heat_doc(peak, wb_peak, day, levels=(3, 3)):
+    """A heat report shaped exactly as build_ecmwf returns one, with the wet bulb attached."""
+    from . import district_reports as dr
+    return {"run": "2026-12-02T00:00:00Z", "frames": [{"date": day.isoformat(), "time": None}],
+            "records": [{"mean": list(peak), "max": list(peak), "level": list(levels)}],
+            "spec": dict(dr.HEAT),
+            "wetbulb": [{"mean": list(wb_peak), "max": list(wb_peak)}]}
+
+
+@mock.patch.object(db, "_today", lambda: TODAY)
+@mock.patch.object(db.dr, "raster", _raster)
+class WetBulbReachesTheHeatEntryTests(SimpleTestCase):
+    """End-to-end plumbing, not a source check: report -> _ecmwf -> the entry a card draws.
+
+    Earth Engine was rate-limiting on 31 Dec 2026, so the live build could not be run to the
+    end; this stands in for it by feeding _ecmwf a report of exactly the shape build_ecmwf
+    returns.
+    """
+
+    def _entries(self, peak, wb_peak, levels=(3, 3)):
+        doc = _heat_doc(peak, wb_peak, TODAY, levels)
+
+        def fake_report(key):
+            return (200, doc) if key == "heat_index_fc" else (503, "not in this test")
+
+        entries, status = [], []
+        with mock.patch.object(db.dr, "report", fake_report):
+            db._ecmwf(entries, status)
+        return [e for _, e in entries if e["h"] == "heat"]
+
+    def test_a_hot_humid_district_carries_its_wet_bulb(self):
+        heat = self._entries([45.0, 45.0], [32.4, 26.1])
+        self.assertEqual(len(heat), 2)
+        self.assertEqual(heat[0]["wb"], 32.4)
+        self.assertEqual(heat[1]["wb"], 26.1)
+
+    def test_below_the_floor_it_is_left_off_entirely(self):
+        """Not reported as null - absent. In winter there are no heat entries at all, and on a
+        marginal heat day the number would be noise beside the heat index."""
+        heat = self._entries([33.0, 33.0], [24.9, 25.0])
+        self.assertNotIn("wb", heat[0])        # 24.9 is below the 25.0 floor
+        self.assertEqual(heat[1]["wb"], 25.0)  # exactly at it, so it is reported
+
+    def test_a_missing_wet_bulb_does_not_break_the_heat_entry(self):
+        heat = self._entries([45.0, 45.0], [None, 31.0])
+        self.assertEqual(len(heat), 2)
+        self.assertNotIn("wb", heat[0])
+        self.assertEqual(heat[1]["wb"], 31.0)
+
+    def test_a_report_with_no_wet_bulb_at_all_still_works(self):
+        """An older cached report, or a build where the wet bulb failed: the heat lane must
+        carry on exactly as it did before this was added."""
+        doc = _heat_doc([45.0, 45.0], [32.0, 32.0], TODAY)
+        doc.pop("wetbulb")
+
+        def fake_report(key):
+            return (200, doc) if key == "heat_index_fc" else (503, "x")
+
+        entries, status = [], []
+        with mock.patch.object(db.dr, "report", fake_report):
+            db._ecmwf(entries, status)
+        heat = [e for _, e in entries if e["h"] == "heat"]
+        self.assertEqual(len(heat), 2)
+        self.assertTrue(all("wb" not in e for e in heat))
+
+    def test_the_other_lanes_never_get_a_wet_bulb(self):
+        """The loop is shared with snow, wind and cold. Only heat may carry it."""
+        heat = self._entries([45.0, 45.0], [33.0, 33.0])
+        self.assertTrue(all("wb" in e for e in heat))
+        import inspect
+        self.assertIn('if code == "heat":', inspect.getsource(db._ecmwf))
+
+
+def _ent(h, lvl, day, i=0, **kw):
+    return (i, {"h": h, "lvl": lvl, "day": day, "v": "x", "src": "s", "conf": 0.9, **kw})
+
+
+class FogCarriesTheAirReadingTests(SimpleTestCase):
+    """Item 12: pollution lengthens fog. The coupling ANNOTATES and must never adjust a level.
+
+    NCOP already keeps the lanes apart on purpose (hazard_fog.NOT_FOG_WORDS sets smoke, haze and
+    dust aside so smog is not counted as fog). This names the one real interaction across that
+    separation without undoing it.
+    """
+
+    def test_a_fog_entry_in_polluted_air_gets_the_note(self):
+        entries = [_ent("fog", 3, 0), _ent("air", 2, 0)]
+        self.assertEqual(db._fog_pollution_note(entries), 1)
+        self.assertIn("unhealthy", entries[0][1]["air_note"])
+        self.assertIn("last longer", entries[0][1]["air_note"])
+
+    def test_it_never_changes_the_fog_level_or_the_entry_count(self):
+        entries = [_ent("fog", 3, 0), _ent("air", 4, 0)]
+        before = [(i, dict(e)) for i, e in entries]
+        db._fog_pollution_note(entries)
+        self.assertEqual(len(entries), len(before))
+        for (_, a), (_, b) in zip(entries, before):
+            self.assertEqual(a["lvl"], b["lvl"])
+            self.assertEqual(a["h"], b["h"])
+            self.assertEqual(a["v"], b["v"])
+            self.assertEqual(a["conf"], b["conf"])
+
+    def test_no_air_reading_means_no_note(self):
+        entries = [_ent("fog", 3, 0)]
+        self.assertEqual(db._fog_pollution_note(entries), 0)
+        self.assertNotIn("air_note", entries[0][1])
+
+    def test_clean_air_is_not_annotated(self):
+        """An air entry at level 0 is not a pollution event, so saying anything would be noise."""
+        entries = [_ent("fog", 3, 0), _ent("air", 0, 0)]
+        self.assertEqual(db._fog_pollution_note(entries), 0)
+        self.assertNotIn("air_note", entries[0][1])
+
+    def test_a_different_district_is_not_borrowed_from(self):
+        entries = [_ent("fog", 3, 0, i=0), _ent("air", 4, 0, i=1)]
+        self.assertEqual(db._fog_pollution_note(entries), 0)
+        self.assertNotIn("air_note", entries[0][1])
+
+    def test_the_same_day_is_preferred_and_today_is_the_fallback(self):
+        entries = [_ent("fog", 2, 2), _ent("air", 1, 0), _ent("air", 3, 2)]
+        db._fog_pollution_note(entries)
+        note = entries[0][1]["air_note"]
+        self.assertIn("very unhealthy", note)      # the day-2 reading, not the day-0 one
+        self.assertIn("that day", note)
+        # and with no day-2 air, today stands in, and says so
+        entries = [_ent("fog", 2, 2), _ent("air", 1, 0)]
+        db._fog_pollution_note(entries)
+        self.assertIn("today", entries[0][1]["air_note"])
+
+    def test_the_worst_air_of_the_day_wins(self):
+        entries = [_ent("fog", 2, 0), _ent("air", 1, 0), _ent("air", 4, 0)]
+        db._fog_pollution_note(entries)
+        self.assertIn("hazardous", entries[0][1]["air_note"])
+
+    def test_other_lanes_are_never_annotated(self):
+        entries = [_ent("rain", 3, 0), _ent("snow", 3, 0), _ent("air", 4, 0)]
+        self.assertEqual(db._fog_pollution_note(entries), 0)
+        self.assertTrue(all("air_note" not in e for _, e in entries))
+
+    def test_it_states_that_pakistan_has_not_measured_this(self):
+        entries = [_ent("fog", 3, 0), _ent("air", 2, 0)]
+        db._fog_pollution_note(entries)
+        n = entries[0][1]["air_note"]
+        self.assertIn("Indo-Gangetic", n)
+        self.assertIn("never been measured in Pakistan", n)
+        self.assertIn("NOT adjusted", n)
+
+    def test_it_says_what_an_operator_should_actually_do(self):
+        entries = [_ent("fog", 3, 0), _ent("air", 2, 0)]
+        db._fog_pollution_note(entries)
+        n = entries[0][1]["air_note"]
+        self.assertIn("LATER", n)                   # it clears later, not harder
+        self.assertIn("road and airport", n)
+
+    def test_malformed_entries_do_not_raise(self):
+        entries = [(0, {"h": "fog"}), (0, {"h": "air", "lvl": None}), (0, {})]
+        db._fog_pollution_note(entries)           # must simply do nothing
+
+    def test_it_runs_after_every_lane_so_ordering_cannot_silence_it(self):
+        """The claim that makes this a post-pass rather than a lookup inside _fog. The task
+        list runs _ecmwf (which carries the air lane) before _fog TODAY; a coupling resting on
+        that would go blank, silently, the day the list is reordered."""
+        import inspect
+        src = inspect.getsource(db.build)
+        self.assertIn("_fog_pollution_note(entries)", src)
+        after = src.index("_fog_pollution_note(entries)")
+        loop = src.index("for part in (_ecmwf")
+        self.assertGreater(after, loop, "the annotation must run after the lane loop")
+        self.assertLess(after, src.index("by.setdefault(i, []).append(e)"),
+                        "and before the entries are grouped for the document")
+
+    def test_the_card_draws_it(self):
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(db.__file__))))
+        with open(os.path.join(root, "frontend", "src", "modules", "decision-board.js"),
+                  encoding="utf-8") as f:
+            body = f.read()
+        self.assertIn("e.air_note ?", body)
+        self.assertIn("esc(e.air_note)", body)
+
+    def test_the_method_and_accuracy_pages_agree_with_the_card(self):
+        """Three places describe this and they must not drift apart: the card, the method row
+        and the accuracy lane. All three must say the level is NOT adjusted."""
+        from . import board_accuracy as ba, board_method as bm
+        row = {x["what"]: x for g in bm.CATALOG for x in g["rows"]}["Fog in the days ahead"]
+        self.assertIn("PRINTS the air", row["limits"])
+        self.assertIn("NOT adjusted", row["limits"])
+        self.assertIn("never been quantified for Pakistan", row["limits"])
+        lane = next(x for x in ba.LANES if x["h"] == "fog")
+        self.assertIn("no term for particulate", lane["gap"])
+        self.assertIn("never been quantified for Pakistan", lane["gap"])
+
+    def test_the_fog_lane_still_sets_smog_aside_as_well(self):
+        """The new coupling must not be mistaken for undoing the separation. Counting smog as
+        fog would double-count it against the air hazard, and that guard stays."""
+        from . import hazard_fog as hf
+        self.assertEqual(hf.NOT_FOG_WORDS, ("smoke", "haze", "dust"))
+        self.assertEqual(hf.NOT_FOG_MAX_RH, 90.0)
+
+    def test_both_studies_are_cited_and_checkable(self):
+        joined = " ".join(db.FOG_AIR_NOTE_CITES)
+        self.assertIn("10.1029/2024GL114095", joined)
+        self.assertIn("Atmos. Chem. Phys. 24:6635", joined)
+
+
+class FloodCarriesTheObservedWaterReadingTests(SimpleTestCase):
+    """Item 10: OPERA DSWx-S1. An OBSERVATION written onto the flood row, never a level.
+
+    Nothing maps square kilometres of observed water onto NCOP's ladder, the sensor cannot see
+    urban street flooding at all, and a district the radar did not pass over is indistinguishable
+    from a dry one. So this annotates and nothing more.
+    """
+
+    DOC = {"from": "2026-12-17", "to": "2026-12-31"}
+
+    def _rows(self, **by_name):
+        return by_name
+
+    def _run(self, entries, rows, age=0.0, meta=None):
+        from ncop_internal import flood_observed as fobs
+        meta = meta or [{"name": "Sukkur"}, {"name": "Chagai"}]
+        with mock.patch.object(fobs, "by_district", return_value=rows), \
+             mock.patch.object(fobs, "load", return_value=self.DOC), \
+             mock.patch.object(fobs, "age_s", return_value=age), \
+             mock.patch.object(db.dr, "raster", return_value={"meta": meta}):
+            return db._observed_water_note(entries)
+
+    def test_it_writes_the_reading_onto_a_flood_row(self):
+        ents = [_ent("flood", 2, 0, i=0)]
+        n = self._run(ents, {"Sukkur": {"unusual_km2": 140.6, "water_km2": 317.8,
+                                        "observed_km2": 5178.0}})
+        self.assertEqual(n, 1)
+        w = ents[0][1]["water_obs"]
+        self.assertEqual(w["km2"], 140.6)
+        self.assertEqual(w["window"], "2026-12-17 to 2026-12-31")
+        self.assertIn("OBSERVATION, not a forecast", w["text"])
+
+    def test_it_never_changes_a_level(self):
+        ents = [_ent("flood", 2, 0, i=0)]
+        before = ents[0][1]["lvl"]
+        self._run(ents, {"Sukkur": {"unusual_km2": 480.0, "water_km2": 600.0,
+                                    "observed_km2": 9000.0}})
+        self.assertEqual(ents[0][1]["lvl"], before)
+
+    def test_it_adds_no_entry(self):
+        ents = [_ent("flood", 1, 0, i=0)]
+        n0 = len(ents)
+        self._run(ents, {"Sukkur": {"unusual_km2": 90.0, "water_km2": 100.0,
+                                    "observed_km2": 8000.0}})
+        self.assertEqual(len(ents), n0)
+
+    def test_it_touches_no_other_hazard(self):
+        ents = [_ent("rain", 2, 0, i=0), _ent("snow", 2, 0, i=0), _ent("glof", 2, 0, i=0)]
+        n = self._run(ents, {"Sukkur": {"unusual_km2": 300.0, "water_km2": 400.0,
+                                        "observed_km2": 9000.0}})
+        self.assertEqual(n, 0)
+        for _i, e in ents:
+            self.assertNotIn("water_obs", e)
+
+    def test_a_reading_below_the_noise_floor_is_not_published(self):
+        """A dry December still leaves 4-10 km2 per district; the floor keeps that quiet."""
+        ents = [_ent("flood", 1, 0, i=0)]
+        n = self._run(ents, {"Sukkur": {"unusual_km2": db.OBSERVED_WATER_MIN_KM2 - 0.1,
+                                        "water_km2": 200.0, "observed_km2": 5000.0}})
+        self.assertEqual(n, 0)
+        self.assertNotIn("water_obs", ents[0][1])
+
+    def test_a_reading_exactly_on_the_floor_is_published(self):
+        ents = [_ent("flood", 1, 0, i=0)]
+        n = self._run(ents, {"Sukkur": {"unusual_km2": db.OBSERVED_WATER_MIN_KM2,
+                                        "water_km2": 200.0, "observed_km2": 5000.0}})
+        self.assertEqual(n, 1)
+
+    def test_an_unknown_unusual_area_is_not_reported_as_zero(self):
+        ents = [_ent("flood", 1, 0, i=0)]
+        n = self._run(ents, {"Sukkur": {"unusual_km2": None, "water_km2": 200.0,
+                                        "observed_km2": 5000.0}})
+        self.assertEqual(n, 0)
+
+    def test_a_district_with_no_reading_is_left_alone(self):
+        ents = [_ent("flood", 1, 0, i=1)]          # index 1 is Chagai, not in the rows
+        n = self._run(ents, {"Sukkur": {"unusual_km2": 90.0, "water_km2": 100.0,
+                                        "observed_km2": 8000.0}})
+        self.assertEqual(n, 0)
+
+    def test_an_old_reading_is_still_published_but_flagged(self):
+        from ncop_internal import flood_observed as fobs
+        ents = [_ent("flood", 1, 0, i=0)]
+        self._run(ents, {"Sukkur": {"unusual_km2": 90.0, "water_km2": 100.0,
+                                    "observed_km2": 8000.0}}, age=fobs.MAX_AGE_S * 5)
+        self.assertTrue(ents[0][1]["water_obs"]["stale"])
+
+    def test_no_stored_reading_at_all_is_silent_not_broken(self):
+        ents = [_ent("flood", 1, 0, i=0)]
+        self.assertEqual(self._run(ents, {}), 0)
+        self.assertNotIn("water_obs", ents[0][1])
+
+    def test_it_says_what_the_sensor_cannot_see(self):
+        ents = [_ent("flood", 1, 0, i=0)]
+        self._run(ents, {"Sukkur": {"unusual_km2": 90.0, "water_km2": 100.0,
+                                    "observed_km2": 8000.0}})
+        t = ents[0][1]["water_obs"]["text"]
+        self.assertIn("street", t)
+        self.assertIn("did not pass over", t)
+
+    def test_it_runs_after_every_lane_so_task_order_cannot_silence_it(self):
+        src = inspect.getsource(db.build)
+        self.assertIn("_observed_water_note(entries)", src)
+        loop = src.index("for part in (")
+        self.assertLess(loop, src.index("_observed_water_note(entries)"),
+                        "the annotation must run after the lane loop, not inside it")
+
+    def test_the_board_survives_a_broken_reading(self):
+        from ncop_internal import flood_observed as fobs
+        ents = [_ent("flood", 1, 0, i=0)]
+        with mock.patch.object(fobs, "by_district", side_effect=RuntimeError("corrupt")):
+            with self.assertRaises(RuntimeError):
+                db._observed_water_note(ents)
+        src = inspect.getsource(db.build)
+        self.assertIn("observed-water annotation failed", src,
+                      "build must swallow it, which is why the raise above is acceptable")
+
+    def test_the_card_draws_it(self):
+        js = (Path(__file__).resolve().parents[2]
+              / "frontend" / "src" / "modules" / "decision-board.js").read_text(encoding="utf-8")
+        self.assertIn("function observedWaterLine(", js)
+        self.assertIn("${observedWaterLine(e)}", js, "defined but never rendered")
+        self.assertIn("db-hzwater", js)
+        css = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "styles"
+               / "dashboard" / "_decision-board.css").read_text(encoding="utf-8")
+        self.assertIn(".db-hzwater", css, "drawn but never styled")
+
+    def test_the_line_carries_no_level_colour(self):
+        js = (Path(__file__).resolve().parents[2]
+              / "frontend" / "src" / "modules" / "decision-board.js").read_text(encoding="utf-8")
+        fn = js[js.index("function observedWaterLine("):]
+        fn = fn[:fn.index("\nfunction ")]
+        self.assertNotIn("doc.colors", fn, "an observation with no level must carry no level colour")
+        self.assertNotIn("doc.ladder", fn)

@@ -122,6 +122,33 @@ CATALOG = [
              "cites": ["Rothfusz (1990) The Heat Index Equation, NWS Technical Attachment SR 90-23",
                        "Steadman (1979) The Assessment of Sultriness, J. Appl. Meteorol. 18, 861",
                        "NOAA NWS heat index chart"]},
+            {"what": "Wet-bulb temperature (second reading on the heat card)",
+             "data": "The SAME ECMWF 2 m temperature and dewpoint, in the same afternoon window - no "
+                     "extra request is made for it",
+             "refresh": "Twice a day, with the heat index",
+             "formula": "Stull (2011), an empirical fit to the psychrometric solution. Reported as a "
+                        "number against a 31-35 °C band and given NO level, because that band is two "
+                        "published limits that disagree: 35 °C is the theoretical limit of human "
+                        "adaptability, while a laboratory measurement on young, healthy, acclimatised "
+                        "adults found heat stress already uncompensable near 31 °C in humid air. It is "
+                        "shown only at or above 25 °C, the lowest wet bulb at which that measurement "
+                        "found any condition uncompensable.",
+             "limits": "Three, and all three point the dangerous way. In DRY heat the measured limit is "
+                       "LOWER, roughly 25-28 °C, because at a given wet bulb dry air means a far higher "
+                       "air temperature and a far heavier radiant load - so in Sindh and Balochistan "
+                       "this band under-warns rather than over-warns. The formula is fitted only to "
+                       "50 °C of air temperature and Pakistani dry-bulb temperatures exceed that, so in "
+                       "the very worst heat the value is an extrapolation. And like the heat index it "
+                       "has never been scored against Pakistani observations. It is a second opinion on "
+                       "the heat lane and must never be read as a trigger on its own.",
+             "cites": ["Stull (2011) Wet-Bulb Temperature from Relative Humidity and Air Temperature, "
+                       "J. Appl. Meteorol. Climatol. 50:2267-2269, doi:10.1175/JAMC-D-11-0143.1",
+                       "Sherwood & Huber (2010) An adaptability limit to climate change due to heat "
+                       "stress, PNAS 107:9552 - the 35 °C theoretical limit",
+                       "Vecellio et al. (2022) Evaluating the 35 °C wet-bulb temperature adaptability "
+                       "threshold for young, healthy subjects (PSU HEAT Project), J. Appl. Physiol. "
+                       "132:340-345, doi:10.1152/japplphysiol.00738.2021 - the measured limit, well "
+                       "below 35 °C, and lower still in dry heat"]},
             {"what": "Cold", "data": "ECMWF 2 m temperature, the LOWEST of the day (the day's average "
                      "is kept only as a fallback if that report fails)",
              "refresh": "Twice a day",
@@ -347,9 +374,30 @@ CATALOG = [
                         "strongly. Soil wetness at or above 0.35 m³/m³ is noted as ground that will shed "
                         "the next rain rather than absorb it.",
              "limits": "This is water arriving, NOT river flow: it is not routed downstream and carries no "
-                       "timing. Routing is GloFAS's and FFD's job. Urban drainage is not represented at all.",
+                       "timing. Routing is GloFAS's and FFD's job. "
+                       "On cities, audited 31 December 2026, and stated carefully because the easy version of this "
+                       "caveat is wrong: the IFS land-surface scheme DOES represent built-up ground - an urban tile "
+                       "arrived in cycle Cy49r1 in autumn 2024, before any forecast NCOP reads - and the measurement "
+                       "finds no sign that the field under-states runoff over a city. In the only rain band where "
+                       "paving separates from soil at all (25-50 mm in a day), runoff per millimetre RISES with how "
+                       "built up a district is, 0.070 to 0.241, landing within 7 per cent of what the standard urban "
+                       "curve number predicts - though on only a handful of district-days. What limits this field "
+                       "over a city is SIZE. NCOP reads the IFS on 28 km cells while the urban scheme is recommended "
+                       "at 9 km or finer, and Central Karachi - 53 km2 and nearly half built up - sits inside ONE "
+                       "cell that averages the city with the sea and the desert beside it; South and West Karachi "
+                       "are one cell each as well. Read this number as a district average that cannot see a city, "
+                       "not as a drainage forecast. What is genuinely absent is drain CAPACITY: the Auditor-General "
+                       "found encroachment on Karachi's named storm drains ranging from 5 per cent to 75 per cent, "
+                       "and no dataset records which drain is blocked, so a working nullah and a choked one are the "
+                       "same line on every map NCOP can read.",
              "cites": ["Balsamo et al. (2009) A Revised Hydrology for the ECMWF Model (H-TESSEL), "
                        "J. Hydrometeorol. 10, 623",
+                       "McNorton et al. (2021) An Urban Scheme for the ECMWF Integrated Forecasting System: "
+                       "Single-Column and Global Offline Application, J. Adv. Model. Earth Syst. 13, e2020MS002375",
+                       "Boussetta et al. (2021) ECLand: The ECMWF Land Surface Modelling System, Atmosphere 12, 723",
+                       "Auditor-General of Pakistan (2021) Special Audit Report on Preparedness of Government "
+                       "Agencies to Meet Rain Emergency in Karachi for the Period 2017-18 to 2019-20, "
+                       "Audit Year 2020-21",
                        "Brocca et al. (2010) Improving Runoff Prediction through the Assimilation of the "
                        "ASCAT Soil Moisture Product, J. Hydrol. 387, 24",
                        "Bogaard & Greco (2016) Landslide Hydrology: from Hydrology to Pore Pressure, "
@@ -1365,7 +1413,17 @@ CATALOG = [
                        "guideline on 78 of 92 days - so those districts should be read as a standing "
                        "condition. And this is a concentration, not the visibility that actually "
                        "closes a road or an airstrip; the link between the two is not published here. "
-                       "CAMS dust reaches about four whole days, not the week.",
+                       "CAMS dust reaches about four whole days, not the week. A GRIDDED dust forecast was then "
+                       "looked for and the board already had one: Earth Engine's copy of CAMS "
+                       "carries dust optical depth at 550 nm, about 44 km, 3-hourly to 120 h, and it "
+                       "is already a sidebar map layer. It is NOT read by this lane, deliberately. "
+                       "Optical depth is a measure of the whole air COLUMN and this lane is a "
+                       "SURFACE concentration, so dust carried high over a district raises the first "
+                       "without raising the second, and putting the two on one ladder would let a "
+                       "plume passing overhead read as a dust storm on the ground. The grid is also "
+                       "SHORTER: measured 31 December 2026, the newest CAMS run in Earth Engine was "
+                       "2026-12-29 12Z, about 50 hours old, so the dust layer served three frames - "
+                       "today and two days - against this lane's seven.",
              "cites": ["WHO (2021) Global Air Quality Guidelines: particulate matter, ozone, nitrogen "
                        "dioxide, sulfur dioxide and carbon monoxide - PM10 24-hour AQG level 45 ug/m3 "
                        "and Interim Target 1 of 150 ug/m3",
@@ -1614,12 +1672,25 @@ CATALOG = [
                         "of Pakistan's districts.",
              "limits": "It compares districts with each other; it is not a loss estimate and carries no "
                        "return period. Being in the top fifth means worse than most Pakistani districts, "
-                       "not a probability of disaster.",
+                       "not a probability of disaster. Two things about the seismic term in particular. "
+                       "It is GEM's 475-year shaking ON ROCK, so it does not include the amplification "
+                       "soft valley-fill and alluvium add - the ground most Pakistani cities are built "
+                       "on - and a district can therefore shake harder than this layer says. And it is "
+                       "NOT the Building Code of Pakistan: published hazard analyses for Peshawar and "
+                       "for the Hazara-Kashmir syntaxis both conclude the code's own values UNDERSTATE "
+                       "the hazard, and measured accelerations in the 2005 Kashmir earthquake were "
+                       "higher than the published bedrock figures of the time. So a building compliant "
+                       "with the code is not thereby safe against the shaking carried here, and this "
+                       "layer must not be read as a design check.",
              "cites": ["INFORM (2024) INFORM Subnational Risk Index Methodology, European Commission JRC",
                        "Marin-Ferrer, Vernaccini & Poljansek (2017) INFORM Index for Risk Management "
                        "Concept and Methodology, JRC Technical Report",
                        "Pagani et al. (2020) The 2018 Version of the Global Earthquake Model, "
-                       "Earthquake Spectra 36, 226"]},
+                       "Earthquake Spectra 36, 226",
+                       "Khan et al. (2018) Probabilistic seismic hazard assessment of Peshawar "
+                       "District, J. Earth Syst. Sci. 127:91 - the code values understate the hazard",
+                       "Probabilistic seismic hazard analysis of the Hazara-Kashmir syntaxis and its "
+                       "surroundings - the same conclusion for the 2005 rupture zone"]},
         ],
     },
     {
@@ -1680,7 +1751,12 @@ CATALOG = [
                        "fitted in Germany and at US Air Force stations in the late 1970s and have never "
                        "been refitted for the Indo-Gangetic plain, where fog is thickened by crop-residue "
                        "and vehicle smoke no meteorological index can see; a Korean study had to refit "
-                       "both coefficients and thresholds for a single airport. It is not reported at all "
+                       "both coefficients and thresholds for a single airport. Because of exactly that blindness the "
+                       "fog card now PRINTS the air lane's reading for the same district beside the fog "
+                       "level: particulate pollution is measured over the Indo-Gangetic Plain to make fog "
+                       "form 1-2 hours earlier and clear later. The level itself is NOT adjusted for it, "
+                       "because that effect has never been quantified for Pakistan and a number here would "
+                       "be invented. It is not reported at all "
                        "where the ground sits above the 850 hPa level, because the model's 850 hPa "
                        "temperature there is an extrapolation into rock - left unguarded, that made the "
                        "whole Karakoram read as near-certain fog. GFS is read for cloud cover only: "

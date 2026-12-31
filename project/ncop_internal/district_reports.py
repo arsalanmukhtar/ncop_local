@@ -814,8 +814,33 @@ def _extended_frames(key, frames, run_dt):
     return out
 
 
-def _ecmwf_images(ee, key, frames, run_dt):
+def _first_day(run_dt):
+    """The first whole forecast day of a run. A 12Z run's first full day is the NEXT one."""
+    return run_dt if run_dt.hour == 0 else run_dt + timedelta(hours=12)
+
+
+def frame_lead(day, run_dt):
+    """1-based lead day of a frame within its run - 1 is the run's first whole forecast day.
+
+    One definition, used both to pick a frame's forecast window in _ecmwf_images and to pick the
+    matching calibration grid in build_ecmwf. Two copies of this would be two things to keep in
+    step, and board_archive already learned what happens when a measurement and the board disagree
+    about which hours a day is made of.
+    """
+    return (day - _first_day(run_dt).date()).days + 1
+
+
+def _ecmwf_images(ee, key, frames, run_dt, heat_fn=None):
+    """The per-frame images for one report key.
+
+    heat_fn exists so the wet-bulb temperature can ride the SAME afternoon-peak rule as the
+    heat index rather than copying it. The 144 h rule below was measured and is easy to get
+    wrong; a second transcription of it would be a second thing to keep in step, so wet bulb
+    passes ews._wet_bulb_image here and gets the identical window, the identical 3-hourly peak
+    and the identical 6 h true-maximum fallback.
+    """
     from . import ews_layers as ews
+    heat_fn = heat_fn or ews._heat_index_image
     col = ee.ImageCollection("ECMWF/NRT_FORECAST/IFS/OPER").filter(
         ee.Filter.eq("creation_time", int(run_dt.timestamp() * 1000)))
 
@@ -825,14 +850,14 @@ def _ecmwf_images(ee, key, frames, run_dt):
     def acc(h):
         return ee.Image(0) if h == 0 else step(h).select("total_precipitation_sfc")
 
-    first = run_dt if run_dt.hour == 0 else run_dt + timedelta(hours=12)
+    first = _first_day(run_dt)
     s0 = int((first - run_dt).total_seconds() // 3600)
     out = []
     for f in frames:
         if f.get("time"):
             h = int(round((datetime.fromisoformat(f["time"]) - run_dt).total_seconds() / 3600))
         day = datetime.fromisoformat(f["date"]).date()
-        a = s0 + 24 * (day - first.date()).days
+        a = s0 + 24 * (frame_lead(day, run_dt) - 1)
         b = a + 24
         if key == "heat_index_fc":
             lo = datetime(day.year, day.month, day.day, 6, tzinfo=timezone.utc)
@@ -840,7 +865,7 @@ def _ecmwf_images(ee, key, frames, run_dt):
                                                      int((lo + timedelta(hours=6)).timestamp() * 1000)))
             if a + 9 <= 144:
                 # 3-hourly: the afternoon peak is simply the hottest of 06, 09 and 12 UTC.
-                img = sel.select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"]).map(lambda i: ews._heat_index_image(ee, i)).max()
+                img = sel.select(["temperature_2m_sfc", "dewpoint_temperature_2m_sfc"]).map(lambda i: heat_fn(ee, i)).max()
             else:
                 # Past 144 h the run is 6-hourly, so 09 UTC - 14:00 PKT, which is when the heat
                 # index actually peaks - is not published. Taking the hottest of the 06 and 12 UTC
@@ -862,7 +887,7 @@ def _ecmwf_images(ee, key, frames, run_dt):
                 # read from the two snapshots, about 1.6 degC too cool, before any of this.
                 tmax = step(a + 12).select("max_2m_temperature.*").rename("temperature_2m_sfc")
                 tdew = sel.select("dewpoint_temperature_2m_sfc").max().rename("dewpoint_temperature_2m_sfc")
-                img = ews._heat_index_image(ee, ee.Image.cat([tmax, tdew]))
+                img = heat_fn(ee, ee.Image.cat([tmax, tdew]))
         elif key == "ecmwf_temperature_850hPa":
             img = step(h).select("temperature_pl850")
         elif key == "ecmwf_total_precip":
@@ -933,6 +958,114 @@ def _compute_stack(ee, images):
     return [np.asarray(arr[f"b{i}"], np.float32) for i in range(len(images))]
 
 
+# The wet bulb is reported as a NUMBER against a band of published thresholds, and is given no
+# level and no place on the ladder. That is deliberate and it is the honest reading of the
+# evidence, not caution for its own sake:
+#
+#   * Sherwood & Huber (2010, PNAS 107:9552) put the theoretical limit of human adaptability
+#     at 35 degC wet bulb - the point at which sweat cannot cool a body at all.
+#   * Vecellio et al. (2022, J. Appl. Physiol. 132:340-345, doi:10.1152/japplphysiol.00738.2021)
+#     MEASURED it in young healthy adults and found uncompensable heat stress begins near
+#     30-31 degC in humid air - well below 35, in the fittest people there are.
+#
+# So the two ends of the band are 31 and 35, and neither is a line that NCOP may draw for a
+# district. The dangerous subtlety for Pakistan is the DRY end: the same study found the limit
+# falls to roughly 25-28 degC in dry heat, because at a given wet bulb dry air means a far
+# higher dry-bulb temperature and a far heavier radiant load. Sindh and Balochistan are exactly
+# that case, so a 31-35 band read on its own UNDER-warns in the hottest, driest districts in
+# the country. The card says this rather than leaving an operator to infer it.
+WETBULB_BAND = (31.0, 35.0)
+WETBULB_NOTE = (
+    "Wet-bulb temperature is the lowest temperature sweat can reach, so it is the number that "
+    "says whether a body can cool itself at all - which the heat index, a comfort regression "
+    "fitted for shade and light wind, does not. Two published limits bracket it and they do not "
+    "agree: 35 degC is the theoretical limit of human adaptability (Sherwood & Huber 2010), "
+    "while a measurement on young, healthy, acclimatised adults found heat stress already "
+    "uncompensable near 31 degC in humid air (Vecellio et al. 2022). The board reports the "
+    "number against that 31-35 degC band and assigns NO level from it, because choosing one end "
+    "would be inventing a threshold two laboratories disagree about. Two limits point the "
+    "dangerous way and must be read with it. In DRY heat the same measurement puts the limit "
+    "lower still, about 25-28 degC, so in Sindh and Balochistan this band under-warns rather "
+    "than over-warns. And the formula behind it (Stull 2011) is fitted only to 50 degC of air "
+    "temperature, which Pakistan exceeds, so in the very worst heat the value is an "
+    "extrapolation. It is a second opinion on the heat lane, never a trigger on its own."
+)
+
+
+def _wetbulb_records(grids, idx):
+    """Per-district wet-bulb mean and afternoon peak for each frame.
+
+    `idx` is the cell index the caller already built: the grids are 2-D rasters and
+    district_mean_max wants the district-ordered PIXELS, so pixel_values has to run first -
+    exactly as the heat frames do a few lines below. Measured 31 Dec 2026: skipping it does
+    not return wrong numbers, it raises IndexError, which is the good kind of mistake.
+
+    No level, no ladder, no area share - see WETBULB_NOTE for why the thresholds are a band
+    rather than a line. frame_record is deliberately NOT used here: it would attach a level
+    the moment a `bounds` key appeared in the spec, which is the mistake this guards against.
+    """
+    out = []
+    for g in grids:
+        mean, mx, _ = district_mean_max(pixel_values(g, idx))
+        out.append({"mean": _r1(mean), "max": _r1(mx)})
+    return out
+
+# Report key -> the hazard board_calibration fitted a correction for. Only these two have one:
+# they are the only fields whose forecast has been graded against an observed record on held-out
+# days, and a correction that has not been graded has no business being applied.
+CALIBRATED_KEYS = {"ecmwf_min_temp": "cold", "ecmwf_total_precip": "rain"}
+
+
+def _calibrated(key, grids, frames, run_dt):
+    """Apply the stored per-cell correction to each frame. Returns (grids, note or None).
+
+    Never raises and never partially applies: a frame whose lead was never fitted is served
+    uncorrected, and the note says how many frames were actually touched, so a reader is never
+    told a forecast was corrected when it was not.
+
+    NOTE ON CONSISTENCY, and the reason board_calibration.ENABLED is empty. The district numbers
+    here and the coloured raster on the map are two independent renderings of the same IFS field:
+    this function corrects the first, ews_layers.build_cold draws the second straight from Earth
+    Engine. Correcting only this one would leave a cold map whose colours disagree with the
+    district levels beside it by the size of the correction - about 1.5 degC nationally and up to
+    25 degC in the Gilgit-Baltistan valleys. Correcting the raster too means putting the fitted
+    grid into Earth Engine as an asset, which is real work and a new external dependency, so it is
+    a decision to take deliberately rather than a side effect of landing this module.
+    """
+    hazard = CALIBRATED_KEYS.get(key)
+    if not hazard:
+        return grids, None
+    try:
+        from . import board_calibration as bcal
+        out, done, leads = [], 0, []
+        for grid, f in zip(grids, frames):
+            day = datetime.fromisoformat(f["date"]).date()
+            lead = frame_lead(day, run_dt)
+            g, applied = bcal.correct(hazard, lead, grid)
+            out.append(g)
+            if applied:
+                done += 1
+                leads.append(lead)
+        if not done:
+            return grids, None
+        _fit, meta = bcal.load_cells(hazard)
+        age = bcal.age_s(hazard)
+        return out, {
+            "hazard": hazard,
+            "how": (meta or {}).get("how"),
+            "frames": done,
+            "of": len(grids),
+            "leads": leads,
+            "fitted_on": (meta or {}).get("runs", [])[:1] + (meta or {}).get("runs", [])[-1:],
+            "age_days": round(age / 86400, 1) if age is not None else None,
+            "stale": (age is not None and age >= bcal.MAX_AGE_S),
+        }
+    except Exception:
+        log.warning("district reports: calibration of %s failed, serving uncorrected", key,
+                    exc_info=True)
+        return grids, None
+
+
 def build_ecmwf(key):
     from . import ews_layers as ews
     spec = ECMWF[key]
@@ -944,7 +1077,16 @@ def build_ecmwf(key):
     run_dt = datetime.strptime(m.group(1), "%Y%m%d%H").replace(tzinfo=timezone.utc) if m else ews.ifs_run(ews._ee())[0]
     ee = ews._ee()
     frames = _extended_frames(key, frames, run_dt)         # ... plus the days only the board reads
-    grids = _compute_stack(ee, _ecmwf_images(ee, key, frames, run_dt))
+    imgs = _ecmwf_images(ee, key, frames, run_dt)
+    # The wet bulb rides the SAME computePixels call as the heat index. It is a function of the
+    # two bands that call already pulls, so asking for it costs extra BANDS and not a second
+    # round trip - which matters on this key above all others, because its afternoon window is
+    # already a 3-step reduce and Earth Engine was returning 429s on 31 Dec 2026.
+    wb_imgs = (_ecmwf_images(ee, key, frames, run_dt, heat_fn=ews._wet_bulb_image)
+               if key == "heat_index_fc" else [])
+    stack = _compute_stack(ee, imgs + wb_imgs)
+    grids, wb_grids = stack[:len(imgs)], stack[len(imgs):]
+    grids, cal = _calibrated(key, grids, frames, run_dt)
     g = _EC
     idx = cell_index(g["west"], g["north"], g["res"], -g["res"], g["cols"], g["rows"])
     recs = []
@@ -962,6 +1104,14 @@ def build_ecmwf(key):
             recs.append(frame_record(v, spec))
     road = road_impacts(key, grids) if key in ROAD_SPECS else None
     extra = {}
+    if cal:
+        extra["calibration"] = cal
+    if wb_grids:
+        # The NUMBERS only. The note and the band are module constants that decision_board
+        # reads directly and publishes once per board document, so repeating them here would
+        # put ~1.1 kB of unchanging prose on every heat district-report response as well -
+        # DistrictReportView passes through everything that does not start with "_".
+        extra["wetbulb"] = _wetbulb_records(wb_grids, idx)
     if key in AREA_LAYERS:
         try:
             extra.update(area_hazard(key, grids))

@@ -52,6 +52,13 @@ ALREADY deg C (Pakistan mean 8.78 on 20 Nov 2026) while ERA5-Land temperature_2m
 run. district_reports gets this right and says so at the point of use.
 """
 
+
+# These sections are assembled from other modules and must never cost a board build, so both
+# swallow their exceptions. They log first: a section that vanishes silently is one nobody fixes.
+import logging
+
+log = logging.getLogger(__name__)
+
 VERSION = "board-accuracy-1"
 
 # Re-run with scratch script verify2.py (see MEASURED_HOW). These are baked in deliberately:
@@ -71,8 +78,27 @@ TRUTH_NOTE = (
 )
 GRID_NOTE = (
     "Scored on the forecast grid over the whole country, not per district. A district's level "
-    "is the highest band covering at least 10% of it, which is a further step this check does "
-    "not take. Read these as the skill of the field the district levels are built from."
+    "is the highest band covering at least 10% of it, and the figures on this page are the skill "
+    "of the FIELD those levels are built from, not of the levels themselves. That further step "
+    "has now been measured separately - see the area-rule section below - and it is not free: "
+    "after the 10% rule rain's false-alarm ratio is 0.665, against 0.418-0.621 on the grid."
+)
+# Asked for by the evidence, not by a stakeholder: detection, false alarms and lead time are
+# three readings of ONE decision threshold, so they cannot be improved independently. Rain's
+# false-alarm rate is the figure most likely to be challenged - TESTS calls it "the single most
+# important number on this page" - so the price of lowering it is recorded here BEFORE the
+# request arrives, rather than being discovered after a threshold has been moved.
+TRADEOFF_NOTE = (
+    "Detection, false alarms and lead time move together. They are three readings of one "
+    "decision threshold, so tightening that threshold to raise fewer false alarms also raises "
+    "fewer alerts in total, and raises them later. The clearest published measurement of the "
+    "trade is US tornado warnings, which held a false-alarm ratio near 0.75 in every year from "
+    "2008 to 2025: the effort that lowered that ratio after 2011 lowered the probability of "
+    "detection and the warning lead time with it. So a request for fewer false rain alerts is a "
+    "request to catch fewer wet days, and to catch them later. It can be granted - but it is a "
+    "choice about which error to prefer, not a repair, and it should be priced that way. None of "
+    "the three numbers carries meaning without the base rate beside it: a rare event flatters a "
+    "hit rate and punishes a false-alarm ratio however good or bad the forecast underneath is."
 )
 
 # lead day -> measured scores. r/bias/mae continuous; base is how often the event actually
@@ -148,11 +174,20 @@ LANES = [
      "gap": "Snow depth is not published in the Earth Engine IFS copy at all, so lying snow is "
             "read from MODIS instead of forecast. Not verified."},
     {"h": "heat", "status": "published",
-     "on": "NOAA heat index computed from IFS temperature and dewpoint",
-     "says": "The Rothfusz regression is published and widely used; the board has not scored its "
-             "own heat levels against Pakistani observations.",
-     "gap": "The index assumes shade and light wind. It says nothing about humidity extremes "
-            "outside the regression's fitted range."},
+     "on": "NOAA heat index computed from IFS temperature and dewpoint, with the wet-bulb "
+           "temperature from the same two fields as a second reading",
+     "says": "Both regressions are published and widely used; the board has not scored its "
+             "own heat levels against Pakistani observations, and has not scored the wet bulb "
+             "either.",
+     "gap": "The heat index assumes shade and light wind, and in direct sun understates the load "
+            "by up to 8 degC. The wet bulb now answers the humidity question the heat index "
+            "could not - it is the quantity the South Asian mortality literature is built on - "
+            "but it brings its own two gaps, both pointing the dangerous way: in dry heat the "
+            "measured human limit is LOWER than the 31-35 degC band the board prints, so the "
+            "band under-warns in Sindh and Balochistan; and the formula is fitted only to "
+            "50 degC of air temperature, which Pakistan exceeds, so in the worst heat the value "
+            "is an extrapolation. Neither number is a threshold approved by PMD or the health "
+            "departments."},
     {"h": "wind", "status": "not-checked",
      "on": "ECMWF IFS strongest gust of the day",
      "says": "No verification has been run.",
@@ -168,7 +203,12 @@ LANES = [
      "says": "The index ALONE flagged 138 of 141 districts on 7 December 2026, which is why the "
              "saturation gate was added before it may speak.",
      "gap": "The gate was fixed from one day's measurement, not a season's. Station visibility "
-            "is trustworthy but sparse; between stations the board is guessing."},
+            "is trustworthy but sparse; between stations the board is guessing. And the index "
+            "models fog as a purely meteorological event: it carries no term for particulate "
+            "pollution, which is measured over the Indo-Gangetic Plain to make fog form "
+            "earlier and clear later. The fog card now PRINTS the air lane's reading beside "
+            "the level for that reason, but nothing in the level itself accounts for it, "
+            "because the effect has never been quantified for Pakistan."},
     {"h": "landslide", "status": "published",
      "on": "Board rain-threshold rule; NASA LHASA-2 as a second opinion",
      "says": "LHASA-2 is published but has NO validation for Pakistan, which is why it is held "
@@ -267,14 +307,77 @@ CITES = [
     "Muñoz-Sabater et al. (2021) ERA5-Land: a state-of-the-art global reanalysis dataset, "
     "Earth Syst. Sci. Data 13, 4349 - the reference field used as truth",
     "ECMWF (2024) IFS Documentation CY49R1, Part IV: Physical Processes - the forecast model",
+    "Reflecting on a Decade of Formalized Tornado Emergencies (2025), arXiv:2510.25011 - a "
+    "false-alarm ratio held near 0.75 from 2008 to 2025, and the cost in detection and lead "
+    "time of lowering it",
 ]
+
+
+def calibration():
+    """Whether correcting the forecast against its own recent errors actually helps.
+
+    A separate section again, and for the same reason as area_rule: this is not the skill of a
+    lane but of a STEP that could be added before every lane is read. Never raises - a board build
+    must not depend on it.
+    """
+    try:
+        from . import board_calibration as bcal
+
+        return {
+            "measured_on": bcal.MEASURED_ON,
+            "how": bcal.MEASURED_HOW,
+            "window_days": bcal.WINDOW_DAYS,
+            "min_cell_days": bcal.MIN_CELL_DAYS,
+            "cold": bcal.COLD_RESULT,
+            "rain": bcal.RAIN_RESULT,
+            "bias_by_observed": bcal.BIAS_BY_OBSERVED,
+            "decay": bcal.DECAY,
+            "decay_note": bcal.DECAY_NOTE,
+            "enabled": list(bcal.ENABLED),
+            "verdict": bcal.VERDICT,
+            "findings": bcal.FINDINGS,
+        }
+    except Exception:  # noqa: BLE001
+        log.warning("board accuracy: calibration section unavailable", exc_info=True)
+        return None
+
+
+def area_rule():
+    """The 10% area rule measured against a district-mean and a worst-cell rule.
+
+    Published as its own section rather than folded into the lane table, because it is not the
+    skill of a lane: it is the skill of the STEP that turns every lane's grid into a district
+    level. Never raises - a board build must not depend on it.
+    """
+    try:
+        from . import board_area_rule as ar
+
+        return {
+            "measured_on": ar.MEASURED_ON,
+            "how": ar.MEASURED_HOW,
+            "sample_limit": ar.SAMPLE_LIMIT,
+            "what": ar.RULE_WHAT,
+            "rain": ar.RAIN_RULES,
+            "cold": ar.COLD_RULES,
+            "sweep_shares": ar.SWEEP_SHARES,
+            "sweep_csi": ar.SWEEP_CSI,
+            "verdict": ar.VERDICT,
+            "findings": ar.FINDINGS,
+        }
+    except Exception:  # noqa: BLE001
+        log.warning("board accuracy: area-rule section unavailable", exc_info=True)
+        return None
 
 
 def report():
     """The accuracy record as the board serves it. Pure data; safe to call per build."""
-    return {"version": VERSION, "measured_on": MEASURED_ON, "how": MEASURED_HOW,
-            "truth_note": TRUTH_NOTE, "grid_note": GRID_NOTE, "headline": headline(),
-            "tests": TESTS, "lanes": LANES, "cites": CITES}
+    return {
+        "version": VERSION, "measured_on": MEASURED_ON, "how": MEASURED_HOW,
+        "truth_note": TRUTH_NOTE, "grid_note": GRID_NOTE, "tradeoff_note": TRADEOFF_NOTE,
+        "headline": headline(),
+        "area_rule": area_rule(),
+        "calibration": calibration(),
+        "tests": TESTS, "lanes": LANES, "cites": CITES}
 
 
 def counts():
