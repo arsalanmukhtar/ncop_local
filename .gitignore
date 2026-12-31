@@ -379,3 +379,11 @@ Functionality_documentation/GCOP_GDACS_Events_Integration_Guide.md
 Functionality_documentation/GCOP_Meteoblue_Full_Integration_Guide.md
 Functionality_documentation/GCOP_Highways_Motorways_Layer_Integration_Guide.md
 Functionality_documentation/GCOP_PMD_NWFC_Scraping_Reference.md
+
+# Django collectstatic output. Regenerated on every deploy by the deploy script
+# (git pull -> npm run build -> collectstatic, which hard-fails if it did not run),
+# so versioning it only ships stale copies. The SOURCES live in project/static/src/
+# and frontend/dist/ (itself already ignored via frontend/.gitignore), both tracked
+# or generated as appropriate. 442 files had been swept in accidentally on 2026-11-17
+# and never updated since; 10 of 48 sampled no longer existed on disk.
+project/static/dist/
