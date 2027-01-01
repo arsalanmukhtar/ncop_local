@@ -46,6 +46,10 @@ const HIDDEN_KEYS = new Set();
 let LAST_QUERY_TIME = 0;
 let LAST_QUERY_POINT = null;
 let LAST_QUERY_RESULT = null;
+// Set once the "style not ready" path has been reported, and cleared again on the
+// next style.load. #queryFeaturesAtPoint runs on a 16 ms mousemove, so without this
+// a single basemap switch wrote hundreds of identical console lines.
+let QUERY_WARNED = false;
 
 // Simple global caps to avoid unbounded memory use
 const MAX_WAQI_POPUPS = 80;
@@ -3888,6 +3892,7 @@ export default class LayerAttributePopup {
 
         // Also add them when style loads/reloads
         m.on("style.load", () => {
+          QUERY_WARNED = false;   // a fresh style may fail for a fresh reason
           this.#addCommonClickableLayers();
         });
 
@@ -3921,6 +3926,38 @@ export default class LayerAttributePopup {
     retry();
   }
 
+  /**
+   * Is the style in a state where queryRenderedFeatures can be trusted?
+   *
+   * Mapbox GL 3.x throws "Cannot read properties of undefined (reading
+   * 'featuresets')" from INSIDE queryRenderedFeatures while a style is still being
+   * applied - on a basemap switch, and before the first style.load. That throw was
+   * already caught below and already returned [], so the popup behaved correctly;
+   * the problem was only that the catch sits on a 16 ms mousemove handler, so one
+   * basemap change wrote hundreds of identical warnings and buried everything else
+   * in the console.
+   *
+   * Asking first is what the rest of this codebase already does: popup-control.js
+   * gates the same call on isStyleLoaded(), and sourcelayer-control._isStyleReady()
+   * additionally checks the style object actually carries a layers array, because
+   * isStyleLoaded() can return true for a moment while getStyle() is still bare.
+   * Both checks are kept here.
+   *
+   * This changes no outcome: an unready style returned [] before and returns []
+   * now. It just stops provoking an exception to learn what it could have asked.
+   */
+  #isStyleReady() {
+    try {
+      if (typeof this.map?.isStyleLoaded !== "function") return false;
+      if (typeof this.map?.getStyle !== "function") return false;
+      if (!this.map.isStyleLoaded()) return false;
+      const style = this.map.getStyle();
+      return !!(style && Array.isArray(style.layers));
+    } catch {
+      return false;   // a style mid-swap can throw from getStyle() too
+    }
+  }
+
   #queryFeaturesAtPoint(point, options = {}) {
     const now = Date.now();
 
@@ -3937,9 +3974,17 @@ export default class LayerAttributePopup {
 
     try {
       if (!this.map || typeof this.map.queryRenderedFeatures !== "function") {
-        console.warn("Map not ready for popup feature queries");
+        if (!QUERY_WARNED) {
+          QUERY_WARNED = true;
+          console.warn("Map not ready for popup feature queries");
+        }
         return [];
       }
+
+      // The style is still being applied, so there is nothing rendered to hit-test
+      // against. Return the same empty result the catch below would have returned,
+      // without making Mapbox throw to say so.
+      if (!this.#isStyleReady()) return [];
 
       let features = [];
       try {
@@ -3952,11 +3997,16 @@ export default class LayerAttributePopup {
             options
           ) || [];
       } catch (err) {
-        // This ONLY catches the Mapbox internal "featuresets undefined" bug.
-        console.warn(
-          "Popup feature query skipped (basemap still loading)",
-          err
-        );
+        // Last resort: the style passed #isStyleReady() and Mapbox threw anyway.
+        // Report it ONCE per style - repeated on every mousemove it is noise, and
+        // the popup already degrades correctly by reporting no features.
+        if (!QUERY_WARNED) {
+          QUERY_WARNED = true;
+          console.warn(
+            "Popup feature query skipped (basemap still loading)",
+            err
+          );
+        }
         return []; // return empty so popup stops silently
       }
       const interactiveFeatures = features.filter((feature) => {

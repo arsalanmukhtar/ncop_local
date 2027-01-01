@@ -321,6 +321,48 @@ def _lines_km(base, type_name, step_km=0.25):
     return u.astype(np.int32), np.bincount(inv, weights=km[ok]).astype(np.float32)
 
 
+# ------------------------------------------------------- Earth Engine pixel reads
+# Every grid the board reads comes back through ee.data.computePixels, and Earth Engine
+# answers a BURST of those calls with 429. The board asks for eleven at once: report()
+# starts one thread per ECMWF key and each builds its own stack. Measured 1 January 2027
+# on this project - one key alone built in 21 s with no 429, while the eleven together had
+# nine refused, so every ECMWF row on the board read "Unavailable: HTTPError: 429 Too Many
+# Requests" at the same moment. Neither the daily quota nor the credential was exhausted;
+# the calls were merely concurrent.
+#
+# Two narrow guards, and no change to what any caller computes:
+#   * a semaphore caps how many reads are in flight, so the board queues its own requests
+#     instead of having Earth Engine refuse them. A key waiting its turn reports 202
+#     "being prepared", which the board and the frontend already handle - and report()
+#     goes on serving the previous run's numbers meanwhile, so no row goes blank.
+#   * a short retry, because a 429 caused by concurrency clears in seconds. Whether a
+#     failure is worth waiting out is _is_throttle() (defined further down, beside the
+#     road-terrain sampler that already uses it), so a bad geometry, a missing asset or
+#     an expired credential still fails at once instead of after four rounds of waiting.
+EE_PIXEL_WORKERS = 3          # concurrent computePixels calls, process-wide
+EE_PIXEL_TRIES = 4
+EE_PIXEL_WAIT_S = 2.0         # doubles each time: 2 / 4 / 8 s, so at most 14 s of waiting
+_EE_PIXEL_GATE = threading.Semaphore(EE_PIXEL_WORKERS)
+
+
+def _compute_pixels(ee, request, what="a grid"):
+    """ee.data.computePixels, rate-limited and retried on a throttle. Returns the raw array."""
+    wait = EE_PIXEL_WAIT_S
+    for attempt in range(1, EE_PIXEL_TRIES + 1):
+        with _EE_PIXEL_GATE:
+            try:
+                return ee.data.computePixels(request)
+            except Exception as e:                                   # noqa: BLE001
+                if not _is_throttle(e) or attempt == EE_PIXEL_TRIES:
+                    raise
+                log.warning("earth engine throttled reading %s (attempt %d/%d), waiting %.0f s",
+                            what, attempt, EE_PIXEL_TRIES, wait)
+        # Wait OUTSIDE the gate: a call that is backing off must not hold a slot another
+        # key could be using.
+        time.sleep(wait)
+        wait *= 2
+
+
 def _fine_grid(build, max_pixels=256, strips=1):
     """`build(ee)` -> one image, read onto the 0.025° district grid as an area-weighted mean
     of the source cells.
@@ -340,12 +382,12 @@ def _fine_grid(build, max_pixels=256, strips=1):
     for top, bottom in zip(edges[:-1], edges[1:]):
         if bottom <= top:
             continue
-        arr = ee.data.computePixels({
+        arr = _compute_pixels(ee, {
             "expression": mean, "fileFormat": "NUMPY_NDARRAY",
             "grid": {"dimensions": {"width": w, "height": int(bottom - top)},
                      "affineTransform": {"scaleX": _FINE, "shearX": 0, "translateX": _WIN["west"],
                                          "shearY": 0, "scaleY": -_FINE, "translateY": _WIN["north"] - top * _FINE},
-                     "crsCode": "EPSG:4326"}})
+                     "crsCode": "EPSG:4326"}}, "a fine-grid strip")
         band = np.asarray(arr[arr.dtype.names[0]] if arr.dtype.names else arr, np.float64)
         out[top:bottom] = band.reshape(int(bottom - top), w)
     return out
@@ -949,12 +991,12 @@ def _ecmwf_images(ee, key, frames, run_dt, heat_fn=None):
 def _compute_stack(ee, images):
     g = _EC
     stack = ee.Image.cat([im.rename(f"b{i}") for i, im in enumerate(images)])
-    arr = ee.data.computePixels({
+    arr = _compute_pixels(ee, {
         "expression": stack, "fileFormat": "NUMPY_NDARRAY",
         "grid": {"dimensions": {"width": g["cols"], "height": g["rows"]},
                  "affineTransform": {"scaleX": g["res"], "shearX": 0, "translateX": g["west"] - g["res"] / 2,
                                      "shearY": 0, "scaleY": -g["res"], "translateY": g["north"] + g["res"] / 2},
-                 "crsCode": "EPSG:4326"}})
+                 "crsCode": "EPSG:4326"}}, f"a {len(images)}-band day stack")
     return [np.asarray(arr[f"b{i}"], np.float32) for i in range(len(images))]
 
 
@@ -1738,11 +1780,11 @@ def _relief():
     dem = ee.Image("CGIAR/SRTM90_V4").select("elevation").unmask(0)
     dem = dem.reduceResolution(ee.Reducer.mean(), maxPixels=1024).reproject(crs="EPSG:4326", crsTransform=tr)
     shade = ee.Terrain.hillshade(dem.multiply(3), 315, 40)       # vertical exaggeration x3 for a 1.6 km grid
-    arr = ee.data.computePixels({"expression": shade, "fileFormat": "NUMPY_NDARRAY",
+    arr = _compute_pixels(ee, {"expression": shade, "fileFormat": "NUMPY_NDARRAY",
                                  "grid": {"dimensions": {"width": w, "height": h},
                                           "affineTransform": {"scaleX": RELIEF_RES, "shearX": 0, "translateX": _WIN["west"],
                                                               "shearY": 0, "scaleY": -RELIEF_RES, "translateY": _WIN["north"]},
-                                          "crsCode": "EPSG:4326"}})
+                                          "crsCode": "EPSG:4326"}}, "the hillshade relief")
     arr = np.asarray(arr[arr.dtype.names[0]] if arr.dtype.names else arr, np.uint8).reshape(h, w)
     np.save(path, arr)
     _RELIEF["arr"] = arr
@@ -2411,11 +2453,11 @@ def _ee_grid(ee, img, h, w, tile=300):
     def one(job):
         r0, c0 = job
         th, tw = min(tile, h - r0), min(tile, w - c0)
-        arr = ee.data.computePixels({"expression": img, "fileFormat": "NUMPY_NDARRAY",
+        arr = _compute_pixels(ee, {"expression": img, "fileFormat": "NUMPY_NDARRAY",
                                      "grid": {"dimensions": {"width": tw, "height": th},
                                               "affineTransform": {"scaleX": AREA_RES, "shearX": 0, "translateX": _WIN["west"] + c0 * AREA_RES,
                                                                   "shearY": 0, "scaleY": -AREA_RES, "translateY": _WIN["north"] - r0 * AREA_RES},
-                                              "crsCode": "EPSG:4326"}})
+                                              "crsCode": "EPSG:4326"}}, "an area tile")
         return r0, c0, np.asarray(arr[arr.dtype.names[0]] if arr.dtype.names else arr, np.float32).reshape(th, tw)
 
     with ThreadPoolExecutor(4) as ex:

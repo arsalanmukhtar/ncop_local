@@ -1035,6 +1035,82 @@ def corners(box):
     return [[w, n], [e, n], [e, s], [w, s]]
 
 
+# ----------------------------------------------- throttled frame fetches
+# Earth Engine rate-limits the THUMBNAIL endpoint, which is how every temporal slider frame
+# is fetched (render() below). WORKERS caps the fetches for ONE slider, but nothing capped
+# the total: the decision board asks for ten ECMWF layers at once, each starting its own
+# pool, so up to forty thumbnail requests were in flight together.
+#
+# Measured on this project on 1 January 2027: asking for the ten board layers at once left
+# EIGHT of them raising "429 Too Many Requests" from /v1/projects/.../thumbnails/..., which
+# is why every ECMWF row on the board read Unavailable at the same moment. The daily quota
+# was NOT spent - a single layer asked for on its own built cleanly seconds later. So the
+# answer is to queue the work rather than to ask for less of it.
+THUMB_WORKERS = 6           # concurrent thumbnail fetches across ALL sliders, process-wide
+THUMB_TRIES = 5
+THUMB_WAIT_S = 2.0          # doubles each attempt: 2 / 4 / 8 / 16 s
+THUMB_WAIT_MAX_S = 30.0     # never sleep longer than this, whatever Retry-After asks for
+_THUMB_GATE = threading.Semaphore(THUMB_WORKERS)
+
+
+def _throttled(e):
+    """Is this failure worth waiting out? Only a rate limit is.
+
+    The twin of district_reports._is_throttle, kept separate rather than imported because
+    district_reports imports THIS module, so importing it back would be circular. A missing
+    asset or an expired credential fails again in ten seconds exactly as it failed now, so
+    waiting is only ever right for a throttle."""
+    msg = str(e).lower()
+    return ("too many requests" in msg or "rate limit" in msg or "quota" in msg
+            or "concurrency" in msg or "429" in msg)
+
+
+def _retry_after(resp, fallback):
+    """How long to wait after a 429, bounded.
+
+    Retry-After is honoured only while it is SHORT. Measured on another feed in December
+    2026: a spent daily allowance answered Retry-After: 49694 (13.8 hours), urllib3 slept on
+    it inside the request where the timeout could not see it, and the whole board hung until
+    the browser gave up. A throttle that cannot be waited out is a failure to report, not a
+    wait to take."""
+    try:
+        hinted = float(resp.headers.get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        hinted = 0
+    return min(hinted, THUMB_WAIT_MAX_S) if hinted > 0 else fallback
+
+
+def _fetch_frame(make_url, what):
+    """Render one frame in Earth Engine and fetch it. Returns the PNG bytes.
+
+    `make_url` is called INSIDE the gate, because getThumbURL is itself an Earth Engine
+    request against the same limit. Raises the last failure if it never succeeds, so a layer
+    that truly cannot be built still reports why - get() then serves the previous frames
+    marked stale, exactly as it did before."""
+    wait = THUMB_WAIT_S
+    for attempt in range(1, THUMB_TRIES + 1):
+        with _THUMB_GATE:
+            try:
+                r = requests.get(make_url(), timeout=180)
+            except Exception as e:                                # noqa: BLE001
+                if not _throttled(e) or attempt == THUMB_TRIES:
+                    raise
+                nap = wait
+            else:
+                if r.status_code != 429:
+                    r.raise_for_status()
+                    return r.content
+                if attempt == THUMB_TRIES:
+                    r.raise_for_status()                          # surface the 429 itself
+                nap = _retry_after(r, wait)
+        # Sleep OUTSIDE the gate: a frame that is backing off must not hold a slot another
+        # slider could be using.
+        log.warning("earth engine throttled %s (attempt %d/%d), waiting %.0f s",
+                    what, attempt, THUMB_TRIES, nap)
+        time.sleep(nap)
+        wait = min(wait * 2, THUMB_WAIT_MAX_S)
+
+
 def render(key, out):
     """Turn each frame's Earth Engine image into a saved PNG; reuse files already on disk."""
     folder = frame_dir(key)
@@ -1046,12 +1122,13 @@ def render(key, out):
         path = os.path.join(folder, name + ".png")
         img = f.pop("image")
         if not os.path.exists(path):
-            url = img.getThumbURL({"region": region, "dimensions": out["width"], "crs": "EPSG:3857", "format": "png"})
-            r = requests.get(url, timeout=180)
-            r.raise_for_status()
+            png = _fetch_frame(
+                lambda: img.getThumbURL({"region": region, "dimensions": out["width"],
+                                         "crs": "EPSG:3857", "format": "png"}),
+                f"{key} frame {name}")
             tmp = path + ".part"
             # 64-colour palette PNG: 2-3x smaller for smooth colour ramps, no visible change on the map.
-            with Image.open(io.BytesIO(r.content)) as im:
+            with Image.open(io.BytesIO(png)) as im:
                 im.convert("RGBA").quantize(64, method=Image.Quantize.FASTOCTREE).save(tmp, "PNG", optimize=True)
             os.replace(tmp, path)
         # Served from /media/ like the GEFS frames: nginx sends the file in production, Django never touches it.

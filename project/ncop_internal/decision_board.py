@@ -1985,6 +1985,22 @@ def _glof(entries, status):
     if net.get("active_now") is not None:
         bits.append(f"PMD's own count: {net['active_now']} of {net.get('total')} active in the last "
                     f"{round((net.get('window_minutes') or 0) / 60)} h")
+    # Nothing reporting, while PMD's own network endpoint says the stations are alive. Those two
+    # numbers read as a contradiction and an operator should not be left to resolve it, because
+    # the two come from different PMD endpoints: the network summary is live while the parameters
+    # feed the gauges actually warn from has stopped arriving. Measured 1 January 2027 - the
+    # newest lastUpdate across all 251 stations was 25 December, seven days earlier, while the
+    # network endpoint reported 170 of 303 active within 10 hours.
+    #
+    # Saying which feed stalled points at PMD rather than leaving the board looking broken, and
+    # it records that this is the 48-hour Inactive rule WORKING: a week-old reading must not
+    # raise a level, and a stale Warning label with no live reading behind it must not either.
+    if not g["online"] and (net.get("active_now") or 0) > 0:
+        since = (g.get("as_of") or "")[:10]
+        bits.append(("no reading has arrived on the parameters feed"
+                     + (f" since {since}" if since else "")
+                     + ", so PMD's station network is up but its readings are not reaching here; "
+                       "a glacial-lake flood would arrive without this warning"))
     status.append({"id": "glof", "label": GLOF_LABEL,
                    "state": "ok" if g["online"] else "unavailable",
                    "as_of": g.get("as_of"), "detail": "; ".join(bits)})
