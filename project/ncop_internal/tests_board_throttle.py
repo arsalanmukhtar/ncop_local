@@ -213,7 +213,13 @@ class GridReadsAreQueuedTooTests(SimpleTestCase):
         self.assertEqual(slept.call_count, 0)
 
     def test_the_backoff_waits_outside_the_gate(self):
-        """A call that is backing off must not hold a slot another key could use."""
+        """A call that is backing off must not hold a slot another key could use.
+
+        Measured by narrowing the gate to ONE slot and trying to take it from inside the sleep:
+        that succeeds only if the backing-off call has released it. Reading the semaphore's own
+        counter instead would be flaky, because the gate is process-wide and any background
+        board thread holding a slot would fail an absolute comparison.
+        """
         free = []
 
         class FakeEE:
@@ -222,12 +228,19 @@ class GridReadsAreQueuedTooTests(SimpleTestCase):
                 def computePixels(req):
                     raise RuntimeError("429 Too Many Requests")
 
-        with mock.patch.object(dr.time, "sleep", lambda s: free.append(dr._EE_PIXEL_GATE._value)):
+        def probe(_s):
+            got = one_slot.acquire(blocking=False)
+            free.append(got)
+            if got:
+                one_slot.release()
+
+        one_slot = threading.Semaphore(1)
+        with mock.patch.object(dr, "_EE_PIXEL_GATE", one_slot), \
+             mock.patch.object(dr.time, "sleep", probe):
             with self.assertRaises(RuntimeError):
                 dr._compute_pixels(FakeEE, {}, "a test grid")
         self.assertTrue(free, "it should have waited at least once")
-        self.assertTrue(all(v == dr.EE_PIXEL_WORKERS for v in free),
-                        f"the gate was still held while sleeping: {free}")
+        self.assertTrue(all(free), "the gate was still held while sleeping")
 
     def test_the_throttle_test_is_the_one_the_terrain_sampler_already_used(self):
         self.assertTrue(dr._is_throttle(RuntimeError("429 Too Many Requests")))
