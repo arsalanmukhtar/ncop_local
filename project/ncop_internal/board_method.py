@@ -45,13 +45,19 @@ CATALOG = [
             {"what": "Second opinion on rain",
              "data": "NOAA GEFS ensemble mean (bias-corrected), 0.25°; Environment Canada GDPS, 15 km; "
                      "PMD WRF (Pakistan model, via PMD Monitor); Meteoblue NEMSGLOBAL, read as bands "
-                     "from map tiles at about 10 km",
-             "refresh": "GEFS and GDPS four times a day; PMD WRF twice a day; Meteoblue once per model run",
+                     "from map tiles at about 10 km; ECMWF AIFS v2 (machine-learned), 0.25°, from "
+                     "ECMWF open data",
+             "refresh": "AIFS twice a day; GEFS and GDPS four times a day; PMD WRF twice a day; Meteoblue once per model run",
              "formula": "Each model is read on the same rain bands as ECMWF. Each that agrees raises "
                         "confidence, each showing under 10 mm lowers it. Where ECMWF is quiet but two or "
                         "more others show Advisory or worse, the lower of their two levels is added at low "
-                        "confidence rather than discarded.",
-             "limits": "Agreement between models is not proof: they share observations and often share "
+                        "confidence rather than discarded. AIFS has its own rule because it is the one "
+                        "model here scored for this job: the same band or higher raises confidence by "
+                        "19%, under 10 mm lowers it by 18%, and it can never help add a level. Those are "
+                        "half the measured effect: over 24 monsoon runs in 2026, 65% of ECMWF rain levels "
+                        "verified against GPM IMERG where AIFS agreed and 30% where it was quiet.",
+             "limits": "AIFS starts from the same ECMWF analysis as the IFS and is trained on ERA5, so it "
+                       "is a partly independent voice, scored over one season. Agreement between models is not proof: they share observations and often share "
                        "errors, so three agreeing models can be wrong together. PMD WRF is nested inside a "
                        "global model and inherits its errors at the boundary. Meteoblue is the odd one out: "
                        "its API serves no numbers at all, only pictures, so it can report which band a "
@@ -1620,7 +1626,10 @@ CATALOG = [
                         "district - so a level covering a fifth of a district counts a fifth of its people, "
                         "where they actually are.",
              "limits": "Gridded population is modelled from census totals and satellite settlement maps; it "
-                       "is good at where people are, weaker on how many. Daytime and nighttime populations "
+                       "is good at where people are, weaker on how many. Checked 1 Jan 2027: inside ground "
+                       "observed flooded in 2003-2018, the other leading product (GHS-POP) counts 12% fewer "
+                       "people nationally and differs by more than a quarter in 22 of 88 districts, so read "
+                       "a flood headcount as good to about a fifth. Daytime and nighttime populations "
                        "differ and only one figure exists.",
              "cites": ["Lloyd et al. (2019) Global Spatio-Temporally Harmonised Datasets for Producing "
                        "High-Resolution Gridded Population Distribution Datasets, Big Earth Data 3, 108",

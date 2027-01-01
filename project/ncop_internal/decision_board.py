@@ -1254,7 +1254,8 @@ def _since_yesterday(worst):
 MODEL_SOURCES = (("gefs", "NOAA GEFS (ensemble mean, bias-corrected)", "GEFS"),
                  ("gdps", "GDPS (Environment Canada, 15 km)", "GDPS"),
                  ("wrf", "PMD WRF (Pakistan model, via PMD Monitor)", "PMD WRF"),
-                 ("meteoblue", "Meteoblue NEMSGLOBAL (multi-model blend, read as bands from map tiles)", "Meteoblue"))
+                 ("meteoblue", "Meteoblue NEMSGLOBAL (multi-model blend, read as bands from map tiles)", "Meteoblue"),
+                 ("aifs", "ECMWF AIFS (machine-learned, confidence in rain only)", "AIFS"))
 BAND_TXT = ["under 10 mm", "10-25 mm", "25-50 mm", "50-100 mm", "100 mm+"]
 BAND_LVL_TXT = ["no useful instability", "1,000-2,500 J/kg", "2,500-4,000 J/kg", "4,000 J/kg and up"]
 HEAT_AGREE_TMAX_C = 40          # PMD heatwave criterion for the plains: a GEFS daily maximum this high supports a heat level
@@ -1262,6 +1263,30 @@ HEAT_AGREE_TMAX_C = 40          # PMD heatwave criterion for the plains: a GEFS 
 
 def _note(e, txt):
     e["note"] = f"{e['note']} · {txt}" if e.get("note") else txt
+
+
+# How far AIFS may move the confidence of a rain or snow-as-water level. Measured 1 Jan 2027 over
+# 24 monsoon runs against GPM IMERG, which AIFS was not trained on: 47% of ECMWF rain levels
+# verified overall, 65% where AIFS agreed and 30% where it was quiet (aifs_open_data.py has the
+# full table). Only HALF the measured effect is applied, because that is a single season and the
+# board's confidence is a ranking aid rather than a calibrated probability.
+AIFS_BASE, AIFS_AGREED, AIFS_QUIET = 0.47, 0.65, 0.30
+AIFS_SHRINK = 0.5
+AIFS_UP = round(AIFS_SHRINK * (AIFS_AGREED / AIFS_BASE - 1), 2)        # +0.19
+AIFS_DOWN = round(AIFS_SHRINK * (AIFS_QUIET / AIFS_BASE - 1), 2)       # -0.18
+
+
+def _aifs_vote(ours, theirs):
+    """(confidence term, verdict) for AIFS at level `theirs` against ECMWF IFS at level `ours`.
+
+    Two differences from the other models' rule, both measured. Agreement means the SAME band or
+    higher: at Advisory, one band lower verified 22% of the time against 59% for a match, so it
+    is not support. And silence counts from the first band up, not only from Advisory."""
+    if theirs >= ours:
+        return AIFS_UP, " (agrees)"
+    if theirs == 0:
+        return AIFS_DOWN, " (does not)"
+    return 0.0, ""
 
 
 def _models(entries, status):
@@ -1287,6 +1312,10 @@ def _models(entries, status):
             state, doc = "unavailable", {"error": f"{type(e).__name__}: {str(e)[:100]}"}
         days = sorted(doc.get("dates") or {})
         too_old = key == "wrf" and (doc.get("stale_days") or 0) > mc.WRF_MAX_RUN_AGE_D
+        if key == "aifs" and days:
+            age = mc.aifs_run_age_days(doc)
+            too_old = age is None or age > mc.AIFS_MAX_RUN_AGE_D
+            doc = {**doc, "stale_days": age}
         if too_old:
             state = "stale"
         detail = (f"run {doc.get('run')}; not used: {doc.get('stale_days')} days old" if too_old
@@ -1310,7 +1339,10 @@ def _models(entries, status):
         gefs = next((rec for short, rec, _ in avail if short == "GEFS"), None)
         for i in range(n):
             lv_e = int(L[i] or 0) if L and i < len(L) else 0
-            others = [(short, int(rec["level"][i] or 0), stale) for short, rec, stale in avail]
+            others = [(short, int(rec["level"][i] or 0), stale) for short, rec, stale in avail if short != "AIFS"]
+            # AIFS is kept out of `others`: it votes by its own rule, and because it starts from
+            # the same ECMWF analysis it may not be one of the two models that ADD a level below.
+            ai = next((int(rec["level"][i] or 0) for short, rec, _ in avail if short == "AIFS"), None)
             mine = ours.get((i, lead), [])
             prec = [e for e in mine if e["h"] in ("rain", "snow")]
             if prec and lv_e >= 1:
@@ -1319,6 +1351,10 @@ def _models(entries, status):
                 f = 1 + 0.08 * len(agree) - 0.12 * len(differ)
                 txt = (f"Rain or snow as water over 10% of the district: ECMWF {BAND_TXT[lv_e]}; other models: ") + "; ".join(
                     f"{o[0]} {BAND_TXT[o[1]]}" + (" (agrees)" if o in agree else " (does not)" if o in differ else "") for o in others)
+                if ai is not None:
+                    term, verdict = _aifs_vote(lv_e, ai)
+                    f += term
+                    txt += ("; " if others else "") + f"AIFS {BAND_TXT[ai]}{verdict}"
                 for e in prec:
                     e["conf"] = round(min(0.95, max(0.3, e["conf"] * f)), 2)
                     _note(e, txt)

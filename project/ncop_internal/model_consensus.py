@@ -14,6 +14,9 @@
 #     as numbers from MSC GeoMet's WCS (about 50 KB per day for Pakistan).
 #   - NOAA GEFS (ensemble mean, 0.25-0.5°, 35 days): the district values NCOP
 #     already computes for the Weather Report (gefs_districts.py), no new call.
+#   - ECMWF AIFS (machine-learned, 0.25°, 15 days): daily totals read straight from
+#     ECMWF's open data (aifs_open_data.py, about 3 MB a run). It moves confidence by
+#     its own measured rule and never adds an entry - see decision_board._aifs_vote.
 #
 # Same rule as ECMWF: a model's level for a district and UTC day is the highest
 # rain band (10 / 25 / 50 / 100 mm) covering at least 10% of the district
@@ -46,12 +49,14 @@ AREA_SHARE = 0.10
 DAYS_AHEAD = 7                             # today .. today+6, like the board
 GDPS_EVERY_S = 6 * 3600                    # GDPS runs twice a day
 WRF_EVERY_S = 1800                         # new WRF runs are looked for every 30 min (the run list is cached as well)
+AIFS_EVERY_S = 3 * 3600                    # two usable runs a day; an unchanged run is not fetched again
+AIFS_MAX_RUN_AGE_D = 2                     # an older AIFS run is reported, not used
 WRF_MAX_RUN_AGE_D = 3                      # an older WRF run is reported, not used
 FAIL_BACKOFF_S = 30 * 60
 GEOMET = "https://geo.weather.gc.ca/geomet"
 _R = 6378137.0
 
-_S = {m: {"doc": None, "at": 0.0, "building": False, "error": None, "fail_at": 0.0} for m in ("gdps", "wrf")}
+_S = {m: {"doc": None, "at": 0.0, "building": False, "error": None, "fail_at": 0.0} for m in ("gdps", "wrf", "aifs")}
 _lock = threading.Lock()
 
 
@@ -211,11 +216,39 @@ def _build_wrf():
     return doc
 
 
-_BUILD = {"gdps": (_build_gdps, GDPS_EVERY_S), "wrf": (_build_wrf, WRF_EVERY_S)}
+# ------------------------------------------------------------------ AIFS (ECMWF open data)
+def _build_aifs():
+    from . import aifs_open_data as ao
+    today = _utc_today()
+    with ao.session() as s:
+        run = ao.latest_run(today, DAYS_AHEAD, s)
+        held = _S["aifs"]["doc"]
+        days = [(today + timedelta(days=k)).isoformat() for k in range(DAYS_AHEAD)]
+        if held and held.get("run_at") == run.isoformat() and all(d in held["dates"] for d in days):
+            return {**held, "built_at": time.time()}          # same run, same days: nothing to fetch
+        grids = ao.daily_rain(run, today, DAYS_AHEAD, s)
+    R = dr.raster()
+    lon, lat = R["lon"].astype(np.float64), R["lat"].astype(np.float64)
+    gt = ao.geotransform()
+    by_date = {day.isoformat(): summarise(g, lon, lat, R["d"], R["n"], _sampler_lonlat(g, gt))
+               for day, g in grids.items()}
+    return _doc("ECMWF AIFS", f"{run:%Y-%m-%d %H}Z", by_date, {"run_at": run.isoformat()})
+
+
+def aifs_run_age_days(doc):
+    """Whole days since the run held, worked out NOW: an age stored at build time would freeze
+    at its youngest exactly when the feed stops updating."""
+    try:
+        return (_utc_today() - datetime.fromisoformat(doc["run_at"]).date()).days
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+_BUILD = {"gdps": (_build_gdps, GDPS_EVERY_S), "wrf": (_build_wrf, WRF_EVERY_S), "aifs": (_build_aifs, AIFS_EVERY_S)}
 
 
 def get(model):
-    """(state, doc) for gdps | wrf. state: ok | stale | preparing | unavailable. Never blocks: refreshes in the background."""
+    """(state, doc) for gdps | wrf | aifs. state: ok | stale | preparing | unavailable. Never blocks: refreshes in the background."""
     s = _S[model]
     build, every = _BUILD[model]
     path = os.path.join(_folder(), f"{model}_latest.json")

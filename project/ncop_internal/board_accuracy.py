@@ -146,10 +146,12 @@ TESTS = [
 # status: "measured" | "published" | "not-checked"
 LANES = [
     {"h": "rain", "status": "measured",
-     "on": "ECMWF IFS daily total, cross-checked against GEFS, GDPS, PMD WRF and Meteoblue",
+     "on": "ECMWF IFS daily total, cross-checked against GEFS, GDPS, PMD WRF, Meteoblue and ECMWF AIFS",
      "says": "POD 0.52-0.60, FAR 0.42-0.62 over 12 monsoon runs (see the table above)",
-     "gap": "Verified against reanalysis, not against PMD's own gauges. The four cross-check "
-            "models change CONFIDENCE but have never been scored themselves."},
+     "gap": "Verified against reanalysis, not against PMD's own gauges. Of the five cross-check "
+            "models only AIFS has been scored as a second opinion: an ECMWF rain level verified 65% "
+            "of the time where AIFS agreed and 30% where it was quiet (24 monsoon runs, GPM IMERG). "
+            "The other four change CONFIDENCE but have not been scored themselves."},
     {"h": "cold", "status": "measured",
      "on": "ECMWF IFS lowest temperature of the day",
      "says": "r 0.96-0.97 to day 7, POD 0.89-0.92, FAR 0.04-0.10; warm bias +0.26 to +0.76 °C",

@@ -660,9 +660,42 @@ the first version passed with the block disabled.
 15. **AIFS as an additional consensus member.** (3.6) Explicitly *not* a replacement for IFS - an
     independent comparison found raw IFS ENS superior at all horizons.
 
+    **BUILT for rain only, 1 January 2027.** Not in Earth Engine; read from ECMWF open data
+    (`aifs_open_data.py`, ~3 MB and 13 s per run, needs `eccodes`). Scored before wiring, on AIFS v2,
+    leads 1/3/5, the board's own grid and area rule:
+
+    | Share of IFS rain levels that verified | AIFS agreed | AIFS quiet |
+    |---|---|---|
+    | 24 monsoon runs, GPM IMERG | 65% | 30% |
+    | same, ERA5-Land (AIFS is trained on ERA5) | 70% | 25% |
+    | 26 runs Oct-Dec 2026, ERA5-Land | 84% | 20% |
+    | GFS in the same role, monsoon, GPM IMERG | 48% | 47% |
+
+    - Holds in every quarter of IFS rain amount, at each lead, and after conditioning on GFS.
+    - Applied at half strength: +19% / -18% on confidence. Never a level, never one of the two
+      models that can add a level (Advisory with IFS silent happened 6 times in 50 runs).
+    - **Refused for cold**: 98% of IFS cold levels already verify, and AIFS has no true daily minimum.
+    - **Impossible for wind and thunderstorms**: no gusts, no CAPE.
+    - Side finding: against IMERG, GFS agreement says nothing about whether an IFS rain level verifies.
+
 16. **A measured WorldPop / GHS-POP A/B on the 44 GFD events.** (2.1) The products allocate people
     differently; NCOP's census anchoring already addresses the failure mode the Croatia study
     names. Measure before considering any change.
+
+    **MEASURED 1 January 2027: keep WorldPop.** Both census-scaled, 250 m, 44 GFD events.
+
+    - People on ground flooded at least once: WorldPop 10.5 M, GHS-POP 9.3 M (-12%). Over all events -17%.
+    - Ranking is unaffected (rank r 0.99, 18 of the top 20 shared); headcounts are not (22 of 88
+      districts differ by more than 25%).
+    - District shares against the 2017 census, 121 matched districts: median error 1.6% against 8.2%;
+      WorldPop nearer in 98. Its largest misses are districts split since 2017 (Killa Abdullah/Chaman,
+      Lasbela/Hub), which is the boundary and not the product.
+    - **The limit of this test:** the GFD holds no exposed-population count, so neither product can be
+      called accurate at flood-plain scale; and WorldPop probably ingests the same census, so the
+      district test favours it. With district totals equalised, GHS-POP is still 8% lower.
+    - GHS-POP does not repair Gilgit-Baltistan: both read 1.14 M raw, against 1.49 M in 2017.
+    - **Follow-up:** `flood_atlas.py` still uses GHS-POP, so the Flood Watch and the board can quote
+      different people for one district. Move it to WorldPop at its next rebuild, which needs .35 up.
 
 ### What I recommend against
 

@@ -251,7 +251,7 @@ RAIL_CONTROLS = [
             "(Normal, Watch, Advisory, Warning, Severe). Each district card gives the hazard, the "
             "level, what was measured or forecast, how confident NCOP is, the people and "
             "infrastructure exposed, and the source. Rain and snow from ECMWF are cross-checked "
-            "against PMD's WRF model, Canada's GDPS and NOAA's GEFS, so agreement raises confidence "
+            "against PMD's WRF model, Canada's GDPS, NOAA's GEFS and ECMWF's machine-learned AIFS, so agreement raises confidence "
             "and disagreement lowers it. A Risk profile (MHVRA) per district adds hazard exposure, "
             "vulnerability and coping capacity, and scales the priority order so the same storm "
             "ranks higher where people are poorer and further from help. The board can colour the "
