@@ -171,7 +171,7 @@ MAPPINGS = {
     "rain": ("Daily rain (ECMWF, snow removed), the highest band covering at least 10% of the district: 10-25 mm Watch · 25-50 mm Advisory · 50-100 mm Warning · 100 mm+ Severe. "
              "Three other models are read on the same bands (PMD WRF, Canada's GDPS, NOAA GEFS): each that agrees raises confidence, each showing under 10 mm "
              "lowers it; where ECMWF is quiet but two or more others show Advisory or worse, the lower of their two levels is added with low confidence. "
-             "PMD station rain (observed, last 24 h) counts for today when a station has reported in the last 3 hours. PMD monsoon warnings, when any are in force, are put on the ladder by their own colour and applied to the province they name. The NWFC station feed adds measured 24-hour rain only for stations the station row does not already carry, and nothing at all while it is serving NCOP's own fallback"),
+             "PMD station rain (observed, last 24 h) counts for today when a station has reported in the last 4 hours (3 for airports and flood stations). PMD monsoon warnings, when any are in force, are put on the ladder by their own colour and applied to the province they name. The NWFC station feed adds measured 24-hour rain only for stations the station row does not already carry, and nothing at all while it is serving NCOP's own fallback"),
     "snow": "Daily new snow (ECMWF), the highest band covering at least 10% of the district: 2-5 cm Watch · 5-10 cm Advisory · 10-20 cm Warning · 20 cm+ Severe",
     "heat": ("Afternoon heat index (ECMWF): 27-32 °C Watch · 32-41 Advisory · 41-54 Warning · 54+ Severe (NOAA heat index bands). A second opinion comes from the Open-Meteo city heat watch, a different provider, on its own tiers of the current temperature: 36 °C Watch · 40 Advisory · 44 Warning · 48 Severe. Because that is one model's current value and not a station reading, on its own it is held to Advisory at most - the same restraint the board puts on NASA LHASA-2 for landslides"),
     "cold": ("LOWEST air temperature of the day (ECMWF 2 m minimum), the coldest band covering at least 10% of the "
@@ -1710,6 +1710,8 @@ def _fog(entries, status):
                               f"aside as smoke, haze or dry air")
                              if obs.get("n") else obs.get("error")
                              or f"{obs.get('stations')} stations, none reporting visibility"})
+    from . import airport_reports
+    status.append(airport_reports.status_row())
     state, doc = hfog.get(wait=False)
     days = sorted((doc.get("dates") or {}))
     status.append({"id": "fog_fsi", "label": "Fog Stability Index (ECMWF IFS, cloud from GFS)",
@@ -1852,7 +1854,6 @@ def _drought(entries, status):
 
 
 # ------------------------------------------------------------------ PMD stations and GLOF sensors (observed)
-STATION_FRESH_S = 3 * 3600
 STATION_EVERY_S = 600
 WARN_LEVEL = {"blue": 1, "yellow": 2, "orange": 3, "red": 4}
 WARN_WHAT = {"warn_temp": "temperature", "warn_wind": "wind", "warn_rain": "rain", "warn_vis": "visibility (fog)"}
@@ -1883,13 +1884,13 @@ def _stations(entries, status):
             except ValueError:
                 continue
             latest = max(latest or t, t)
-            if 0 <= (now_pkt - t).total_seconds() <= STATION_FRESH_S:
+            if 0 <= (now_pkt - t).total_seconds() <= pmd_live.fresh_limit(p.get("station_type")):
                 fresh.append((f, p, t))
         n_rain = sum(1 for _, p, _ in fresh if p.get("rain_24h") is not None)
         status.append({"id": "stations", "label": "PMD weather stations (SYNOP via WMO GTS, METAR, flood AWS)",
                        "state": "ok" if feats and len(fresh) >= 0.5 * len(feats) else "check",
                        "as_of": latest.isoformat() if latest else None,
-                       "detail": f"{len(fresh)} of {len(feats)} stations reported in the last 3 hours ({n_rain} with 24-hour rain); older readings are not used"})
+                       "detail": f"{len(fresh)} of {len(feats)} stations have a current reading ({n_rain} with 24-hour rain); older readings are not used"})
         for f, p, t in fresh:
             coords = (f.get("geometry") or {}).get("coordinates") or []
             i = _district_of_point(coords[0], coords[1]) if len(coords) >= 2 else None
@@ -2685,6 +2686,13 @@ def build():
     except Exception:
         log.warning("decision board: fog/air annotation failed", exc_info=True)
     try:
+        from . import airport_reports
+        n = airport_reports.annotate_fog(entries, _today(), _district_of_point, _note)
+        if n:
+            log.info("decision board: PMD airport forecast written onto %d fog entries", n)
+    except Exception:
+        log.warning("decision board: airport-forecast annotation failed", exc_info=True)
+    try:
         n = _observed_water_note(entries)
         if n:
             log.info("decision board: observed water written onto %d flood entries", n)
@@ -2798,7 +2806,7 @@ def build():
            "notes": ["The 0-4 ladder and the mapping from each source are an NCOP proposal; NDMA has not approved them yet.",
                      "World Natural Disasters (which merges USGS, GDACS and other global feeds) appears in the inbox only; district levels come from PMD, the Watches and the forecast.",
                      "Rain is checked against three more models (PMD WRF, GDPS, GEFS): agreement raises confidence, disagreement lowers it.",
-                     "PMD station readings count only when the station reported in the last 3 hours; GLOF sensor alert labels are not used while sensors are offline.",
+                     "PMD station readings count only when the station reported in the last 4 hours (3 for airports and flood stations); GLOF sensor alert labels are not used while sensors are offline.",
                      "Food insecurity and drought are background lanes: slow-changing context shown in each district card, not used to rank districts unless switched on.",
                      "Air pollution comes from the National Air Quality Watch where it has a city; the Hawanama gridded forecast elsewhere is beta, low confidence and not counted in people totals.",
                      "A source older than its normal refresh is marked stale and its confidence lowered; it is never dropped.",

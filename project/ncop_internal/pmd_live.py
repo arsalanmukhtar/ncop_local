@@ -7,10 +7,12 @@ reports to the WMO network (GTS), and airports still issue METARs. weather.gov.p
 behind a Cloudflare challenge that NCOP does not bypass.
 
 1) Stations  GET /api/pmd/stations-live/   (same fields as GCOP /api/pmd/monitor/stations/)
-   - SYNOP (PMD's own stations, via GTS): Ogimet, one request an hour for the last 26 h,
+   - SYNOP (PMD's own stations, via GTS): DWD open data every 20 min, Ogimet once an hour for
+     the stations DWD lacks, NOAA's gateway if both fail (synop_gts.py); last 26 h,
      decoded here (FM-12): temperature, dew point, humidity, pressure, wind, visibility,
      weather, max/min temperature and measured rain (6RRRt / 7R24 groups).
-   - METAR (airports): NOAA Aviation Weather Center, every 10 min.
+   - METAR (airports): NOAA Aviation Weather Center, every 10 min; the Iowa Environmental
+     Mesonet relays the same reports when that fails (airport_reports.py).
    - PMD flood AWS: PMD Monitor (still live), every 10 min.
    The newest report per station wins. Coordinates come from PMD Monitor's station list,
    kept on disk (media/pmd_live/station_meta.json) so a Monitor outage does not lose them.
@@ -45,12 +47,16 @@ PKT = timezone(timedelta(hours=5))
 _DIR = Path(settings.MEDIA_ROOT) / "pmd_live"
 UA = {"User-Agent": "NCOP-weather-client/1.0"}
 FRESH_S = 3 * 3600                     # a report older than this is not "current"
+# ... except SYNOP, which is filed every 3 hours and reaches the network 32 min later (median; 43 min
+# at the 95th percentile, 315 reports, 1 Jan 2027). At 3 hours exactly, every station expired together
+# before the next round could arrive: over half the network was missing 17% of the day, and at the
+# worst moment all of it. Three hours, plus the delay, plus NCOP's own 20-minute refresh, is four;
+# with it the worst moment of the same day keeps 93% of the stations.
+FRESH_BY_TYPE = {"synop": 4 * 3600}
 KEEP_S = 26 * 3600                     # stations silent longer than this are dropped
 
 OGIMET_URL = "https://www.ogimet.com/cgi-bin/getsynop"
-AWC_URL = "https://aviationweather.gov/api/data/metar"
-PK_BBOX = "23.5,60.8,37.2,77.9"
-EVERY = {"synop": 3600, "metar": 600, "monitor": 600}
+EVERY = {"synop": 1200, "metar": 600, "monitor": 600}
 FAIL_BACKOFF_S = 600
 
 
@@ -227,6 +233,11 @@ _lock = threading.Lock()
 
 
 def _fetch_synop():
+    from . import synop_gts
+    return synop_gts.reports()
+
+
+def _fetch_ogimet():
     now = datetime.now(timezone.utc)
     r = requests.get(OGIMET_URL, params={"begin": (now - timedelta(seconds=KEEP_S)).strftime("%Y%m%d%H00"),
                                          "end": now.strftime("%Y%m%d%H59"), "state": "Pak"}, headers=UA, timeout=40)
@@ -238,9 +249,8 @@ def _fetch_synop():
 
 
 def _fetch_metar():
-    r = requests.get(AWC_URL, params={"bbox": PK_BBOX, "format": "json", "hours": 3}, headers=UA, timeout=25)
-    r.raise_for_status()
-    return [m for m in r.json() if (m.get("icaoId") or "").startswith("OP")]
+    from . import airport_reports
+    return airport_reports.metars()[0]
 
 
 def _fetch_monitor():
@@ -282,6 +292,8 @@ def _ensure(kind, wait=False):
 # ---------------------------------------------------------------- station coordinates
 _META_PATH = _DIR / "station_meta.json"
 _META = {"data": None}
+# A station that reports but is missing from PMD Monitor's list. Position: WMO station list, via Meteostat.
+EXTRA_META = {"41532": {"name": "MUZAFFARABAD", "lat": 34.3667, "lon": 73.4833, "type": "synop"}}
 
 
 def _meta():
@@ -310,6 +322,11 @@ def _update_meta(rows):
 
 
 # ---------------------------------------------------------------- merge
+def fresh_limit(station_type):
+    """How old, in seconds, a reading of this kind of station may be and still count as current."""
+    return FRESH_BY_TYPE.get(station_type, FRESH_S)
+
+
 def _feature(lon, lat, props):
     return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [round(lon, 4), round(lat, 4)]}, "properties": props}
 
@@ -323,14 +340,15 @@ def _base(code, name, typ, when_utc, source):
 
 
 def _synop_features(by):
+    from .synop_gts import LABEL
     meta, out, missing = _meta(), [], 0
     for sid, reps in by.items():
-        m = meta.get(sid)
+        m = meta.get(sid) or EXTRA_META.get(sid)
         if not m:
             missing += 1
             continue
         cur = reps[0]
-        p = _base(sid, m["name"].upper(), "synop", cur["time"], "PMD SYNOP via WMO GTS (Ogimet)")
+        p = _base(sid, m["name"].upper(), "synop", cur["time"], LABEL.get(cur.get("via"), LABEL["ogimet"]))
         r24 = next(((d["rain_24h"], d["time"]) for d in reps if d["rain_24h"] is not None), (None, None))
         r6 = next((mm for d in reps[:1] for h, mm in d["rain"] if h == 6), None)
         tmax = next((d["max_temperature"] for d in reps if d["max_temperature"] is not None), None)
@@ -356,7 +374,7 @@ def _metar_features(reps):
     out = []
     for icao, r in by.items():
         when = datetime.fromtimestamp(r["obsTime"], timezone.utc)
-        p = _base(icao, (r.get("name") or icao).split(",")[0].strip().upper(), "metar", when, "METAR (NOAA Aviation Weather Center)")
+        p = _base(icao, (r.get("name") or icao).split(",")[0].strip().upper(), "metar", when, r.get("obs_source") or "METAR (NOAA Aviation Weather Center)")
         t, td = r.get("temp"), r.get("dewp")
         vis = r.get("visib")
         p.update(temperature=t, dew_point=td, humidity=_rh(t, td), pressure=r.get("altim"),
@@ -412,7 +430,7 @@ def stations(wait=False):
         if age > KEEP_S or age < -3600:
             continue
         p["age_min"] = max(0, round(age / 60))
-        p["fresh"] = age <= FRESH_S
+        p["fresh"] = age <= fresh_limit(p["station_type"])
         if p["code"] not in best or p["date_time"] > best[p["code"]]["properties"]["date_time"]:
             best[p["code"]] = f
     out = sorted(best.values(), key=lambda f: f["properties"]["name"])
@@ -422,13 +440,13 @@ def stations(wait=False):
         c = counts.setdefault(p["station_type"], [0, 0])
         c[0] += 1
         c[1] += bool(p["fresh"])
-    doc = {"type": "FeatureCollection", "source": "NCOP live stations: PMD SYNOP via WMO GTS (Ogimet), METAR (NOAA AWC), PMD flood AWS (PMD Monitor)",
+    doc = {"type": "FeatureCollection", "source": "NCOP live stations: PMD SYNOP via WMO GTS (DWD open data, Ogimet), METAR (NOAA AWC), PMD flood AWS (PMD Monitor)",
            "count": len(out), "fresh_count": sum(c[1] for c in counts.values()),
            "by_type": {k: {"stations": v[0], "fresh_3h": v[1]} for k, v in counts.items()},
            "feeds": {k: {"as_of": datetime.fromtimestamp(s["at"], timezone.utc).isoformat(timespec="seconds") if s["at"] else None,
                          "error": s["error"]} for k, s in _S.items()},
            "synop_without_coordinates": missing,
-           "note": "Times are PKT. A station is 'fresh' if it reported in the last 3 hours. Rain comes from SYNOP rain groups "
+           "note": "Times are PKT. A station is 'fresh' if it reported in the last 3 hours (4 for SYNOP, which is filed 3-hourly and arrives late). Rain comes from SYNOP rain groups "
                    "(measured); METARs in Pakistan carry no rain.",
            "features": out}
     _OUT.update(doc=doc, key=key)

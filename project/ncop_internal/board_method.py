@@ -104,7 +104,7 @@ CATALOG = [
              "refresh": "Twice a day",
              "formula": "Daily totals: 10-25 mm Watch · 25-50 Advisory · 50-100 Warning · 100+ Severe. "
                         "Observed PMD station rain over the last 24 h counts for today where the station "
-                        "has reported within 3 hours.",
+                        "has reported within 4 hours (3 for airports and flood stations).",
              "limits": "A daily total hides intensity: 50 mm in an hour floods a city, 50 mm over a day "
                        "often does not. NCOP has no sub-daily rain band yet.",
              "cites": ["WMO (2018) Guide to Instruments and Methods of Observation (WMO-No. 8)",
@@ -1783,6 +1783,19 @@ CATALOG = [
                        "International Airport (site-specific refitting of coefficients and thresholds)",
                        "NCOP rule: the 94% dawn humidity gate, measured against 57 Pakistani "
                        "visibility-reporting stations on 7 December 2026"]},
+            {"what": "What PMD's own airport forecasters say",
+             "data": "PMD aerodrome forecasts (TAF) for the airports that issue one - eight on 1 January 2027 - "
+                     "through NOAA's Aviation Weather Center",
+             "refresh": "Issued every six hours; read every 30 minutes",
+             "formula": "Written as a note on a fog entry in the airport's own district: fog, how low the "
+                        "visibility goes, the hours and the chance PMD gives it. Fog means visibility under "
+                        "1 km that is not smoke, haze or dust. 'No fog' is quoted only when the forecast "
+                        "covers the whole of 03:00 to 09:00 PKT that day.",
+             "limits": "It never sets or changes a level or a confidence. One airport is not its district, "
+                       "the forecast reaches 30 hours at most, and its skill has not been scored here.",
+             "cites": ["WMO-No. 49, Technical Regulations, Volume II: Meteorological Service for "
+                       "International Air Navigation (aerodrome forecasts)",
+                       "NOAA Aviation Weather Center Data API, https://aviationweather.gov/data/api/"]},
         ],
     },
     {

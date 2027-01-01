@@ -2391,7 +2391,7 @@ export const ncop_menu_items = {
           ],
           popup: true,
           information:
-            "Latest readings from PMD's weather stations: PMD SYNOP reports received over the WMO network (via Ogimet, hourly, with measured rain), airport METARs (NOAA Aviation Weather Center) and PMD flood automatic weather stations. Times are PKT; stations silent for more than 26 hours are left out. Source: /api/pmd/stations-live/.",
+            "Latest readings from PMD's weather stations: PMD SYNOP reports received over the WMO network (via DWD open data and Ogimet, with measured rain), airport METARs (NOAA Aviation Weather Center) and PMD flood automatic weather stations. Times are PKT; stations silent for more than 26 hours are left out. Source: /api/pmd/stations-live/.",
           dynamicLegend: {
             title: "PMD Weather Stations",
             entries: [
@@ -2399,6 +2399,77 @@ export const ncop_menu_items = {
               { icon: "🌧️", label: "Currently receiving rainfall (> 0 mm)" },
             ],
             note: "Rain icon overlays the sun marker when the latest reading has non-zero rainfall.",
+          },
+        },
+        pmd_airport_forecast: {
+          label: "PMD Airport Forecasts",
+          theme: null,
+          source: {
+            id: "pmd_airport_forecast-source",
+            type: "geojson",
+            data: `${baseUrl}/api/pmd/airport-forecast/`,
+            maxzoom: 22,
+          },
+          layers: [
+            {
+              id: "pmd_airport_forecast-circle",
+              type: "circle",
+              source: "pmd_airport_forecast-source",
+              paint: {
+                "circle-color": [
+                  "step",
+                  // Not wrapped in to-number: that turns a missing value into 0, which would paint
+                  // an airport with no visibility figure as dense fog.
+                  ["coalesce", ["get", "colour_visibility_km"], 99],
+                  "#7e22ce",
+                  1, "#dc2626",
+                  2, "#f59e0b",
+                  5, "#16a34a",
+                ],
+                "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 9, 8, 15],
+                "circle-opacity": 0.92,
+                "circle-stroke-width": 2,
+                "circle-stroke-color": "#ffffff",
+              },
+            },
+            {
+              id: "pmd_airport_forecast-label",
+              type: "symbol",
+              source: "pmd_airport_forecast-source",
+              layout: {
+                "text-field": [
+                  "concat",
+                  ["get", "name"],
+                  "\n",
+                  ["coalesce", ["get", "lowest_visibility"], ""],
+                ],
+                "text-font": ["Open Sans Semibold", "Arial Unicode MS Bold"],
+                "text-size": ["interpolate", ["linear"], ["zoom"], 4, 10, 9, 13],
+                // Tries each side in turn: fixed below the dot, half the airports lost their
+                // label to the city name under it.
+                "text-variable-anchor": ["top", "bottom", "left", "right"],
+                "text-radial-offset": 1.3,
+                "text-optional": true,
+              },
+              paint: {
+                "text-color": "#0f172a",
+                "text-halo-color": "rgba(255,255,255,0.92)",
+                "text-halo-width": 1.6,
+              },
+            },
+          ],
+          popup: true,
+          information:
+            "What PMD's own aviation forecasters expect at Pakistan's airports over the next 9 to 30 hours (TAF bulletins): fog, lowest visibility and when, thunderstorms, gusts and temperature. They reach NCOP through NOAA's Aviation Weather Center. Each speaks for its airport, not for the whole district. Times are PKT.",
+          dynamicLegend: {
+            title: "Lowest visibility forecast",
+            entries: [
+              { swatch: "#7e22ce", shape: "circle", label: "Under 1 km" },
+              { swatch: "#dc2626", shape: "circle", label: "1 to 2 km" },
+              { swatch: "#f59e0b", shape: "circle", label: "2 to 5 km" },
+              { swatch: "#16a34a", shape: "circle", label: "5 km or more, or not stated" },
+            ],
+            note: "Click an airport for the hours, the cause (fog, mist, smoke, haze) and the chance PMD gives it.",
           },
         },
         heatwave_monitoring: {

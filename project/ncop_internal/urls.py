@@ -20,6 +20,7 @@ from .decision_board import (DecisionBoardHourlyView, DecisionBoardMeteogramView
                              DecisionBoardView)
 from .wnd_hazards import WndHazardEventsView, WndHazardTypesView, WndHazardEventDetailView
 from .pmd_nwfc import NwfcObservationsView
+from .airport_reports import AirportForecastView
 from .pmd_live import CityForecastView, LiveStationsView
 from .pmd_params import (GlofElementsView, GlofParameterView, GlofStationsView,
                          GlofTrendView)
@@ -165,6 +166,7 @@ urlpatterns = [
     # PMD NWFC station observations scraped by NCOP itself (needs PMD to allow this server through Cloudflare)
     path("api/pmd/nwfc/observations/", NwfcObservationsView.as_view(), name="pmd-nwfc-observations"),
     path("api/pmd/stations-live/", LiveStationsView.as_view(), name="pmd-stations-live"),
+    path("api/pmd/airport-forecast/", AirportForecastView.as_view(), name="pmd-airport-forecast"),
     path("api/pmd/city-forecast/", CityForecastView.as_view(), name="pmd-city-forecast"),
     path("api/pmd/nwfc/weekly-outlook/", EcmwfOutlookView.as_view(), name="pmd-nwfc-weekly-outlook-fallback"),
     # PMD glacier-lake / GLOF telemetry, live from PMD's Parameters API.

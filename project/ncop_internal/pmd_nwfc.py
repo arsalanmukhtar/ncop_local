@@ -147,7 +147,6 @@ def parse_observations(html):
 #     a day behind; METARs in Pakistan carry no rainfall). Labelled per feature.
 # ---------------------------------------------------------------------------
 AWC_URL = "https://aviationweather.gov/api/data/metar"
-PK_BBOX = "23.5,60.8,37.2,77.9"                    # lat_min,lon_min,lat_max,lon_max
 _WX = [("TS", "Thunderstorm"), ("SN", "Snow"), ("RA", "Rain"), ("DZ", "Drizzle"), ("SH", "Showers"), ("FG", "Fog"),
        ("BR", "Mist"), ("DS", "Dust storm"), ("SS", "Sand storm"), ("DU", "Dust"), ("SA", "Sand"), ("HZ", "Haze"), ("FU", "Smoke")]
 _COVER = {"CLR": "Clear", "SKC": "Clear", "CAVOK": "Clear", "NSC": "Clear", "FEW": "Partly cloudy", "SCT": "Partly cloudy",
@@ -218,14 +217,13 @@ def open_fallback():
     hdr = {"User-Agent": "NCOP-weather-client/1.0"}
     # 1) which Pakistani stations reported in the last 3 h; 2) their last 24 h (the API caps
     # one answer at 400 reports, so asking per station keeps the 24 h history complete)
-    r = requests.get(AWC_URL, params={"bbox": PK_BBOX, "format": "json", "hours": 3}, headers=hdr, timeout=TIMEOUT)
-    r.raise_for_status()
-    ids = sorted({x["icaoId"] for x in r.json() if (x.get("icaoId") or "").startswith("OP")})   # Pakistan stations
-    if not ids:
-        raise ValueError("no Pakistani METAR stations reported")
-    r = requests.get(AWC_URL, params={"ids": ",".join(ids), "format": "json", "hours": 24}, headers=hdr, timeout=TIMEOUT)
-    r.raise_for_status()
-    reports = r.json()
+    from . import airport_reports as ar
+    reports, via = ar.metars()
+    if via == ar.SRC_AWC:
+        ids = sorted({x["icaoId"] for x in reports})
+        r = requests.get(AWC_URL, params={"ids": ",".join(ids), "format": "json", "hours": 24}, headers=hdr, timeout=TIMEOUT)
+        r.raise_for_status()
+        reports = r.json()
     by = {}
     for rep in reports:
         by.setdefault(rep["icaoId"], []).append(rep)
@@ -237,7 +235,8 @@ def open_fallback():
         cur = reps[0]
         if cur.get("lat") is None:
             continue
-        temps = [x["temp"] for x in reps if isinstance(x.get("temp"), (int, float))]
+        # The backup route carries only the newest report: its one temperature is not a day's range.
+        temps = [x["temp"] for x in reps if isinstance(x.get("temp"), (int, float))] if via == ar.SRC_AWC else []
         t, td = cur.get("temp"), cur.get("dewp")
         name = (cur.get("name") or icao).split(",")[0].strip()
         rmm = rain.get(icao)
@@ -260,11 +259,11 @@ def open_fallback():
                 "obs_time": (datetime.fromtimestamp(cur["obsTime"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
                              if isinstance(cur.get("obsTime"), (int, float)) else cur.get("reportTime") or ""),
                 "raw_metar": cur.get("rawOb"),
-                "obs_source": "METAR (NOAA Aviation Weather Center)",
+                "obs_source": via,
             },
         })
     return {"type": "FeatureCollection", "count": len(feats), "features": feats,
-            "source": "Fallback while PMD NWFC is unreachable: station METARs (NOAA Aviation Weather Center); "
+            "source": f"Fallback while PMD NWFC is unreachable: station {via}; "
                       "24 h rain from NASA GPM IMERG V07",
             "fallback": True}
 
@@ -298,11 +297,11 @@ def _add_synop(data):
             "max_temperature": p.get("max_temperature"), "min_temperature": p.get("min_temperature"),
             "rain_3h": None, "rain_24h": p.get("rain_24h"),
             "rain_24h_source": f"PMD rain gauge (SYNOP), 24 h to {p['rain_24h_ending']}" if p.get("rain_24h_ending") else None,
-            "obs_time": p.get("obs_time_utc") or "", "obs_source": "PMD SYNOP via WMO GTS (Ogimet)"}})
+            "obs_time": p.get("obs_time_utc") or "", "obs_source": p.get("source")}})
         n += 1
     if n:
         data["count"] = len(data["features"])
-        data["source"] = ("Fallback while PMD NWFC is unreachable: PMD SYNOP stations via WMO GTS (Ogimet, measured rain); "
+        data["source"] = ("Fallback while PMD NWFC is unreachable: PMD SYNOP stations via WMO GTS (measured rain); "
                           "airport METARs (NOAA Aviation Weather Center) with 24 h rain from NASA GPM IMERG V07")
 
 

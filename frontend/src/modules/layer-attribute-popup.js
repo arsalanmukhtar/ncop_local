@@ -40,7 +40,7 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-const HIDDEN_KEYS = new Set();
+const HIDDEN_KEYS = new Set(["colour_visibility_km"]);
 
 // ========== PERFORMANCE OPTIMIZATION CONSTANTS ==========
 let LAST_QUERY_TIME = 0;

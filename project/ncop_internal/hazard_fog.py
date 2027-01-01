@@ -313,6 +313,9 @@ def observed(wait=False):
     by, seen, skipped = {}, 0, 0
     for f in feats:
         p = f.get("properties") or {}
+        # The feed keeps a silent station for 26 hours. Last night's fog is not fog now.
+        if p.get("fresh") is False:
+            continue
         vis, rh = p.get("visibility"), p.get("humidity")
         if vis is None:
             continue
