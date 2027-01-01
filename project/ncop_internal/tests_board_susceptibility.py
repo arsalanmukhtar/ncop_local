@@ -122,6 +122,86 @@ class ItAddsNoModelOfItsOwn(SimpleTestCase):
                                   dr.VERSION, dr.AV_CRITICAL_MM, dr.AV_POOR_MM))
 
 
+class TheRightDay(SimpleTestCase):
+    """1 January 2027: Gilgit's snow Warning was for Sunday; the card read Friday and said 0 km."""
+
+    JS = open(_JS_BOARD, encoding="utf-8").read()
+
+    def quiet_then_snow(self):
+        d = doc(frames=3)
+        d["_road_levels"] = [levels([0] * N, [0] * N), levels(), levels([4] * N)]
+        return d
+
+    def test_every_day_is_reported_beside_the_one_shown(self):
+        with Fake(self, self.quiet_then_snow()), mock.patch.object(bs, "_local_points", lambda: None):
+            _, out = bs.build("Swat", 0)
+        self.assertEqual(out["stats"]["km_affected"], 0.0)
+        self.assertEqual([(r["day"], r["date"], r["national"], r["osm"]) for r in out["by_day"]],
+                         [(0, "2026-12-11", 0.0, None), (1, "2026-12-12", 2.0, None), (2, "2026-12-13", 4.0, None)])
+
+    def test_each_days_figure_is_that_days_own_answer(self):
+        d = self.quiet_then_snow()
+        Q = dict(points(), cls=np.zeros(N, np.int8), meta={})
+        d["_osm_road_levels"] = d["_road_levels"][::-1]
+        for hazard in ("snow", "avalanche"):
+            with Fake(self, d), mock.patch.object(bs, "_local_points", lambda: Q):
+                outs = [bs.build("Swat", k, hazard)[1] for k in range(3)]
+            for k, o in enumerate(outs):
+                self.assertEqual(o["by_day"], outs[0]["by_day"])
+                self.assertEqual(o["by_day"][k]["national"], o["stats"]["km_affected"], (hazard, k))
+                self.assertEqual(o["by_day"][k]["osm"], o["local"]["stats"]["km_affected"], (hazard, k))
+
+    def test_the_mildest_class_counts_as_affected(self):
+        d = doc(frames=1)
+        d["_road_levels"] = [levels([1] * N, [0] * N)]
+        with Fake(self, d), mock.patch.object(bs, "_local_points", lambda: None):
+            _, out = bs.build("Swat", 0)
+        self.assertEqual((out["by_day"][0]["national"], out["stats"]["km_affected"]), (4.0, 4.0))
+
+    def test_fog_by_day_counts_fog_only_and_stops_where_its_run_does(self):
+        """Forecast cells: 0 clear, 1 moderate, 2 high, and -1 where the index gives no figure."""
+        runs = {0: [0, 1, 2, -1], 1: [0, 0, 0, 0]}
+
+        def fog(k):
+            return ("ok", {"level_px": runs[k], "date": f"d{k}"}) if k in runs else ("beyond", {})
+        # Swat's eight 0.5 km points: two in each cell, except that one is off the grid entirely.
+        pix = np.array([0, 0, 1, 1, 2, 2, 3, -1])
+        with mock.patch.object(bs, "_fog", fog), mock.patch.object(dr, "pixel_of", lambda lon, lat: pix):
+            out = bs._fog_by_day(7, points(), None)
+        self.assertEqual([(r["day"], r["date"], r["national"], r["osm"]) for r in out],
+                         [(0, "d0", 2.0, None), (1, "d1", 0.0, None)])
+
+    def test_a_day_past_the_report_is_not_answered_with_its_last_day(self):
+        with Fake(self, doc(frames=3)):
+            self.assertEqual(bs.build("Swat", 2)[0], "ok")
+            st, out = bs.build("Swat", 3)
+        self.assertEqual(st, "beyond")
+        self.assertIn("2026-12-13", out["error"])
+
+    def test_it_reaches_as_far_as_the_board_does(self):
+        self.assertEqual(bs.DAYS, db.HORIZON_DAYS)
+
+    def test_a_quiet_day_does_not_mean_there_is_no_road(self):
+        d = self.quiet_then_snow()
+        d["_osm_road_levels"] = d["_road_levels"]
+        with Fake(self, d), mock.patch.object(bs, "_local_points", lambda: dict(points(), cls=np.zeros(N, np.int8), meta={})):
+            _, out = bs.build("Swat", 0)
+        self.assertEqual((out["local"]["roads"]["features"], out["local"]["stats"]["km_network"]), ([], 4.0))
+        body = self.JS.split("  #susLocal(d, doc) {")[1].split("runs through")[0]
+        self.assertIn("!(sv.km_network > 0)", body)
+        self.assertNotIn("features", body.replace("never the features", ""))
+
+    def test_worst_in_window_reads_the_day_the_ranking_quotes(self):
+        pick = self.JS.split("  #susDay(h, name = this.#ui.sel) {")[1].split("\n  }")[0]
+        self.assertIn("e.lvl > best.lvl || (e.lvl === best.lvl && k < best.k)", pick)
+        self.assertIn("k > this.#ui.win", pick)
+        self.assertNotIn("so this is <b>today</b>", self.JS)
+
+    def test_stepping_the_day_brings_the_road_block_along(self):
+        step = self.JS.split("  #setMapDay(v, light = false) {")[1].split("\n  }")[0]
+        self.assertIn("this.#paintPlayer(); this.#refreshSus();", step)
+
+
 class OnlyThisDistrictsRoads(SimpleTestCase):
     def test_a_district_gets_only_its_own_points(self):
         with Fake(self):
@@ -369,11 +449,11 @@ class TheDayIsTheForecastDay(SimpleTestCase):
         self.assertEqual(out["date"], "2026-12-13")
         self.assertEqual(out["frame"], "20261213")
 
-    def test_a_day_past_the_forecast_is_clamped_not_an_error(self):
+    def test_a_day_past_the_forecast_is_not_an_error(self):
         with Fake(self):
             st, out = bs.build("Swat", 99)
-        self.assertEqual(st, "ok")
-        self.assertEqual(out["day"], 2)
+        self.assertEqual(st, "beyond")
+        self.assertNotIn("roads", out)
 
     def test_a_negative_day_is_clamped_to_today(self):
         with Fake(self):

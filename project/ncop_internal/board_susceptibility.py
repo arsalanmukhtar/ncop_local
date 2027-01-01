@@ -71,7 +71,7 @@ log = logging.getLogger(__name__)
 
 VERSION = 2
 KEY = "ecmwf_snowfall"               # snow and snow slides: the report the board already fetches
-DAYS = 10
+DAYS = 15                            # the board's own horizon (decision_board.HORIZON_DAYS)
 MAX_CACHE = 48                       # districts x days x hazards kept at once; a slice costs ~20 ms
 HIGH_M = 2000                        # NHA closes passes and high sections first; the report's gate
 GAP_KM = 2 * dr.ROAD_STEP_KM + 0.5   # never draw a line across road that was not sampled
@@ -663,7 +663,12 @@ def build(name, day, hazard="snow"):
     levels = doc.get("_road_levels") or []
     if not frames or not levels:
         return "unavailable", {"error": "the report carries no road levels"}
-    day = min(day, len(frames) - 1, len(levels) - 1)
+    last = min(len(frames), len(levels)) - 1
+    if day > last:
+        # Never the last day's roads under another day's name: until 1 January 2027 day 12 was
+        # answered with day 9 and nothing said so.
+        return "beyond", {"error": f"this road forecast runs to {frames[last].get('date')}; the day "
+                                   "asked for is past it"}
 
     run_id = f"{doc.get('source') or ''}|{frames[day].get('key')}|{hazard}|{VERSION}"
     ck = (run_id, idx, day, hazard)
@@ -700,6 +705,7 @@ def build(name, day, hazard="snow"):
         out.update(_local_from_report(doc, day, idx, name, lane, labels, colors, labels))
     except Exception:                        # noqa: BLE001 - the national answer still stands
         log.warning("local roads for %s (%s) unavailable", name, hazard, exc_info=True)
+    out["by_day"] = _by_day(doc, idx, lane, P)
 
     # The zone, and what is inside it. One district's cells only, so this stays in milliseconds.
     # Wrapped: the terrain grid is sampled from Earth Engine the first time it is wanted and is
@@ -808,6 +814,10 @@ def _build_fog(name, idx, day):
                 out["local"]["no_figure_km"] = no_fig_loc
     except Exception:                        # noqa: BLE001
         log.warning("local roads for %s (fog) unavailable", name, exc_info=True)
+    try:
+        out["by_day"] = _fog_by_day(idx, P, _local_points())
+    except Exception:                        # noqa: BLE001 - the day's own answer still stands
+        log.warning("fog roads by day for %s unavailable", name, exc_info=True)
     grid, dist = _fog_zone_grid(lp)
     if grid is not None:
         out["zone"] = _fog_png(grid, dist, idx)
@@ -1177,6 +1187,49 @@ def _local_from_report(doc, day, idx, name, lane, labels, colors, amount_labels)
                   ground=lane.get("ground"))
 
 
+def _km_hit(net, sel, lv):
+    """Kilometres of the points `sel` rated 1 or worse; None when the district has none to rate."""
+    return round(float(net["km"][sel][np.asarray(lv)[sel] >= 1].sum()), 1) if len(sel) else None
+
+
+def _by_day(doc, idx, lane, P):
+    """[{day, date, national, osm}]: affected km on each network for every day of the report.
+
+    A road class belongs to one day, so a card showing one day reads "0 km" on a quiet one even
+    when the whole network is cut two days later. This is the same level arrays summed per day, so
+    it cannot disagree with the day's own figures. The networks overlap and are never added.
+    """
+    col = 1 if lane["lines"] == "adv" else 0
+    nat, loc = doc.get("_road_levels") or [], doc.get("_osm_road_levels") or []
+    Q = _local_points() if loc else None
+    if Q is not None and len(loc[0][0]) != len(Q["km"]):
+        Q = None                             # another vintage of the network; see _local_from_report
+    nsel = np.nonzero(P["district"] == idx)[0]
+    qsel = np.nonzero(Q["district"] == idx)[0] if Q is not None else nsel[:0]
+    return [{"day": k, "date": f.get("date"), "national": _km_hit(P, nsel, nat[k][col]),
+             "osm": _km_hit(Q, qsel, loc[k][col]) if Q is not None and k < len(loc) else None}
+            for k, f in enumerate((doc.get("frames") or [])[:min(DAYS, len(nat))])]
+
+
+def _fog_by_day(idx, P, Q):
+    """The same, for the fog lane, over the days its own run reaches."""
+    nets = []
+    for net in (P, Q):
+        sel = np.nonzero(net["district"] == idx)[0] if net is not None else np.zeros(0, np.int64)
+        nets.append((net, sel, dr.pixel_of(net["lon"][sel].astype(np.float64),
+                                           net["lat"][sel].astype(np.float64)) if len(sel) else None))
+    out = []
+    for k in range(DAYS):
+        state, f = _fog(k)
+        if state != "ok":
+            break
+        lut = np.append(np.asarray(f["level_px"], np.int8), np.int8(0))     # -1 = off the grid
+        km = [round(float(n["km"][s][lut[np.where(p >= 0, p, -1)] >= 1].sum()), 1) if len(s) else None
+              for n, s, p in nets]
+        out.append({"day": k, "date": f["date"], "national": km[0], "osm": km[1]})
+    return out
+
+
 def _band(doc, day, idx):
     """The report's own AREA counts for the district - what is inside the forecast band.
 
@@ -1247,9 +1300,9 @@ def _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day, ground=None):
 NETWORK = ("GCOP national road table (NHA): national highways and motorways, 11,363 km, sampled "
            "every 500 m into 66,737 points. The kilometres beside them come from OpenStreetMap's "
            "whole vehicle network for Pakistan - 613,023 km, fifty-four times as much road - held "
-           "per pixel with the rest of NCOP's exposure. Local and district roads are only in the "
-           "second of those, so the named stretches are the national network and the totals are "
-           "everything.")
+           "per pixel with the rest of NCOP's exposure. Between the two, OpenStreetMap's trunk, "
+           "primary, secondary and tertiary roads are sampled every 500 m too and rated by the same "
+           "rules. They include the national highways, so the two networks are never added.")
 EXPOSURE_TXT = ("What is spatially inside the result. Road kilometres along the national network "
                 "are measured on its 500 m sampling. Everything else - all roads, unpaved roads, "
                 "bridges, people, settlements, schools, health centres, built-up land - is counted "

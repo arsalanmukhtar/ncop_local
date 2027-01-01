@@ -1736,6 +1736,17 @@
 .decision-board .db-susrow > span { color: var(--text-secondary); }
 .decision-board .db-susrow > b { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .decision-board .db-susrow small { color: var(--text-muted); font-weight: 400; }
+.decision-board .db-susdays { margin: 6px 0; }
+.decision-board .db-susdays > small { color: var(--text-muted); font-size: 12.5px; }
+.decision-board .db-susdays > div { display: flex; align-items: flex-end; gap: 2px; margin-top: 3px; }
+.decision-board .db-susdays span { flex: 1 1 0; min-width: 0; text-align: center; font-size: 11px; color: var(--text-muted); }
+.decision-board .db-susdays b { display: block; font-weight: 500; font-variant-numeric: tabular-nums; }
+.decision-board .db-susdays i { display: block; margin: 1px 2px 0; border-bottom: 1px solid var(--border-light); background: var(--text-muted); border-radius: 2px 2px 0 0; }
+.decision-board .db-susdays em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; }
+.decision-board .db-susdays .on, .decision-board .db-susdays .on b { color: var(--text-primary); font-weight: 700; }
+.decision-board .db-susdays .on i { background: var(--text-primary); }
+.decision-board .db-susdays .far i { background: transparent; border: 1px solid var(--text-muted); }
+.db-suslegmap span { white-space: nowrap; }
 .decision-board .db-suslegend { margin: 6px 0 4px; display: grid; gap: 2px; }
 .decision-board .db-suslegend div { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .decision-board .db-suslegend i { width: 14px; height: 4px; border-radius: 2px; flex: none; }
