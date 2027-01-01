@@ -140,10 +140,8 @@
 }
 
 .ncop-nested-items-container.visible {
-    max-height: 600px;
-    /* Matches main .ncop-items-container */
-    overflow-y: auto;
-    scroll-behavior: smooth;
+    /* Matches main .ncop-items-container: only .sidebar-content scrolls. */
+    max-height: 4000px;
     padding: 4px;
 }
 

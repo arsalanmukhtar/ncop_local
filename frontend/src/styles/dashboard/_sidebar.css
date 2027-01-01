@@ -290,10 +290,10 @@
 }
 
 .ncop-items-container.visible {
-    max-height: 400px;
-    overflow-y: auto;
-    scroll-behavior: smooth;
-    scroll-padding-bottom: 10px;
+    /* Large cap, same as .accordion-content.expanded: .sidebar-content is the
+       only scroller. A 400px scroller here trapped the mouse wheel, so the
+       rows below a tall filter card could not be reached. */
+    max-height: 4000px;
 }
 
 .ncop-grid {

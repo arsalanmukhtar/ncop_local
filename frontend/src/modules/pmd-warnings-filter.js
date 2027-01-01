@@ -110,13 +110,6 @@ function injectStyles() {
       display: grid;
       grid-template-columns: 1fr;
       gap: 1px;
-      max-height: 240px;
-      overflow-y: auto;
-      overflow-x: hidden;
-    }
-    .ncop-pmd-warnings-filter__table::-webkit-scrollbar { width: 4px; }
-    .ncop-pmd-warnings-filter__table::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.25); border-radius: 4px;
     }
     .ncop-pmd-warnings-filter__row {
       display: grid;
