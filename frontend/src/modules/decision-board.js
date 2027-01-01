@@ -3672,8 +3672,11 @@ export class DecisionBoardControl {
         const split = [["km_motorway", "motorway"], ["km_highway", "national highway"]]
           .filter(([f]) => (sv[f] || 0) > 0).map(([f, l]) => `<b>${esc(num(sv[f]))} km</b> ${l}`).join(" · ");
         out.push(`<div class="db-susrow"><span>National network here</span><b>${esc(num(sv.km_network))} km</b></div>
-          <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+          ${this.#networkAgeNote(doc)}
+          <div class="db-susrow"><span>Susceptible this day</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+          ${this.#groundRow(sv)}
           ${this.#noFigureRow(doc, sv)}
+          ${this.#zeroSusNote(doc, sv)}
           ${split ? `<div class="db-susrow"><span>Of which</span><b>${split}</b></div>` : ""}
           ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
           ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
@@ -3734,8 +3737,10 @@ export class DecisionBoardControl {
     return `<div class="db-susav"><b>Beyond the national network — provincial and district roads</b>
       <small>OpenStreetMap ${esc((L.classes || []).join(" / ") || "through-traffic roads")}, sampled every ${esc(num(L.step_km || 0.5))} km, same rules as above</small>
       <div class="db-susrow"><span>Local network here</span><b>${esc(num(sv.km_network))} km</b></div>
-      <div class="db-susrow"><span>Potentially susceptible</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      <div class="db-susrow"><span>Susceptible this day</span><b>${esc(num(sv.km_affected))} km</b>${sv.segments ? ` <small>on ${sv.segments} road${sv.segments > 1 ? "s" : ""}</small>` : ""}</div>
+      ${this.#groundRow(sv)}
       ${this.#noFigureRow(doc, sv, L)}
+      ${this.#zeroSusNote(doc, sv)}
       ${kinds ? `<div class="db-susrow"><span>Of which</span><b>${kinds}</b></div>` : ""}
       ${sv.km_high > 0 ? `<div class="db-susrow"><span>Above 2,000 m, slow or worse</span><b>${esc(num(sv.km_high))} km</b></div>` : ""}
       ${sv.km_av_warning > 0 || sv.km_av_watch > 0 ? `<div class="db-susrow"><span>Screening advisory on the road</span><b>${esc(num(sv.km_av_warning))} km / ${esc(num(sv.km_av_watch))} km</b> <small>high / possible</small></div>` : ""}
@@ -3745,7 +3750,63 @@ export class DecisionBoardControl {
   }
 
   /**
-   * Why a zero is a zero. Fog is the one lane that can decline to answer: the stability term is
+   * The road on its STANDING ground, beside what this day does to it.
+   *
+   * These are two different questions and the card used to answer only one. The shaded overlay
+   * on the map is the ground - release ground for the snow-slide lane, ground that slides for
+   * the landslide lane - and it is there in a dry week, because the ground does not move with
+   * the weather. "Susceptible this day" is the forecast on top of it. With only the second of
+   * them printed, every district below the day's threshold read "0 km" beside a map covered in
+   * susceptible ground, which is the one reading an operator must not take away from this card.
+   *
+   * km_ground is null, not 0, for a lane that does not rate ground at all (snow on the road,
+   * water, ice, fog) - so this row appears only where there is a real ground figure to give.
+   */
+  /**
+   * Said only when the road GEOMETRY itself is a month old.
+   *
+   * road_points() serves a file past its thirty-day clock rather than withholding it, because a
+   * board with no roads at all answers nothing - but a stale file presented in silence is the
+   * same outage in a quieter form. The forecast on top of it is current either way; it is where
+   * the roads ARE that has not been refreshed.
+   */
+  #networkAgeNote(doc) {
+    const a = doc?.network_age;
+    if (!a?.stale) return "";
+    return `<p class="db-note">The road <b>geometry</b> here was last rebuilt
+      <b>${esc(num(a.age_days))} days</b> ago, past its ${esc(num(a.max_age_days))}-day refresh, and a
+      rebuild is owed &mdash; the NHA source has been unreachable. Highways do not move in a month, so
+      the stretches and kilometres still stand; the <b>forecast</b> on top of them is this run.</p>`;
+  }
+
+  #groundRow(sv) {
+    const km = sv?.km_ground;
+    if (km == null || !(km > 0)) return "";
+    return `<div class="db-susrow"><span>On ${esc(sv.ground_label || "susceptible ground")}</span>
+      <b>${esc(num(km))} km</b> <small>whatever the weather</small></div>`;
+  }
+
+  /**
+   * Why nothing is susceptible today when the map is shaded anyway.
+   *
+   * Only printed when the two figures genuinely disagree in the way that confuses: no kilometre
+   * rated by this day, but kilometres standing on the ground the overlay draws. Saying it here
+   * is cheaper than leaving an operator to conclude the layer is broken.
+   */
+  #zeroSusNote(doc, sv) {
+    if (!sv || Number(sv.km_affected || 0) > 0) return "";
+    const km = sv.km_ground;
+    if (km == null || !(km > 0)) return "";
+    const trigger = doc?.hazard === "avalanche" ? "new snow" : "rain";
+    return `<p class="db-note">No kilometre of this network is rated susceptible <b>by this day</b>,
+      yet <b>${esc(num(km))} km</b> of it runs on ${esc(sv.ground_label || "susceptible ground")} &mdash;
+      which is what the shaded ground on the map is showing. The two are different statements and
+      both are true: the shading is the <b>standing ground</b>, and the zero is this day&rsquo;s
+      ${esc(trigger)} staying below the threshold that would act on it. Step the day forward to see
+      whether it does.</p>`;
+  }
+
+  /**   * Why a zero is a zero. Fog is the one lane that can decline to answer: the stability term is
    * read at 850 hPa, so where the ground rises above that level there is NO FIGURE, which is a
    * different statement from "no fog". The district's assessable share is printed higher up, but
    * that is an AREA share and a reader naturally applies it to the road figure underneath - and
@@ -3773,8 +3834,8 @@ export class DecisionBoardControl {
    *  a figure on this card is only usable next to what it will not say. */
   #susFoot(doc) {
     return `<details class="db-susm"><summary>How this is worked out, and what it will not say</summary>
-      ${["static", "forecast", "dynamic", "exposure", "network"].map((f) => doc.method?.[f]
-        ? `<p><b>${f === "static" ? "The ground (static)" : (f === "dynamic" || f === "forecast") ? "This day (dynamic)" : f === "exposure" ? "Exposure" : "The network"}:</b> ${esc(doc.method[f])}</p>` : "").join("")}
+      ${["static", "forecast", "dynamic", "two_figures", "exposure", "network"].map((f) => doc.method?.[f]
+        ? `<p><b>${f === "static" ? "The ground (static)" : (f === "dynamic" || f === "forecast") ? "This day (dynamic)" : f === "two_figures" ? "Ground versus day" : f === "exposure" ? "Exposure" : "The network"}:</b> ${esc(doc.method[f])}</p>` : "").join("")}
       <p><b>Limits:</b> ${esc(doc.limits || "")}</p>
       <ul class="db-suscite">${(doc.sources || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></details>
       ${doc.run ? `<p class="db-note">${esc(doc.source_report ? "ECMWF IFS run" : "Run")} ${esc(doc.run)}${doc.date ? ` · forecast for ${esc(doc.date)}` : ""}</p>` : ""}`;

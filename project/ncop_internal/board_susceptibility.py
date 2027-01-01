@@ -82,14 +82,29 @@ ZONE_ALPHA = (0, 150, 190, 215)      # per class, 0 = drawn as nothing
 #   class  the road-condition class 0-4 from the forecast amount at the road point
 #   adv    the 0-2 screening advisory (snow slides, landslides)
 #   fog    the per-pixel fog level 0-2 at the road point
+# `ground` names the STANDING susceptibility of the road itself - the ground class each road
+# point carries whatever the weather is doing - and is None for a lane that genuinely has none.
+# It exists because the card had a gap an operator could not see past: a lane draws its ground
+# zone on the map while the table reports only the forecast-driven kilometres, so a day below the
+# rain or snow threshold read "Potentially susceptible: 0 km" beside a map covered in susceptible
+# ground. Worse, the kilometres were taken from av_class for EVERY lane, so the landslide lane
+# reported snow-slide release ground. Measured 1 January 2027 on the national network: 175.2 km
+# against the 3,308.4 km actually on sliding ground - nineteen times understated, with 45
+# districts reading zero while carrying sliding ground under the road (Khuzdar 326.0 km,
+# Killa Saifullah 207.9 km, Mastung 151.0 km).
+#
+# Only the two lanes that DRAW a ground zone claim one. Snow and water on a road are properties
+# of the weather over the road, not of particular ground, and assigning them a slide class would
+# invent a meaning the model never gave them - their standing figure is height (km_high), which
+# the card already shows.
 LANES = {
-    "snow": {"key": "ecmwf_snowfall", "lines": "class", "zone": None,
+    "snow": {"key": "ecmwf_snowfall", "lines": "class", "zone": None, "ground": None,
              "title": "Snow on roads", "what": "what this day's snow implies for the road"},
-    "avalanche": {"key": "ecmwf_snowfall", "lines": "adv", "zone": "avalanche",
+    "avalanche": {"key": "ecmwf_snowfall", "lines": "adv", "zone": "avalanche", "ground": "av",
                   "title": "Snow-slide screening", "what": "release ground carrying a critical new-snow load"},
-    "landslide": {"key": "ecmwf_total_precip", "lines": "both", "zone": "landslide",
+    "landslide": {"key": "ecmwf_total_precip", "lines": "both", "zone": "landslide", "ground": "ls",
                   "title": "Landslides on roads", "what": "rain over 1-3 days on ground that slides"},
-    "fog": {"key": None, "lines": "fog", "zone": "fog",
+    "fog": {"key": None, "lines": "fog", "zone": "fog", "ground": None,
             "title": "Low visibility on roads", "what": "saturated, stable air at dawn"},
     # Water and ice. Both were ALREADY modelled and already quoted as knock-on effects
     # (situation.py's water_road and ice_road) - they simply had no map layer and no card, so an
@@ -99,15 +114,15 @@ LANES = {
     # board's own precipitation-form lane already has. They take the CLASS lines only, like snow -
     # water on a road and ice on a road are properties of the weather over the road, not of
     # particular ground, so there is no zone to draw and claiming one would invent a boundary.
-    "rain": {"key": "ecmwf_total_precip", "lines": "class", "zone": None,
+    "rain": {"key": "ecmwf_total_precip", "lines": "class", "zone": None, "ground": None,
              "title": "Water over roads", "what": "what this day's rain implies for the road"},
-    "cold": {"key": "ecmwf_precip_type", "lines": "class", "zone": None,
+    "cold": {"key": "ecmwf_precip_type", "lines": "class", "zone": None, "ground": None,
              "title": "Ice on roads", "what": "the form the precipitation reaches the road as"},
     # Rivers are the one lane with NO forecast field of its own here. A flood swath is a property
     # of the river and the valley, not of a day, so this lane answers the susceptibility question
     # - which rivers can reach this district, how wide, and what is inside - and leaves WHICH
     # swath applies today to the board's flood lane (flood_ews, FFD first).
-    "flood": {"key": None, "lines": None, "zone": "river",
+    "flood": {"key": None, "lines": None, "zone": "river", "ground": None,
               "title": "River flood swaths", "what": "the river corridors that can reach here"},
 }
 HAZARDS = tuple(LANES)
@@ -678,7 +693,8 @@ def build(name, day, hazard="snow"):
     sel = np.nonzero(P["district"] == idx)[0]
     if len(sel):
         out.update(_lines(P, sel, line_lv, adv_all, line_labels, line_colors, name, idx, doc, day,
-                          amount=(lv_all, labels) if lane["lines"] == "adv" else None))
+                          amount=(lv_all, labels) if lane["lines"] == "adv" else None,
+                          ground=lane.get("ground")))
     # ... and the local network beside it, rated by the same rules, named separately.
     try:
         out.update(_local_from_report(doc, day, idx, name, lane, labels, colors, labels))
@@ -943,6 +959,22 @@ def _river_history(fhi, idx, hist=None):
     }
 
 
+def _road_age():
+    """{stale, age_days} for the national network, or None when it cannot be asked.
+
+    Never raises: a card that cannot say how old the roads are is still a usable card, and this
+    runs inside every susceptibility build.
+    """
+    try:
+        info = dr.road_info()
+    except Exception:                        # noqa: BLE001
+        return None
+    if not info.get("stale"):
+        return None                          # nothing to say while it is current
+    return {"stale": True, "age_days": info.get("age_days"),
+            "max_age_days": info.get("max_age_days")}
+
+
 def _shell(name, idx, hazard, doc, frames, day, labels, colors):
     f = frames[day]
     lane = LANES[hazard]
@@ -966,10 +998,15 @@ def _shell(name, idx, hazard, doc, frames, day, labels, colors):
                       "turn on Snow slides for the ground that snow then sits on."),
         "method": _method(hazard), "sources": list(dr.ROAD_SOURCES) + CITES, "limits": _limits(hazard),
         "exposure_order": [[k, l] for k, l in EXPOSURE_ORDER],
+        # road_points() now serves a file past the 30-day clock rather than withholding it, so
+        # the card has to SAY when the geometry it is naming is a month old. Silence here would
+        # present stale road positions as current, which is the failure the fallback replaced,
+        # only quieter.
+        "network_age": _road_age(),
     }
 
 
-def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=None):
+def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=None, ground=None):
     """The national network for this district as merged LineStrings, plus its kilometres."""
     road, km, elev, slope = P["road"], P["km"], P["elev"], P["slope"]
     avc, lon, lat = P["av_class"], P["lon"].astype(np.float64), P["lat"].astype(np.float64)
@@ -1014,7 +1051,7 @@ def _lines(P, sel, lv_all, adv_all, labels, colors, name, idx, doc, day, amount=
                         and names[place[i]] not in seen:
                     seen.append(names[place[i]])
     return {"roads": {"type": "FeatureCollection", "features": feats},
-            "stats": _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day),
+            "stats": _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day, ground),
             "places": seen[:12]}
 
 
@@ -1065,7 +1102,7 @@ def _local_points():
         return None
 
 
-def _local(Q, lv_full, adv_full, labels, colors, name, idx, day, amount=None):
+def _local(Q, lv_full, adv_full, labels, colors, name, idx, day, amount=None, ground=None):
     """One district's local network as lines, with its own kilometres, kept apart from the national.
 
     Returns {} when there is nothing to say, so a caller can `out.update(...)` unconditionally.
@@ -1078,7 +1115,8 @@ def _local(Q, lv_full, adv_full, labels, colors, name, idx, day, amount=None):
         return {"local": {"km_network": 0.0, "roads": {"type": "FeatureCollection", "features": []},
                           "stats": None, "places": [], "by_kind": [],
                           "step_km": meta.get("step_km"), "total_km": meta.get("total_km")}}
-    block = _lines(Q, sel, lv_full, adv_full, labels, colors, name, idx, None, day, amount=amount)
+    block = _lines(Q, sel, lv_full, adv_full, labels, colors, name, idx, None, day,
+                   amount=amount, ground=ground)
     feats = []
     for f in block["roads"]["features"]:
         # Said ON the feature, so a popup can never present a community name as an official one.
@@ -1135,7 +1173,8 @@ def _local_from_report(doc, day, idx, name, lane, labels, colors, amount_labels)
     line_labels = list(dr.ADVISORY) if lane["lines"] == "adv" else labels
     line_colors = list(AV_COLORS) if lane["lines"] == "adv" else colors
     return _local(Q, line_lv, oadv, line_labels, line_colors, name, idx, day,
-                  amount=(olv, amount_labels) if lane["lines"] == "adv" else None)
+                  amount=(olv, amount_labels) if lane["lines"] == "adv" else None,
+                  ground=lane.get("ground"))
 
 
 def _band(doc, day, idx):
@@ -1162,9 +1201,20 @@ def _band(doc, day, idx):
     return {"counts": vals, "keys": [[key, label] for key, label in EXPOSURE_ORDER]}
 
 
-def _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day):
-    """National-network kilometres for this district and day, plus the report's own area counts."""
+GROUND_FIELD = {"av": "av_class", "ls": "ls_class"}
+GROUND_LABEL = {"av": "snow-slide release ground", "ls": "ground that slides"}
+
+
+def _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day, ground=None):
+    """National-network kilometres for this district and day, plus the report's own area counts.
+
+    `ground` is the lane's own standing ground class ("av", "ls" or None). It must be the LANE's,
+    not always av_class: the landslide lane reporting snow-slide release ground understated its
+    own ground nineteenfold and showed 45 districts a zero they did not have.
+    """
     km, elev, avc = P["km"][sel], np.nan_to_num(P["elev"][sel]), P["av_class"][sel]
+    gcol = P.get(GROUND_FIELD.get(ground or "", "")) if ground else None
+    gnd = np.nan_to_num(gcol[sel]) if gcol is not None else None
     kinds = np.array([(P["roads"][int(r)].get("kind") if int(r) < len(P["roads"]) else "") or ""
                       for r in P["road"][sel]])
     by_class = []
@@ -1185,6 +1235,11 @@ def _stats(P, sel, lv, adv, labels, colors, name, idx, doc, day):
         "km_av_watch": round(float(km[adv == 1].sum()), 1),
         "km_av_warning": round(float(km[adv == 2].sum()), 1),
         "km_av_ground": round(float(km[avc >= 2].sum()), 1),
+        # The lane's OWN ground, and the words for it. None where the lane has no ground rather
+        # than 0.0, so the card can tell "this lane does not rate ground" apart from "it does and
+        # there is none here" - they are different sentences and only one of them is a zero.
+        "km_ground": (round(float(km[gnd >= 2].sum()), 1) if gnd is not None else None),
+        "ground_label": GROUND_LABEL.get(ground or "") if ground else None,
     }
 
 
@@ -1369,11 +1424,28 @@ def _local_info():
         return {"ready": False}
 
 
+# Said only by the lanes that HAVE standing ground, because only they can show the two figures
+# disagreeing. Added 1 January 2027: until then the card printed the day and drew the ground, so
+# a district with hundreds of kilometres on sliding ground read "0 km" beside a map covered in it.
+TWO_FIGURES = (
+    "Two different questions, answered separately and never added together. \"On ground that "
+    "slides\" (or \"on snow-slide release ground\") is the STANDING susceptibility of the road "
+    "itself: the ground class at each 500 m point, which reads the same in a dry week as in a wet "
+    "one, and which is what the shaded overlay on the map draws. \"Susceptible this day\" is this "
+    "forecast day acting on that ground. A day below the rain or new-snow threshold therefore "
+    "reads zero for the day while the ground figure stands, and BOTH are correct - that zero is "
+    "a statement about the weather, not about the road. The ground figure is this lane's own "
+    "ground: the landslide lane counts ground that slides and the snow-slide lane counts release "
+    "ground, which are different ground and are never substituted for one another.")
+
+
 def _method(hazard):
     if hazard == "flood":
         return dict(RIVER_METHOD)
     m = dict(LANDSLIDE_METHOD if hazard == "landslide"
              else FOG_METHOD if hazard == "fog" else METHOD)
+    if LANES.get(hazard, {}).get("ground"):
+        m["two_figures"] = TWO_FIGURES
     i = _local_info()
     if i.get("ready") and i.get("total_km"):
         cls = [c for c in (i.get("classes") or []) if c]

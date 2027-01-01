@@ -3099,7 +3099,7 @@ ROAD_SOURCES = [
     "EAWS avalanche problems (new snow) and Varsom (NVE): critical new-snow load often 30-50 cm; slab release on 30-45° slopes — https://www.avalanches.org/standards/avalanche-problems/",
     "US National Weather Service ice-storm warning criteria (freezing rain accretion of 1/4 inch, ~6 mm)",
 ]
-_RP = {"data": None, "failed_at": 0.0, "building": False}
+_RP = {"data": None, "failed_at": 0.0, "building": False, "mtime": None, "stale": False}
 _rp_lock = threading.Lock()
 
 
@@ -3328,28 +3328,64 @@ def _terrain_at(lon, lat, batch=5000, workers=None):
     return out
 
 
+def _read_road_points(path, meta_path):
+    """The road network from disk, with its pixel column resolved to district indices."""
+    with np.load(path) as z:
+        data = {k: z[k] for k in z.files}
+    R = raster()
+    data["district"] = np.where(data["district"] >= 0, R["d"][np.maximum(data["district"], 0)], -1)   # pixel -> district
+    with open(meta_path, encoding="utf-8") as f:
+        meta = json.load(f)
+    data["roads"], data["places"] = meta["roads"], meta.get("places", [])
+    return data
+
+
 def road_points(block=False):
-    """{lon, lat, km, road, elev, slope, roads} or None while being prepared."""
-    if _RP["data"] is not None:
-        return _RP["data"]
+    """{lon, lat, km, road, elev, slope, roads} or None only when there is no file at all.
+
+    A ROAD FILE THAT EXISTS IS ALWAYS SERVED, however old it is - the same rule exposure()
+    already follows, and for the same reason. The national network is 11,363 km of NHA highway
+    and motorway whose geometry does not change in a month, but it is assembled from the
+    GeoServer at 172.18.7.35, which has been unreachable for long stretches.
+
+    Measured 1 January 2027, which is the day this bit: _road_points_v4.npz was written on
+    2 December, so it crossed EXPOSURE_MAX_AGE_S mid-session. The old code then read nothing,
+    started a rebuild that timed out against .35, and returned None - and with no road points
+    every road lane on the board reports a network of 0 km, so all four hazards say "no national
+    highway or motorway runs through here" for all 163 districts while a usable file sits on
+    disk. A month-old road geometry is not perfect; no roads at all is worse, and worse silently.
+
+    What is NOT changed: when the file is built, when a rebuild is triggered, what the build
+    does, or the thirty-day clock. Only what is served while a rebuild is owed. road_info()
+    publishes `stale` and `age_days` so the staleness is stated rather than hidden.
+    """
+    if _RP["data"] is not None and not _RP["stale"]:
+        return _RP["data"]                      # fresh and already in memory: nothing to do
     path, meta_path = os.path.join(_root(), ROAD_FILE), os.path.join(_root(), ROAD_META)
-    if os.path.exists(path) and os.path.exists(meta_path) and time.time() - os.path.getmtime(path) < EXPOSURE_MAX_AGE_S:
-        with np.load(path) as z:
-            data = {k: z[k] for k in z.files}
-        R = raster()
-        data["district"] = np.where(data["district"] >= 0, R["d"][np.maximum(data["district"], 0)], -1)   # pixel -> district
-        with open(meta_path, encoding="utf-8") as f:
-            meta = json.load(f)
-        data["roads"], data["places"] = meta["roads"], meta.get("places", [])
-        _RP["data"] = data
-        return data
-    if _RP["building"] or time.time() - _RP["failed_at"] < FAIL_S:
-        return None
+    if _RP["data"] is None and os.path.exists(path) and os.path.exists(meta_path):
+        try:
+            _RP["mtime"] = os.path.getmtime(path)
+            _RP["data"] = _read_road_points(path, meta_path)
+            _RP["stale"] = time.time() - _RP["mtime"] >= EXPOSURE_MAX_AGE_S
+        except Exception:                       # noqa: BLE001
+            # Unreadable or half-written. Fall through to a rebuild rather than raising into a
+            # board build, which is what the caller is in the middle of.
+            _RP["data"], _RP["mtime"], _RP["stale"] = None, None, False
+            log.warning("road points file could not be read; rebuilding", exc_info=True)
+        if _RP["data"] is not None and not _RP["stale"]:
+            return _RP["data"]
+    # A rebuild is owed. Keep serving whatever we have while it is attempted, and retry on the
+    # slower clock when we do have a copy - there is no point spawning a thread every five
+    # minutes to sit on a 300-second read timeout against a GeoServer that is down.
+    wait = STALE_RETRY_S if _RP["data"] is not None else FAIL_S
+    if _RP["building"] or time.time() - _RP["failed_at"] < wait:
+        return _RP["data"]
 
     def run():
         try:
             t0 = time.time()
             _build_road_points(path, meta_path)
+            _RP["data"], _RP["stale"], _RP["mtime"] = None, False, None   # reread below
             log.info("road points built in %.1fs", time.time() - t0)
         except Exception:
             _RP["failed_at"] = time.time()
@@ -3359,13 +3395,29 @@ def road_points(block=False):
 
     with _rp_lock:
         if _RP["building"]:
-            return None
+            return _RP["data"]
         _RP["building"] = True
     if block:
         run()
         return road_points()
     threading.Thread(target=run, name="road-points", daemon=True).start()
-    return None
+    return _RP["data"]
+
+
+def road_info():
+    """What the national road store holds, including how old it is.
+
+    The twin of exposure_info(), and published for the same reason: road_points() now serves a
+    file past the thirty-day clock rather than withholding it, so the staleness has to be STATED
+    somewhere or the board would quietly present month-old geometry as current.
+    """
+    P = road_points()
+    age = None if not _RP["mtime"] else round((time.time() - _RP["mtime"]) / 86400, 1)
+    return {"ready": P is not None, "building": _RP["building"],
+            "stale": bool(_RP["stale"]), "age_days": age,
+            "max_age_days": round(EXPOSURE_MAX_AGE_S / 86400),
+            "points": int(len(P["km"])) if P is not None else 0,
+            "step_km": ROAD_STEP_KM}
 
 
 def _points_on_grid(lon, lat):
